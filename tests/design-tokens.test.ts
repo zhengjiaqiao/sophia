@@ -4,15 +4,19 @@
 /// 色 `name` ↔ `--name`（别名 `{colors.x}` 对 `var(--x)` 展开后的值）；字的一档 `name` ↔ `--size-name`、`--weight-name`、`--family-name`（首选字族），
 /// 有 `--leading-name` 时再对行高
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import test from "node:test";
 
-const design = readFileSync(new URL("../docs/DESIGN.md", import.meta.url), "utf8");
+// 设计规范只在开发仓库里；公开仓库只有代码，没有它就跳过（同 hints.test.ts）
+const DESIGN_URL = new URL("../docs/DESIGN.md", import.meta.url);
+const skip = !existsSync(DESIGN_URL) && "没有 docs/DESIGN.md（公开仓库）";
+const design = skip ? "" : readFileSync(DESIGN_URL, "utf8");
 const css = readFileSync(new URL("../src/tokens.css", import.meta.url), "utf8");
 
 const front = design.slice(4, design.indexOf("\n---\n", 4));
 /// front-matter 里一节（`colors:`、`typography:`）的各行，到下一个顶格键为止
 function block(name: string): string[] {
+  if (skip) return [];
   const at = front.indexOf(`\n${name}:\n`);
   assert.ok(at >= 0, `DESIGN.md front-matter 里没有 ${name}`);
   const rest = front.slice(at + name.length + 3).split("\n");
@@ -61,24 +65,28 @@ const levels = block("typography").map((l) => {
   };
 });
 
-test("front-matter 的每个色在 tokens.css 里有同名变量、同一个值", () => {
+test("front-matter 的每个色在 tokens.css 里有同名变量、同一个值", { skip }, () => {
   assert.ok(colors.length > 0);
   for (const [name, hex] of colors)
     assert.equal(value(name)?.toLowerCase(), hex.toLowerCase(), `--${name}`);
 });
 
-test("front-matter 的每一档字在 tokens.css 里字号、字重、首选字族一致；有行高变量的行高也一致", () => {
-  assert.ok(levels.length > 0);
-  for (const l of levels) {
-    assert.equal(value(`size-${l.name}`), l.size, `--size-${l.name}`);
-    assert.equal(value(`weight-${l.name}`), l.weight, `--weight-${l.name}`);
-    assert.ok(l.family, `${l.name} 没写 fontFamily`);
-    assert.equal(
-      firstFamily(value(`family-${l.name}`) ?? ""),
-      firstFamily(l.family!),
-      `--family-${l.name}`,
-    );
-    if (vars.has(`leading-${l.name}`))
-      assert.equal(value(`leading-${l.name}`), l.leading, `--leading-${l.name}`);
-  }
-});
+test(
+  "front-matter 的每一档字在 tokens.css 里字号、字重、首选字族一致；有行高变量的行高也一致",
+  { skip },
+  () => {
+    assert.ok(levels.length > 0);
+    for (const l of levels) {
+      assert.equal(value(`size-${l.name}`), l.size, `--size-${l.name}`);
+      assert.equal(value(`weight-${l.name}`), l.weight, `--weight-${l.name}`);
+      assert.ok(l.family, `${l.name} 没写 fontFamily`);
+      assert.equal(
+        firstFamily(value(`family-${l.name}`) ?? ""),
+        firstFamily(l.family!),
+        `--family-${l.name}`,
+      );
+      if (vars.has(`leading-${l.name}`))
+        assert.equal(value(`leading-${l.name}`), l.leading, `--leading-${l.name}`);
+    }
+  },
+);
