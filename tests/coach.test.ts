@@ -1,4 +1,4 @@
-/// 引导气泡只出一次（#265，DESIGN-components「引导气泡 Coach」；src/coach.ts）：每种全应用只出一次，记在设置里
+/// 引导气泡只出一次（#265 立、#488 复活，DESIGN-components「引导气泡 Coach」；src/coach.ts）：每种全应用只出一次，记在设置里
 /// （core 的看过表 `seenHints`，与新手提示共用一份）
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -30,18 +30,31 @@ test("第一次要出时出、并当场记进设置；之后同一种再也不�
   const f = fakePersist();
   const coach = createCoachStore(f.persist);
   await coach.load();
-  assert.equal(coach.show("pick-order"), true);
-  assert.deepEqual(f.marks, [COACH_KEY["pick-order"]]);
-  assert.equal(coach.show("pick-order"), false, "这次运行里不再出");
+  assert.equal(coach.show("first-link"), true);
+  assert.deepEqual(f.marks, [COACH_KEY["first-link"]]);
+  assert.equal(coach.show("first-link"), false, "这次运行里不再出");
 
   const again = createCoachStore(f.persist);
   await again.load();
-  assert.equal(again.show("pick-order"), false, "重开应用也不出");
+  assert.equal(again.show("first-link"), false, "重开应用也不出");
+});
+
+// #488 审查 A：先问能不能出（只问不记），气泡真正摆出来才记看过；这次没出（目标不在窗口里）就不记
+test("can 只问不记；show 才记，记过之后 can 也是 false", async () => {
+  const f = fakePersist();
+  const coach = createCoachStore(f.persist);
+  assert.equal(coach.can("first-link"), false, "看过表还没读到：不能出");
+  await coach.load();
+  assert.equal(coach.can("first-link"), true);
+  assert.equal(coach.can("first-link"), true, "问两次也不记");
+  assert.deepEqual(f.marks, []);
+  assert.equal(coach.show("first-link"), true);
+  assert.equal(coach.can("first-link"), false);
 });
 
 test("看过表还没读到时不出（宁可这次不出，也不出第二次）", () => {
   const coach = createCoachStore(fakePersist().persist);
-  assert.equal(coach.show("pick-order"), false);
+  assert.equal(coach.show("first-link"), false);
 });
 
 test("气泡：一句话 + `知道了`，放在一直在的 status 区里（读屏在句子出来时读）；收起时区还在、没有字", () => {
@@ -50,16 +63,16 @@ test("气泡：一句话 + `知道了`，放在一直在的 status 区里（读�
     anchor,
     open: true,
     onDismiss: () => {},
-    children: createElement("span", null, "可以在这里拖动调整顺序"),
+    children: createElement("span", null, "Codex 也能读取这个 skill 了"),
   });
-  assert.match(open, /role="status"[^]*可以在这里拖动调整顺序[^]*>知道了</);
+  assert.match(open, /role="status"[^]*Codex 也能读取这个 skill 了[^]*>知道了</);
   const closed = render(Coach, { anchor, open: false, onDismiss: () => {}, children: "x" });
   assert.match(closed, /role="status"/);
   assert.doesNotMatch(closed, /知道了/);
 });
 
 test("气泡的位置：目标正下方 10、箭头对着目标中线；先往左展开，左边放不下才往右；夹进窗口四边 16", () => {
-  // 目标在右侧（浮层里的「已选」页签）：往左展开，箭头离右端 28
+  // 目标在右侧（表格靠右的一格）：往左展开，箭头离右端 28
   assert.deepEqual(
     placeCoach({ left: 700, right: 760, bottom: 100 }, { width: 300 }, { width: 1000 }),
     {

@@ -1,12 +1,25 @@
 /* 官网的全局样式：token 直接引用应用的 src/tokens.css（不复制），在它之上只加官网自己的几项
-   （DESIGN「官网」一节）：白底、营销字号、官网的橙 accent-ink。各区块自己的样式写在各自的 .astro 里。
+   （DESIGN「官网」一节）：白底、营销字号、官网的橙 accent-ink。首屏短片、三个功能区、下载区的样式在 hero-film.css、
+   sections.css、install.css，其余区块的写在各自的 .astro 里。
    要同时顾浅色与深色：深色只跟随系统（R16），没有切换键。 */
 @import "../../../src/tokens.css";
 
+/* 应用的底色留一份别名：演示框里的应用界面换回它们（sections.css 的 .demo-stage .app）。
+   在 :root 上取值，所以是 tokens.css 的原值（深浅色都跟着它的媒体查询）；官网的白底写在 body 上（见下），不改这里。
+   根上不涂底色（tokens.css 给根涂了机壳灰），画布用 body 的白底 */
 :root {
-  color-scheme: light dark;
+  --app-shell: var(--shell);
+  --app-face: var(--face);
+  --app-paper: var(--paper);
+  --app-recess: var(--recess);
+  --app-surface: var(--surface);
+  --app-hairline: var(--hairline);
+  --app-row-line: var(--row-line);
+  background: none;
+}
 
-  /* 官网底色白（R14）：应用的机壳灰换成白，凹面与分隔线随之浅一档；深色沿用应用的深色再沉一点 */
+/* 官网底色白（R14）：应用的机壳灰换成白，凹面与分隔线随之浅一档；深色沿用应用的深色再沉一点 */
+body {
   --shell: #ffffff;
   --face: #ffffff;
   --paper: #ffffff;
@@ -14,6 +27,21 @@
   --surface: #f1f1ee;
   --hairline: #e8e8e4;
   --row-line: #efefec;
+}
+@media (prefers-color-scheme: dark) {
+  body {
+    --shell: #121211;
+    --face: #1a1a19;
+    --paper: #1f1f1e;
+    --recess: #0e0e0d;
+    --surface: #262624;
+    --hairline: #2e2e2b;
+    --row-line: #232321;
+  }
+}
+
+:root {
+  color-scheme: light dark;
 
   /* 官网的橙（R15）：小面积记号——区块小标的短横与字、标题与字幕里的关键词、步骤编号、短片里的选中框、开关刻条。
      文字用深一档的 accent-ink（对白底 5.1:1）；按钮、链接、格点、插图、标志不用橙 */
@@ -35,13 +63,6 @@
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --shell: #121211;
-    --face: #1a1a19;
-    --paper: #1f1f1e;
-    --recess: #0e0e0d;
-    --surface: #262624;
-    --hairline: #2e2e2b;
-    --row-line: #232321;
     --accent-ink: #f0804a;
     /* prettier-ignore */
     --elev-device: 0 0 0 1px rgba(255,255,250,.07), 0 24px 60px -12px rgba(0,0,0,.7);
@@ -114,14 +135,13 @@ h3 {
   }
 }
 
-/* 区块小标：短横 + 字，橙（R15） */
+/* 区块小标：短横 + 字，橙（R15）；原样不大写（「skill 与 MCP」，#456） */
 .kicker {
   display: flex;
   align-items: center;
   gap: 10px;
-  font: 600 12px / 1 var(--font-cond);
-  letter-spacing: 0.16em;
-  text-transform: uppercase;
+  font: 600 13px / 1 var(--font-ui);
+  letter-spacing: 0.02em;
   color: var(--accent-ink);
 }
 .kicker::before {
@@ -131,13 +151,16 @@ h3 {
   background: var(--accent);
 }
 
-/* 区块标题：两行，每行不拆（「AI agent」「agent 配置」靠文案里的不换行空格） */
+/* 区块标题：两行，每行不拆（「AI agent」「agent 配置」靠文案里的不换行空格）。
+   两行是一块（.h2__in），入场时一起在自己的遮罩里升上来：遮罩只裁上下，左右不裁，横向滑入不被切（#456） */
 .h2 {
-  font: 600 var(--mk-h2) / 1.2 var(--font-cjk);
+  font: 600 var(--mk-h2) / 1.2 var(--font-ui);
   letter-spacing: -0.02em;
   margin: 14px 0 0;
+  clip-path: inset(-0.05em -100vw -0.2em -100vw);
 }
-.h2 .ph {
+.h2 .ph,
+.h2__in {
   display: block;
 }
 .sub {
@@ -145,7 +168,7 @@ h3 {
   line-height: 1.65;
   color: var(--ink-mute);
   max-width: 30em;
-  margin: 20px 0 0;
+  margin: 18px 0 0;
 }
 
 /* 键 */
@@ -201,18 +224,6 @@ h3 {
 }
 .btn--hero:hover {
   transform: translateY(-1px);
-}
-
-/* 插图（空态猫图）：深色下不垫底板、不反相，四周描 1px 轮廓光——同应用 ui.css 的 .ss-empty__art（R16） */
-.cat-art {
-  display: block;
-  height: auto;
-}
-@media (prefers-color-scheme: dark) {
-  .cat-art {
-    filter: drop-shadow(1px 0 0 var(--cat-rim)) drop-shadow(-1px 0 0 var(--cat-rim))
-      drop-shadow(0 1px 0 var(--cat-rim)) drop-shadow(0 -1px 0 var(--cat-rim));
-  }
 }
 
 @media (prefers-reduced-motion: reduce) {

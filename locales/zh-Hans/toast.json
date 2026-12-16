@@ -34,6 +34,7 @@
   "toast.line.partial.autoLink": "自动加上{agents} {names}",
   "toast.line.partial.autoWrite": "自动加到{agents} {names}",
   "toast.line.deleteOriginal.success": "已删除{names}",
+  "toast.line.deleteOriginal.successFrom": "已从{agents}删除{names}",
   "toast.line.deleteOriginal.cannot": "{names}删除失败",
   "toast.line.deleteOriginal.partial": "已删除{names}",
   "toast.line.restore.success": "已恢复{names}",
@@ -49,9 +50,6 @@
   "toast.keepThisConfirm.keptLabel": "留下",
   "toast.keepThisConfirm.trashLabel": "移到废纸篓",
   "toast.deleteOriginal.title": "删除{skill}？",
-  "toast.deleteOriginal.lost": "删除后，{names}将无法使用它。",
-  "toast.deleteOriginal.relinked": "删除后，{agents}将改用{source}中的同名{skill}。",
-  "toast.deleteOriginal.relinkedLost": "删除后，{agents}将改用{source}中的同名{skill}，{names}将无法使用它。",
   "toast.deleted.inTrash": "在废纸篓里",
   "toast.restored.linksFailed": {
     "other": "{count} 个 agent 恢复失败 · {reason}"
@@ -76,7 +74,7 @@
     "other": "{names}。删除后{agents}不能再用它们；其中 {count} 个会从列表里移除；{others}里的同名定义不受影响"
   },
   "toast.split.title": "拆开{agent}的 skills 文件夹？",
-  "toast.split.body": "把链接换成真文件夹，里面的内容原样复制过来",
+  "toast.split.body": "把软链接换成真文件夹，里面的内容原样复制过来",
   "toast.busy.link": "正在加到{agent}",
   "toast.busy.unlink": "正在从{agent}移除",
   "toast.busy.write": "正在加到{agent}",

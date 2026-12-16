@@ -1,13 +1,13 @@
 #!/usr/bin/env node
 // 界面规范检查：把 docs/DESIGN.md（token、原则、视觉语言）与 docs/DESIGN-components.md（组件规格）的
-// 硬性约束变成可执行的断言；规则背后的裁决记在 docs/DESIGN-decisions.md。
+// 硬性约束变成可执行的断言；规则背后的裁决记在 docs/decisions/（2026-12-10 之前的在 docs/DESIGN-decisions.md）。
 // 画稿版在 .superpowers/design/lint-artboards.mjs，规则同源。
 // 用法：node scripts/lint-ui.mjs [文件或目录...]，不传则检查 src/。
 import { readFileSync, readdirSync, statSync, existsSync } from "node:fs";
 import { join, extname, relative } from "node:path";
 import { pathToFileURL } from "node:url";
 
-/// 唯一的色值来源（V4 的 14 个色 token；ink-edge 随 2026-09-24 物性删除）；tokens.css 之外的地方不许出现字面色值，
+/// 唯一的色值来源（V4 的 14 个色 token + 语义色 bad / new / ok + 状态小脸 mood-*，2026-10-09，#628 改五档；ink-edge 随 2026-09-24 物性删除）；tokens.css 之外的地方不许出现字面色值，
 /// tokens.css 里也不许出现这之外的值（旧的 #222222 #f2f2f2 #c8c8c8 一写就报）
 const TOKENS = new Set([
   "#f4f4f2", // shell
@@ -22,8 +22,16 @@ const TOKENS = new Set([
   "#dcdcd7", // track
   "#1c1c1a", // ink
   "#4e4e4a", // ink-mute
-  "#6f6f6a", // ink-faint
+  "#6c6c67", // ink-faint
   "#e0652a", // accent
+  "#c8372d", // bad
+  "#2563d9", // new
+  "#2b8f55", // ok
+  "#9bddb4", // mood-full
+  "#d3e68a", // mood-plenty
+  "#ffd45e", // mood-half
+  "#ffb07a", // mood-low
+  "#ff8f9c", // mood-last（mood-ink 同 ink #1c1c1a，两种外观同值）
   // 深色外观（2026-09-30，tokens.css 的 prefers-color-scheme: dark 块）：同一组 token 的深色值
   "#141413", // shell
   "#1b1b1a", // face
@@ -36,10 +44,19 @@ const TOKENS = new Set([
   "#3b3b37", // track
   "#ecebe5", // ink
   "#b5b4ad", // ink-mute
-  "#8f8e87", // ink-faint
+  "#94938c", // ink-faint
   "#f0804a", // accent
+  "#e5675c", // bad
+  "#6c9bf0", // new
+  "#5bc284", // ok
+  "#7bb18f", // mood-full
+  "#abba6f", // mood-plenty
+  "#ceab4b", // mood-half
+  "#cb8b5f", // mood-low
+  "#d0747f", // mood-last
 ]);
-/// Barlow + Barlow Condensed + 苹方，等宽只给 id（DESIGN「Typography › 字族」，2026-09-24 回到原设计）
+/// Barlow + 苹方，等宽只给 id（DESIGN「Typography › 字族」）。Barlow Condensed 还留在 tokens.css 的 --font-cond 里给官网，
+/// 应用界面不用它（no-caps 把关）
 const FONTS = ["Barlow", "Barlow Condensed", "IBM Plex Mono"];
 /// 圆角随尺寸（DESIGN「Shapes」）：刻线 1、记号与滑块 4、开关槽 5、控件 7、页签槽 10、
 /// 面与浮层 12、胶囊 999、圆点 50%，平铺结构 0。2px（旧刻条）、3px、6px、8px、32px 都是旧值
@@ -69,12 +86,8 @@ const ELEV_DEF =
 const HALO = "0 0 0 2px var(--accent-halo)";
 const HALO_SELECTOR = /\.ss-indicator/;
 
-/// 大写与正字距只经 Cap（DESIGN「字距：汉字永远 0」）：只有这些选择器里能写
-/// text-transform: uppercase、非 0 letter-spacing、var(--track-*)
-const CAP_SELECTOR = /\.ss-cap\b/;
-
-/// 橙只表示「开着 / 在生效」，形态只有两种：开关刻线与指示点（裁决「橙的两种形态」）
-const ACCENT_SELECTOR = /\.ss-switch|\.ss-indicator/;
+/// 橙＝激活态，形态只有三种：开关刻线、指示点与焦点环（DESIGN「强调色与语义色」，2026-10-08 #313 R8）
+const ACCENT_SELECTOR = /\.ss-switch|\.ss-indicator|:focus(?:-visible|-within)?\b/;
 
 /// 按顶层逗号切参数（括号里的逗号不算）
 function splitTop(args) {
@@ -112,8 +125,9 @@ const TOKEN_FILE = "src/tokens.css";
 /// 不许通配符
 const SS_ALLOW = [];
 
-/// 字号的六档（DESIGN「层级：六档」，tokens.css 的 --size-* 之外允许直写的数值）
-const FONT_SIZES = new Set(["28px", "20px", "16px", "15px", "13px", "12px"]);
+/// 字号的六档（DESIGN「Typography › 层级」：title 22、section 17、head 16、body 15、caption / button 14、
+/// label / count / mono 13；2026-10-08 #313 R3 起 12 不再用、14 给说明），tokens.css 的 --size-* 之外允许直写的数值
+const FONT_SIZES = new Set(["22px", "17px", "16px", "15px", "14px", "13px"]);
 
 /// 旧代码的豁免名单。每个任务改完自己的文件就从这里划掉；
 /// T10 收口时这个数组必须是空的。不许用通配符——必须逐个文件列出，
@@ -122,7 +136,7 @@ const LEGACY = [];
 
 /// 文案目录（spec 2026-09-30-language-and-theme R6–R8）：界面文案在 `locales/zh-Hans/<区块>.json`，
 /// 代码里写键。文案规则要看得见文案，所以这里读进目录：源码里恰好是键的字符串按它的简体文案算，
-/// 目录本身另扫一遍（`lintCatalog`）。`weiboap.json` 只归后端，一并扫
+/// 目录本身另扫一遍（`lintCatalog`）
 const LOCALE_DIR = new URL("../locales/zh-Hans/", import.meta.url);
 function loadCatalog() {
   const out = {};
@@ -159,6 +173,7 @@ const OLD_WORDS = [
   "来源管理页",
   "同名被挡",
   "密钥不对",
+  "API Key 不对",
   "回滚也没成",
   "删了找不回来",
   "管理网关",
@@ -190,7 +205,7 @@ const OLD_WORDS = [
   "放过去",
   "读不出来",
   // 反馈、下载与更新、skill 同步、退出、用量的文案收尾（#333）：状态用「无法 + 动词」，失败句以「失败」结尾，
-  // 「没 + 动词」写「未 + 动词」。「没能」「改不了」「读不懂」「用不了」「读不到」「没做」模型页（models.json）里还有，先不加
+  // 「没 + 动词」写「未 + 动词」。「没能」「改不了」「读不懂」「用不了」「读不到」「没做」#280 收口时加上（见表末）
   "取不到",
   "放不到",
   "建不了",
@@ -214,6 +229,40 @@ const OLD_WORDS = [
   "那里已有",
   "联网组件",
   "下载不下来",
+  // 提供商只管连接（#341，spec 2026-10-08-models-rework R1）：模型没有「启用」，只有各 agent 的「选」。
+  // 单独的「启用」不进表：agents-manager、Claude Code、Sophia 自己的开关还在用它，说的是别的意思
+  "启用模型",
+  "取消启用",
+  // 模型页文案收尾（#344）：「删掉」→「删除」，「读不出」→「读取…失败」，「没写成」→「写入失败」
+  "删掉",
+  "读不出",
+  "没写成",
+  // 收口（#280）：模型页、MCP、用量里剩下的口语。「没能 / 用不了 / 读不到 / 读不懂 / 改不了」→「无法 + 动词」或「…失败」，
+  // 「没做」→「未完成」，「写进」→「加到 / 写入」。「服务商」「拉取模型」是 #239 已换掉的叫法（模型提供商、获取模型），防回潮。
+  // 「网关」→「模型提供商」（#239）；组件陈列的样张一并换掉了示例名。「读不了 / 没选上 / 没改成」→「无法读取 / 选择…失败 / 调整…失败」
+  "写进",
+  "没能",
+  "改不了",
+  "读不懂",
+  "用不了",
+  "读不到",
+  "没做完",
+  "服务商",
+  "拉取模型",
+  "网关",
+  "读不了",
+  "没选上",
+  "没改成",
+  // 图标放宽（#397）：skill 原件放在哪的文件夹界面上改叫「存放位置」；「原件」这个概念（与链接相对）不变
+  "原件位置",
+  // 发现页收口（#399）：「装」作动作一律写「安装」；「里面没有」写出是哪里（「这个仓库里没有 skill」）。
+  // 只收不会是「安装」一部分的写法（「装哪几个」会误拦「安装哪几个」，不进表）
+  "人装",
+  "可装的",
+  "要装的",
+  "已装 ",
+  "装得最多",
+  "里面没有",
 ];
 
 export const rules = [
@@ -261,7 +310,12 @@ export const rules = [
       const out = [];
       const body = path === TOKEN_FILE ? src.replace(ELEV_DEF, "") : src;
       for (const m of body.matchAll(/\b(oklch|rgba?|hsla?|color-mix)\s*\(/g)) out.push(m[1]);
-      for (const m of src.matchAll(
+      // SVG 亮度遮罩里的 white / black 不是画在屏上的颜色（白＝留、黑＝挖掉，#488 软链接圆里挖空的链环）：
+      // 只在 <mask>…</mask> 里放行这两个词，别处照报
+      const named = src.replace(/<mask\b[\s\S]*?<\/mask>/g, (m) =>
+        m.replace(/\b(?:fill|stroke)="(?:white|black)"/g, ""),
+      );
+      for (const m of named.matchAll(
         /(?:color|background(?:Color)?|background-color|borderColor|border-color|stroke|fill)\s*[:=]\s*["']?([a-z]{3,20})["']?\s*[;,"'}]/gi,
       )) {
         const w = m[1].toLowerCase();
@@ -401,7 +455,7 @@ export const rules = [
     run(src, path) {
       const text = visibleText(src, path);
       const agent =
-        "(?:✳|⎔|Claude|Codex|Cursor|Cline|Gemini|GitHub|Copilot|Amp|Droid|WeiboAP|Windsurf|CLAUDE|CODEX|CURSOR|CLINE)";
+        "(?:✳|⎔|Claude|Codex|Cursor|Cline|Gemini|GitHub|Copilot|Amp|Droid|Windsurf|CLAUDE|CODEX|CURSOR|CLINE)";
       const hits = text.match(new RegExp(`(?:开启|关闭)\\s*${agent}`, "g")) || [];
       if (/[已未]开启/.test(text)) hits.push("已开启 / 未开启（改说 已加上 / 未加上）");
       return [...new Set(hits)];
@@ -439,15 +493,42 @@ export const rules = [
     },
   },
   {
-    id: "size-14",
-    // 字号只有六档 28 / 20 / 16 / 15 / 13 / 12：14 与 15 眼睛分不出来，已砍掉
-    desc: "字号只有 28 / 20 / 16 / 15 / 13 / 12，不出现 14px",
+    id: "no-weight-700",
+    // Barlow 只打包 400 / 500 / 600（tokens.css 的 @fontsource 引入）：写 700 / bold 会让浏览器拿 600 去合成假粗体。
+    // 页面名、页签原来的 700 在 2026-10-08 #313 R2 收成 title 600 / 页签 500
+    desc: "字重只有 400 / 500 / 600：不出现 font-weight: 700 / 800 / 900 / bold / bolder",
     run(src, path) {
       const code = stripComments(src, path);
       const n = (
-        code.match(/font-size\s*:\s*14px|fontSize\s*:\s*["']?14(?:px)?["']?\s*[,}]/g) || []
+        code.match(
+          /font-weight\s*:\s*(?:[789]00|bold(?:er)?)\b|fontWeight\s*:\s*["']?(?:[789]00|bold(?:er)?)\b/g,
+        ) || []
       ).length;
-      return n ? [`${n} 处 14px 字号`] : [];
+      return n ? [`${n} 处 700 及以上的字重`] : [];
+    },
+  },
+  {
+    id: "caption-faint",
+    // 三级文字（2026-10-08 #313 R1）：说明 14 / 400 ink-faint。说明原用 ink-mute，和墨色的行名几乎一样黑，层次是平的。
+    // 按类名认说明句：BEM 元素名是 __note / __hint / __lede，或灰字一句 .ss-note。__sub 不算：提示条两行的路径、
+    // 菜单项的副行照规范是 13 ink-mute（DESIGN-components「提示条」「菜单」）
+    desc: "说明句（类名 __note / __hint / __lede、.ss-note）不用 ink-mute，用 ink-faint",
+    run(src, path) {
+      if (!path.endsWith(".css")) return [];
+      const code = stripComments(src, path);
+      const out = [];
+      for (const m of code.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+        if (!/(?<![-\w])color\s*:\s*var\(--ink-mute\)/.test(m[2])) continue;
+        for (const sel of m[1].split(",").map((x) => x.trim())) {
+          const last =
+            sel
+              .split(/\s+|>|\+|~/)
+              .filter(Boolean)
+              .pop() ?? "";
+          if (/__(?:note|hint|lede)(?![-\w])|\.ss-note(?![-\w])/.test(last)) out.push(sel);
+        }
+      }
+      return out;
     },
   },
   {
@@ -468,9 +549,9 @@ export const rules = [
   },
   {
     id: "accent-scope",
-    // 橙的含义只有一个「开着 / 在生效」，形态只有开关刻条与指示点两种。
-    // 用在按钮、文字、焦点环、选中、格点、图标上都是第二种意思（⑤）
-    desc: "橙：var(--accent) 只出现在开关（.ss-switch…）与指示点（.ss-indicator，侧栏 agent 名后）的规则里；灯罩色 var(--accent-halo) 只在指示点上",
+    // 橙＝激活态（2026-10-08 #313 R8），形态只有开关刻条、指示点与焦点环三种。
+    // 用在按钮、文字、选中块、格点、图标上都是又一种意思（⑤）
+    desc: "橙：var(--accent) 只出现在开关（.ss-switch…）、指示点（.ss-indicator，侧栏 agent 名后）与焦点（:focus / :focus-visible / :focus-within）的规则里；灯罩色 var(--accent-halo) 只在指示点上",
     run(src, path) {
       if (!/var\(--accent(?:-halo)?\)/.test(src)) return [];
       if (!path.endsWith(".css"))
@@ -534,46 +615,30 @@ export const rules = [
     },
   },
   {
-    id: "cap-only",
-    // 大写是结构的语言：我们自己写的纯拉丁结构词经 <Cap> 按脚本切 run，只给拉丁 run 套
-    // Condensed + 大写 + 字距；套到汉字上字字散开、窄体大写挨着常宽苹方像两套系统。
-    // 所以大写变换、正字距、--track-* 只许出现在 Cap 的样式（.ss-cap…）里，组件代码里一律不写
-    // （原画板 lint 的 cjk-tracking；DESIGN「字距：汉字永远 0」）
-    desc: "text-transform: uppercase、非 0 letter-spacing 与 var(--track-*) 只许出现在 Cap 的样式（.ss-cap）里",
+    id: "no-caps",
+    // 界面文字一律原样（2026-10-08 #313 R4，DESIGN「一律原样，不大写」）：窄体大写在中文界面里只落在
+    // 几个拉丁词上，一页半窄体半苹方，是「拘谨」的大头。所以不写大写变换、不写非 0 字距、不用窄体
+    // （--font-cond 只留给官网；字标是 SVG 资产，不是字）。取代原来「只经 Cap」的 cap-only
+    desc: "不出现 text-transform: uppercase、非 0 letter-spacing 与 var(--font-cond)",
     run(src, path) {
-      const code = stripComments(src, path);
-      const isUpper = (body) =>
-        /text-transform\s*:\s*uppercase|textTransform\s*:\s*["']uppercase["']/.test(body);
-      const tracked = (body) =>
-        [...body.matchAll(/(?:letter-spacing|letterSpacing)\s*[:=]\s*["']?([^;"'}\n,]+)/g)]
-          .map((m) => m[1].trim())
-          .filter((v) => !/^(0|0px|normal|inherit)$/.test(v));
-      const usesTrack = (body) => /var\(--track-/.test(body);
-      const out = [];
-      if (!path.endsWith(".css")) {
-        if (isUpper(code)) out.push("组件代码里写了大写变换（用 <Cap>）");
-        for (const v of tracked(code)) out.push(`组件代码里写了字距 ${v}（用 <Cap>）`);
-        if (usesTrack(code)) out.push("组件代码里引用了 --track-*（用 <Cap>）");
-        return [...new Set(out)];
-      }
       if (path === TOKEN_FILE) return [];
-      for (const m of code.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
-        const body = m[2];
-        const bad = [];
-        if (isUpper(body)) bad.push("uppercase");
-        for (const v of tracked(body)) bad.push(`letter-spacing: ${v}`);
-        if (usesTrack(body)) bad.push("var(--track-*)");
-        if (!bad.length) continue;
-        const selectors = m[1].split(",").map((x) => x.trim());
-        for (const sel of selectors)
-          if (!CAP_SELECTOR.test(sel)) out.push(`${sel}：${bad.join("、")}`);
+      const code = stripComments(src, path);
+      const out = [];
+      if (/text-transform\s*:\s*uppercase|textTransform\s*:\s*["']uppercase["']/.test(code))
+        out.push("大写变换");
+      for (const m of code.matchAll(
+        /(?:letter-spacing|letterSpacing)\s*[:=]\s*["']?([^;"'}\n,]+)/g,
+      )) {
+        const v = m[1].trim();
+        if (!/^(0|0px|normal|inherit)$/.test(v)) out.push(`字距 ${v}`);
       }
+      if (/var\(--font-cond\)/.test(code)) out.push("窄体 var(--font-cond)");
       return [...new Set(out)];
     },
   },
   {
     id: "no-lower",
-    // 小写变换是 V4 一度用过、已撤回的做法：结构词大写经 Cap，内容原样，没有第三种
+    // 小写变换是 V4 一度用过、已撤回的做法：界面文字一律原样，大写小写都不变换
     desc: "不出现小写变换（text-transform 取 lower 开头的值）",
     run(src, path) {
       const code = stripComments(src, path);
@@ -595,14 +660,20 @@ export const rules = [
     id: "mcp-no-sync",
     // 「同步」是双向词。MCP 页只新增、从不覆盖也不删除，用它会骗人
     // （docs/specs/2026-09-21-ui-rebuild-mcp.md 的 R3 / AC7）。
-    // 只管 MCP 那几个文件：skill 页的「自动同步」是名副其实的双向维护，不受此限
-    desc: "MCP 页的文案不出现「同步」（R3）",
-    run(src, path) {
+    // 只管 MCP 那几个文件：skill 页的「自动同步」是名副其实的双向维护，不受此限。
+    // 公共词（common.json）MCP 页也引用：2026-10-11 #503 之前 MCP 页面头的「自动同步」就放在那里绕过了这条，
+    // 所以公共词一并管（skill 专用的说法写进 skills.json）。
+    // 例外（#646，产品负责人看画板定）：配置文件页照存放位置页改，节头「自动同步到」、菜单「以后新出现的服务同步到」与
+    // 「没有别家可同步」那一组（`sources.mcpSync.*`）说同步——同存放位置页，只管以后新出现的，在某家删除的不再加回。
+    // 只放行这一组键，别的 MCP 文案照旧不说
+    desc: "MCP 页的文案不出现「同步」（R3；#646 配置文件页节头那一组除外）",
+    run(src, path, key) {
+      if (key?.startsWith("sources.mcpSync.")) return [];
       // 来源行与添加来源页 skill 与 MCP 共用一套文案文件，一并管
       const mcp =
         /^src\/[Mm]cp[A-Za-z]*\.(tsx|ts|css)$/.test(path) ||
         /^src\/pages\/(sourcesModel\.ts|sourcesView\.ts)$/.test(path) ||
-        /^locales\/[^/]+\/(mcp|sources)\.json$/.test(path);
+        /^locales\/[^/]+\/(mcp|sources|common)\.json$/.test(path);
       if (!mcp) return [];
       return visibleText(src, path).includes("同步") ? ["MCP 页的可见文案里出现了「同步」"] : [];
     },
@@ -694,16 +765,16 @@ export const rules = [
   },
   {
     id: "font-size-token",
-    // 字号只有六档（DESIGN「层级：六档」）；例外只有两处：首字母方块里的单个字母 11（方块只有 14），
+    // 字号只有六档（DESIGN「Typography › 层级」）；例外只有两处：首字母方块里的单个字母 11（方块只有 14），
     // 用量页的菜单栏预览里两行叠放的 9 / 10 / 11——它画的是系统菜单栏，字号跟菜单栏的三档走（spec 2026-09-26-menubar-usage R9）
-    desc: "字号只许 var(--size-*) 或 28 / 20 / 16 / 15 / 13 / 12px（首字母方块 .ss-mark__box 的 11px、菜单栏预览 .usage-preview__nums 的 9 / 10 / 11px 除外）",
+    desc: "字号只许 var(--size-*) 或 22 / 17 / 16 / 15 / 14 / 13px（首字母方块 .ss-mark__box 的 11px、菜单栏预览 .usage-preview__nums 的 9 / 10 / 11px 除外）",
     run(src, path) {
       const out = [];
       const code = stripComments(src, path);
       const ok = (v, sel = "") =>
-        /^var\(--size-[a-z]+\)$/.test(v) ||
+        /^var\(--size-[a-z]+(?:-[a-z]+)*\)$/.test(v) ||
         // 组件暴露的变量钩子（默认值仍是字号 token）：var(--key-size, var(--size-caption))
-        /^var\(--[a-z-]+, var\(--size-[a-z]+\)\)$/.test(v) ||
+        /^var\(--[a-z-]+, var\(--size-[a-z]+(?:-[a-z]+)*\)\)$/.test(v) ||
         v === "inherit" ||
         FONT_SIZES.has(v) ||
         (v === "11px" && /\.ss-mark__box\b/.test(sel)) ||
@@ -932,7 +1003,7 @@ export function lintCatalog(catalog = CATALOG) {
   for (const [key, { file, text }] of Object.entries(catalog)) {
     const src = JSON.stringify(text);
     for (const r of rules.filter((r) => COPY_RULES.includes(r.id))) {
-      const hits = r.run(src, file);
+      const hits = r.run(src, file, key);
       if (hits.length) out.push({ where: `${file} › ${key}`, rule: r, hits });
     }
   }

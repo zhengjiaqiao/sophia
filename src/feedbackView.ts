@@ -18,14 +18,14 @@ const QUALITIES = [0.86, 0.78, 0.7, 0.62, 0.54, 0.46, 0.38];
 const SCALES = [1, 0.75, 0.5];
 
 /// 出错页、意外退出提示给不给 `报告这个问题`（R11）：有接收服务、且自动上报此刻没在生效（开关关着，
-/// 或 `DO_NOT_TRACK`）。开着时维护者已经自动拿到了，不打扰；还没读回来、内部版（读不到）不给
+/// 或 `DO_NOT_TRACK`）。开着时维护者已经自动拿到了，不打扰；还没读回来（读不到）不给
 export function offerReport(settings: ReportSettings | null): boolean {
   if (!settings?.feedback) return false;
   return !(settings.available && settings.autoReport);
 }
 
-/// 发出去之后提示条出在哪：打开小窗的那颗入口键还挂着（发送中没切走页面）就锚在键下，不在了出在右下。
-/// `mountedEntries`：此刻挂着的、要锚的同种入口有几处（意外退出提示不登记：键随提示收起，一律右下）
+/// 发出去之后提示条出在哪：打开小窗的那颗入口键还挂着（发送中没切走页面）就锚在键下，不在了出在底部居中。
+/// `mountedEntries`：此刻挂着的、要锚的同种入口有几处（意外退出提示不登记：键随提示收起，一律底部居中）
 export function sentPlacement(mountedEntries: number): "anchored" | "corner" {
   return mountedEntries > 0 ? "anchored" : "corner";
 }
@@ -242,7 +242,7 @@ export function draftId(
   return Array.from(random(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-/// 两颗键：没写字时主键是灰的（理由「先写几句」）；发送失败过主键换成 `再试一次`；发送中两颗都禁用（「正在发送」）——
+/// 两颗键：没写字时主键是灰的（理由「先写几句」）；发送失败过主键换成 `再试一次`；发送中两颗都按不动（「正在发送」，`aria-disabled`）——
 /// 请求在路上时不能把小窗关掉（键盘也按不动），发完或失败才放开
 export function sendKey(input: {
   text: string;
@@ -251,13 +251,14 @@ export function sendKey(input: {
 }): {
   label: MessageKey;
   disabledReason: MessageKey | null;
-  cancelDisabledReason: MessageKey | null;
+  /// 发送中：两颗键都按不动，理由「正在发送」——不用 disabled（焦点会丢），用 `aria-disabled` + 提示框，
+  /// 由外面的 `BusySlot` 锁住、过了门槛换成刻度 + 一句
+  busyReason: MessageKey | null;
 } {
-  const sending = input.sending ? "common.feedback.sending" : null;
   return {
     label: input.failed ? "common.feedback.retry" : "common.feedback.send",
-    disabledReason: sending ?? (input.text.trim() === "" ? "common.feedback.writeFirst" : null),
-    cancelDisabledReason: sending,
+    disabledReason: input.text.trim() === "" ? "common.feedback.writeFirst" : null,
+    busyReason: input.sending ? "common.feedback.sending" : null,
   };
 }
 

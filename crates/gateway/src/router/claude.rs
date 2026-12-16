@@ -6,10 +6,9 @@
 //!
 //! 形状转换全在 `translate::anthropic`（纯同步）；这里只管鉴权、查清单、收发字节、保活计时与日志。
 use super::{
-    decode_zstd, describe, header_str, is_key_rejection, log_field, mask_account_ids,
-    parse_provider_base, path_is_safe, read_limited, rejection_detail, resolve_target,
-    send_with_connect_retry, Agent, Body, BoxError, KeyVerdict, LoggedEntry, Protocol, Route,
-    Router, UpstreamBody,
+    decode_zstd, header_str, is_key_rejection, log_field, mask_account_ids, parse_provider_base,
+    path_is_safe, read_limited, rejection_detail, resolve_target, send_with_connect_retry, Agent,
+    Body, BoxError, KeyVerdict, LoggedEntry, Protocol, Route, Router, UpstreamBody,
 };
 use crate::translate::anthropic::{
     self as anthropic, AnthropicEmitter, AnthropicError, ChatEvents, Keepalive, MessageAggregator,
@@ -836,7 +835,7 @@ async fn messages(
                     AnthropicError::upstream_unreachable(&sophia_core::t!(
                         "models.router.upstreamUnreachable",
                         gateway = gateway_name,
-                        error = describe(&e)
+                        error = router.unreachable_text(&e, &base)
                     )),
                     "upstream_error",
                 )

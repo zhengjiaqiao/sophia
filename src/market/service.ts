@@ -12,6 +12,7 @@ import type {
   McpReport,
   McpTargetCheck,
   McpUndoReport,
+  RepoSkills,
   ResolvedLink,
   SkillInstallPreview,
   SkillInstallRequest,
@@ -29,12 +30,17 @@ export interface MarketService {
   parseMcpJson(text: string): Promise<McpParseResult>;
   undoSkill(undoId: string): Promise<SyncReport>;
   undoMcp(undoId: string): Promise<McpUndoReport>;
+  /// 装完那一窗消失、撤销作废：装 skill 的撤销号交给后端收尾（暂存的当场移进废纸篓）。可选：样张、测试不给就不收
+  releaseSkill?(undoId: string): Promise<void>;
   /// `在访达中显示 ↗`
   reveal(path: string): void;
   /// `在 GitHub 打开 ↗` `npm 上的说明 ↗`：系统浏览器
   openUrl(url: string): void;
   /// 进页时读剪贴板（认得出才填）；读不到给空串
   readClipboard(): Promise<string>;
+  /// 一次装多个时（合集卡上按的 `安装`）取仓库成员：装其中还没装的。取不到时抛错（同下载 skill 的失败）。
+  /// 可选：样张、测试不给就一直在读
+  repoSkills?(repo: string): Promise<RepoSkills>;
   /// 安装页那一句说明：从列表直接装时列表里没有，取 SKILL.md 的 frontmatter `description`
   /// （走 raw，不占 GitHub 接口次数）；取不到给 null。可选：样张、测试不给就不写这一句
   skillDescription?(
@@ -49,11 +55,13 @@ export const marketService: MarketService = {
   planSkillInstall: api.marketPlanSkillInstall,
   installSkill: api.marketInstallSkill,
   resolveLink: api.marketResolveLink,
+  repoSkills: api.marketRepoSkills,
   planMcpInstall: api.marketPlanMcpInstall,
   installMcp: api.marketInstallMcp,
   parseMcpJson: api.marketParseMcpJson,
   undoSkill: api.marketUndo,
   undoMcp: api.mcpUndoWrite,
+  releaseSkill: api.releaseUndo,
   reveal: (path) => void api.revealInDir(path).catch(() => undefined),
   openUrl: (url) => void openUrl(url).catch(() => undefined),
   skillDescription: async (repo, branch, path, name) => {

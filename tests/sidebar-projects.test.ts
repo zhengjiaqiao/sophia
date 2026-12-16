@@ -26,22 +26,18 @@ test("unionProjects：skill ∪ MCP 两边自动发现的，去重，用户级�
   );
 });
 
-test("sortProjects：按所选时间从新到旧，没有时间的排最后，同一时间保持原序", () => {
+test("sortProjects：按最近活跃从新到旧，没有时间的排最后，同一时间保持原序（#665 起只有这一种排法）", () => {
   const list = unionProjects(
     ["/w/a", "/w/b", "/w/c", "/w/d"].map((p) => ({ key: `project:${p}`, label: p })),
     [],
   );
   const times = new Map<string, ProjectTimes>([
-    ["/w/a", { path: "/w/a", lastActive: 100, created: 400 }],
-    ["/w/b", { path: "/w/b", lastActive: 300, created: 100 }],
-    ["/w/c", { path: "/w/c", lastActive: null, created: 200 }],
+    ["/w/a", { path: "/w/a", lastActive: 100 }],
+    ["/w/b", { path: "/w/b", lastActive: 300 }],
+    ["/w/c", { path: "/w/c", lastActive: null }],
   ]);
   assert.deepEqual(
-    sortProjects(list, times, "active").map((p) => p.path),
+    sortProjects(list, times).map((p) => p.path),
     ["/w/b", "/w/a", "/w/c", "/w/d"],
-  );
-  assert.deepEqual(
-    sortProjects(list, times, "created").map((p) => p.path),
-    ["/w/a", "/w/c", "/w/b", "/w/d"],
   );
 });

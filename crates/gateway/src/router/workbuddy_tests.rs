@@ -191,6 +191,29 @@ async fn a_rejected_key_is_named_and_masked() {
     assert!(!res.text().contains("sk-workbuddy-kimi"), "{}", res.text());
 }
 
+/// 提供商答 403：多半是套餐不含这个模型，不是密钥被拒（#446）——照常转回上游的话，密钥打码，不点名拒了密钥
+#[tokio::test]
+async fn a_403_is_passed_back_not_called_a_key_rejection() {
+    let w = WorkBuddyHarness::new(Some(Arc::new(|captured: &Captured| {
+        let key = captured.header("authorization").unwrap_or("").to_owned();
+        (
+            403,
+            vec![("content-type".into(), "application/json".into())],
+            format!("{{\"error\":{{\"message\":\"model not in plan {key}\"}}}}").into_bytes(),
+        )
+    })))
+    .await;
+    let res = w.h.send(wb_req(BODY)).await;
+    assert_eq!(res.status, 403);
+    assert!(res.text().contains("model not in plan"), "{}", res.text());
+    assert!(
+        !res.text().contains("rejected the API key"),
+        "{}",
+        res.text()
+    );
+    assert!(!res.text().contains("sk-workbuddy-kimi"), "{}", res.text());
+}
+
 /// WorkBuddy 关着（清单不在）：说清楚，不转发
 #[tokio::test]
 async fn without_a_routing_list_the_namespace_is_off() {

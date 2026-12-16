@@ -1,46 +1,5 @@
-/// 来源管理页与主视图共用的纯逻辑：自动添加的默认目标、记住上次的目标、同名来源的区分片段。
-/// 不碰 api、不产 JSX。
-
-/// 这个来源上次添加时勾上的目标，以及连续几次点的是同一组
-export interface ImportMemory {
-  last: string[];
-  streak: number;
-}
-
-const STORE = "sophia.import.memory";
-
-/// localStorage 可能整个不可用（隐私模式、被清）：读不到就当没有上次
-function readAll(): Record<string, ImportMemory> {
-  try {
-    const raw = window.localStorage.getItem(STORE);
-    const parsed: unknown = raw === null ? {} : JSON.parse(raw);
-    return parsed !== null && typeof parsed === "object"
-      ? (parsed as Record<string, ImportMemory>)
-      : {};
-  } catch {
-    return {};
-  }
-}
-
-export function loadImportMemory(key: string): ImportMemory | null {
-  const found = readAll()[key];
-  return found && Array.isArray(found.last) ? found : null;
-}
-
-export function saveImportMemory(key: string, memory: ImportMemory) {
-  try {
-    window.localStorage.setItem(STORE, JSON.stringify({ ...readAll(), [key]: memory }));
-  } catch {
-    // 存不下就下次回到默认，不打扰用户
-  }
-}
-
-/// 默认目标（DESIGN「默认值」③）：这个来源上次用的目标（只留现在还在的）；
-/// 没有上次、或上次的都不在了，则可选的前两个
-export function defaultTargets(available: string[], last: string[] | undefined): string[] {
-  const kept = (last ?? []).filter((id) => available.includes(id));
-  return kept.length > 0 ? kept : available.slice(0, 2);
-}
+/// 同名来源的区分片段（主视图与位置页共用）。不碰 api、不产 JSX。
+/// （原来来源行的「自动添加的默认目标、记住上次的目标」随 #646 删掉的旧排法去掉）
 
 /// 同名来源分不清时（真机里三个「WeiboAP · 外部」），挑出每条路径里能区分它的**那一级**。
 ///

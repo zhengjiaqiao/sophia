@@ -14,7 +14,6 @@ import type {
   McpFieldSpec,
   McpReport,
   McpTargetCheck,
-  ClaudeCodeScope,
   SkillInstallPreview,
 } from "../types.ts";
 import type { InstallFailure } from "./InstallParts.tsx";
@@ -23,15 +22,18 @@ import {
   defaultChecked,
   defaultInstallLocation,
   mcpInstallBlock,
+  mcpInstalledRow,
   mcpInstalledToast,
   mcpInstalledTrust,
   keyHintTip,
   keyTrackedNote,
   mcpKeyHint,
+  mcpKeyHintClaude,
   mcpTrackedFiles,
   mcpRowView,
   projectPathOf,
   skillHandleTarget,
+  skillInstalledRow,
   skillInstalledToast,
   withTakenSkipped,
   skillPlanPending,
@@ -39,6 +41,7 @@ import {
   takenAgents,
   type InstallAgent,
   type InstallKind,
+  type InstalledRow,
   type SkillHandle,
 } from "./installView.ts";
 import { skillDownloadFailure, type SkillDownloadFailure } from "../netFailure.ts";
@@ -207,13 +210,18 @@ export function useSkillInstall(opts: SkillInstallOptions) {
     return requested.filter((id) => !taken.includes(id));
   };
   const viewFor = (names: ReadonlyArray<string>) => (id: string) =>
-    skillRowView(agentDirs, id, names);
+    skillRowView(agentDirs, id, names, [...rows, ...opts.agents]);
 
   /// 装。成了（至少装上一个）返回结果与那一窗的文案，并记下这次勾的 agent；做不成在主动作上方说原因、留在这一页
   const install = async (
     paths: ReadonlyArray<string>,
     names: ReadonlyArray<string>,
-  ): Promise<{ outcome: InstallOutcome; toast: ToastText; handle: SkillHandle | null } | null> => {
+  ): Promise<{
+    outcome: InstallOutcome;
+    toast: ToastText;
+    handle: SkillHandle | null;
+    land: InstalledRow | null;
+  } | null> => {
     // 计划还没回来：不知道哪个 agent 那里已有同名的，先不交（`安装` 此时也是禁用的）
     if (checking) return null;
     setBusy(true);
@@ -246,7 +254,13 @@ export function useSkillInstall(opts: SkillInstallOptions) {
         return null;
       }
       // 有没链上的：装完那一窗的「去处理」去这次装到的位置下的那一行（issue #111）
-      return { outcome, toast, handle: skillHandleTarget(outcome, location) };
+      // 从 `我的` 进来的：装完跳到第一个装上的那一行（#624）
+      return {
+        outcome,
+        toast,
+        handle: skillHandleTarget(outcome, location),
+        land: skillInstalledRow(outcome, location),
+      };
     } catch (error) {
       setFailure({
         key: Date.now(),
@@ -304,9 +318,8 @@ export function useMcpInstall(opts: McpInstallOptions) {
   const [checks, setChecks] = useState<McpTargetCheck[] | null>(null);
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<InstallFailure | null>(null);
-  /// 项目里 Claude Code 写到哪一格：默认仅自己（同 `claude mcp add` 的默认；spec 2026-09-30-mcp-claude-self-team R8）
-  const [claudeScope, setClaudeScope] = useState<ClaudeCodeScope>("self");
-  /// 密钥提醒（S19）的「同时加进 .gitignore」：默认不勾
+  /// 密钥提醒（S19、#492）的「不随仓库提交」：默认不勾。项目里各 agent 默认写进自己的项目文件（Claude Code 写
+  /// .mcp.json），勾上 Claude Code 改写本地配置、别的 agent 把各自的项目文件加进 .gitignore
   const [addToGitignore, setAddToGitignore] = useState(false);
 
   // 每个 agent 写不写得过去：问一次后端（只看定义与位置；不带要填的值，那些不离开这一页）
@@ -325,7 +338,8 @@ export function useMcpInstall(opts: McpInstallOptions) {
         location,
         harnessIds: rowIds.split("\n"),
         values: {},
-        claudeCodeScope: claudeScope,
+        // 检查一律按项目文件问（勾不勾「不随仓库提交」都不变），勾选才不会一勾就消失
+        claudeCodeScope: "team",
       })
       .then((next) => {
         if (n === seq.current) setChecks(next);
@@ -334,10 +348,9 @@ export function useMcpInstall(opts: McpInstallOptions) {
         // 检查不了：行照常能勾，写的时候由后端再判一次
         if (n === seq.current) setChecks(null);
       });
-  }, [service, settledDefs, location, rowIds, claudeScope]);
+  }, [service, settledDefs, location, rowIds]);
 
   const checkOf = (id: string) => checks?.find((c) => c.harnessId === id);
-  const viewOf = (id: string) => mcpRowView(checkOf(id), checked.includes(id));
   /// 勾着、而且不是整个写不过去的
   const effective = checked.filter((id) => checkOf(id)?.status !== "blocked");
   const writable = checks
@@ -349,18 +362,28 @@ export function useMcpInstall(opts: McpInstallOptions) {
   const names = definitions.map((d) => d.name);
   const block = mcpInstallBlock({ names, checked: effective, checks, fields, values });
   const keyHintFiles = mcpKeyHint(checks, writable);
+  // Claude Code 写 .mcp.json、要提醒：勾上改写本地配置
+  const claudeLocal = mcpKeyHintClaude(checks, writable);
   const keyHint =
-    keyHintFiles.length > 0
-      ? keyHintTip(keyHintFiles, projectName(projectPathOf(location) ?? ""))
+    keyHintFiles.length > 0 || claudeLocal
+      ? keyHintTip(keyHintFiles, projectName(projectPathOf(location) ?? ""), claudeLocal)
       : null;
+  const uncommitClaude = addToGitignore && claudeLocal;
+  // 勾上之后 Claude Code 那一行悬停的 `写入 …` 换成本地配置
+  const viewOf = (id: string) => {
+    const view = mcpRowView(checkOf(id), checked.includes(id));
+    return id === "claude-code" && uncommitClaude && view.path !== undefined
+      ? { ...view, path: "~/.claude.json" }
+      : view;
+  };
   const trackedFiles = mcpTrackedFiles(checks, writable);
-  const keyTracked =
-    trackedFiles.length > 0 ? keyTrackedNote(trackedFiles, keyHint !== null) : null;
+  const keyTracked = trackedFiles.length > 0 ? keyTrackedNote(trackedFiles) : null;
 
   const install = async (): Promise<{
     report: McpReport;
     toast: ToastText;
     trust: TrustNotice | null;
+    land: InstalledRow | null;
   } | null> => {
     setBusy(true);
     setFailure(null);
@@ -370,17 +393,22 @@ export function useMcpInstall(opts: McpInstallOptions) {
         location,
         harnessIds: writable,
         values: Object.fromEntries(fields.map((f) => [f.key, values[f.key] ?? ""])),
-        claudeCodeScope: claudeScope,
+        claudeCodeScope: uncommitClaude ? "self" : "team",
         // 照用户勾的交：后端写的时候自己再判一次，只给该提醒的项目文件追加（检查还没回来时也不丢）
         addToGitignore,
       });
       const toast = mcpInstalledToast(report, checks ?? [], rows, location);
-      const created = report.entries.some((e) => e.outcome === "created");
-      if (!created && report.entries.some((e) => e.outcome === "failed")) {
+      // 一处都没写成（写入时被拒也记 failed，#428）：同提示条一个判断，不报成功
+      if (toast.kind === "cannot") {
         setFailure({ key: Date.now(), toast });
         return null;
       }
-      return { report, toast, trust: mcpInstalledTrust(report, checks ?? [], rows) };
+      return {
+        report,
+        toast,
+        trust: mcpInstalledTrust(report, checks ?? [], rows),
+        land: mcpInstalledRow(report, location),
+      };
     } catch (error) {
       setFailure({
         key: Date.now(),
@@ -399,12 +427,9 @@ export function useMcpInstall(opts: McpInstallOptions) {
     viewOf,
     location,
     setLocation,
-    /// 项目位置里 Claude Code 写到哪一格；用户级不出选择
-    claudeScope,
-    setClaudeScope,
     values,
     setValue: (key: string, value: string) => setValues((prev) => ({ ...prev, [key]: value })),
-    /// 密钥提醒（S19）：「同时加进 .gitignore」的提示框文字；不出这个勾选时为 null
+    /// 密钥提醒（S19、#492）：「不随仓库提交」的提示框文字；不出这个勾选时为 null
     keyHint,
     /// 目标文件已被跟踪的那一句（在勾选的位置）；没有为 null
     keyTracked,

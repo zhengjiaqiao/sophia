@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { EVENT_STORE_BUDGET_BYTES, EVENTS_PER_INSTALL_PER_DAY } from "../src/limits";
-import { env, freshIp, postJson, uuid } from "./helpers";
+import { EVENTS_PER_INSTALL_PER_DAY } from "../src/limits";
+import { budgets, env, freshIp, postJson, uuid } from "./helpers";
 
 const eventBody = (over: Record<string, unknown> = {}) => ({
   installId: uuid(),
@@ -50,7 +50,7 @@ describe("POST /v1/event", () => {
     expect(await quotaFor(e.installId)).toBe(1);
   });
 
-  it("存下一条就按字节记进总预算；预算用完后不再存（库不会被事件写满）", async () => {
+  it("存下一条就按字节记进总预算", async () => {
     const before = await budgetUsed();
     const e = eventBody({ body: "字".repeat(100) });
     await postJson("/v1/event", e);
@@ -59,15 +59,64 @@ describe("POST /v1/event", () => {
     await postJson("/v1/event", e2);
     // 原文多 300 字节，账上也多 300：按 UTF-8 字节记，不按字数
     expect((await budgetUsed()) - before - one).toBe(one + 300);
+  });
 
-    await env.DB.prepare("UPDATE budget SET v = ?1 WHERE k = 'event_bytes'").bind(EVENT_STORE_BUDGET_BYTES).run();
+  it("预算用完：按先来后到删最旧的事件、删到刚好够再存（删的时候减账）；全删了也不够就不存、什么都不删", async () => {
+    const before = await budgetUsed();
+    await postJson("/v1/event", eventBody());
+    await postJson("/v1/event", eventBody());
+    const ids = async () => (await env.DB.prepare("SELECT id FROM event ORDER BY id").all<{ id: number }>()).results.map((r) => r.id);
+    const all = await ids();
+    const cap = budgets().event;
+    const oldestBytes = (await env.DB.prepare(
+      "SELECT length(CAST(day AS BLOB)) + length(CAST(install_id AS BLOB)) + length(CAST(version AS BLOB)) + length(CAST(os AS BLOB)) + 3 * length(CAST(signature AS BLOB)) + length(CAST(body AS BLOB)) + length(CAST(at AS BLOB)) + (SELECT v FROM budget WHERE k = 'cost_event_row') AS n FROM event WHERE id = ?1",
+    ).bind(all[0]).first<{ n: number }>())!.n;
+
+    // 账正好到预算：至少删掉最旧的一条；一次多腾出预算的 1/64（这里库小，删光为止），删的是最旧的那一截
+    await env.DB.prepare("UPDATE budget SET v = ?1 WHERE k = 'event_bytes'").bind(cap).run();
+    const e = eventBody();
+    expect(await (await postJson("/v1/event", e)).json()).toEqual({ stored: true });
+    const after = await ids();
+    const kept = after.slice(0, -1);
+    expect(kept).not.toContain(all[0]);
+    expect(kept).toEqual(all.slice(all.length - kept.length));
+    expect(await countFor(e.installId)).toBe(1);
+    expect(await budgetUsed()).toBeLessThan(cap - oldestBytes + 64 * 1024);
+
+    // 删光也腾不出：不存、一条都不删、名额不扣
+    await env.DB.prepare("UPDATE budget SET v = ?1 WHERE k = 'event_bytes'").bind(cap + 1024 * 1024 * 1024).run();
     const full = eventBody();
     const res = await postJson("/v1/event", full);
     expect(res.status).toBe(202);
     expect(await res.json()).toEqual({ stored: false });
     expect(await countFor(full.installId)).toBe(0);
     expect(await quotaFor(full.installId)).toBe(0);
+    expect(await ids()).toEqual(after);
     await env.DB.prepare("UPDATE budget SET v = ?1 WHERE k = 'event_bytes'").bind(before).run();
+  });
+
+  it("预算用完、库里事件多：一次删掉最旧的一截，腾出约预算的 1/64，不删光", async () => {
+    const before = await budgetUsed();
+    const body = "x".repeat(10_000);
+    for (let i = 0; i < 400; i += 50) {
+      await env.DB.batch(
+        Array.from({ length: 50 }, (_, k) =>
+          env.DB.prepare("INSERT INTO event (day, install_id, version, os, signature, body, at) VALUES ('2026-01-01', ?1, 'v', 'o', 'big', ?2, '2026-01-01T00:00:00Z')").bind(`big-${i + k}`, body),
+        ),
+      );
+    }
+    const count = async () => (await env.DB.prepare("SELECT COUNT(*) AS n FROM event").first<{ n: number }>())!.n;
+    const n0 = await count();
+    const cap = budgets().event;
+    await env.DB.prepare("UPDATE budget SET v = ?1 WHERE k = 'event_bytes'").bind(cap).run();
+    expect(await (await postJson("/v1/event", eventBody())).json()).toEqual({ stored: true });
+    const freed = cap - (await budgetUsed()); // 腾出的减去新存的一条（不到 4 KB）
+    expect(freed).toBeGreaterThanOrEqual(cap / 64 - 4096);
+    expect(freed).toBeLessThan(cap / 64 + 20_000);
+    const deleted = n0 + 1 - (await count());
+    expect(deleted).toBeGreaterThan(1);
+    expect(deleted).toBeLessThan(400);
+    await env.DB.batch([env.DB.prepare("DELETE FROM event WHERE signature = 'big'"), env.DB.prepare("UPDATE budget SET v = ?1 WHERE k = 'event_bytes'").bind(before)]);
   });
 
   it("同一台电脑每天有上限，超出的丢掉（仍是 202）；重复签名不占名额", async () => {

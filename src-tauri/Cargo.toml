@@ -15,9 +15,6 @@ name = "sophia_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [features]
-# 微博内部版。默认关闭：公开版就是不加任何 feature 的默认构建，
-# 内部版用 `--features weiboap`（见 Makefile 与 docs/specs 的双版本方案）。
-weiboap = ["sophia-core/weiboap"]
 # 故意出错的入口（spec 2026-10-04-local-diagnostics 风险 2）：调试版总是带着；正式版只有验证崩溃记录时
 # 用 `--features diag-faults` 打一个包，发布的包不开。release 构建开它要显式 SOPHIA_ALLOW_DIAG_FAULTS=1（build.rs 把关）
 diag-faults = []
@@ -53,12 +50,14 @@ log = "0.4"
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider", "http2"] }
 # 反馈截图按 base64 文本上传（接收服务按文本存，省得在 Worker 里转码）；与 sophia-gateway 同版本
 base64 = "0.23.1"
+# MCP 发现的签名数据（#695）：用数据专用公钥 `src-tauri/mcp-data.pub` 验 minisign 签名（库与 tauri-plugin-updater 用的同一份）
+minisign-verify = "0.2.5"
 rustls = { version = "0.23.45", default-features = false, features = ["ring", "std", "logging", "tls12"] }
 
 # 托盘面板的原生窗口细节（去掉弹出时从中心放大的动画、圆角）：tauri 自己就依赖这两个，版本随它
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", features = ["NSWindow", "NSView", "NSResponder", "NSColor", "NSGraphics", "NSEvent", "NSScreen", "NSImage", "NSFont", "NSFontDescriptor", "NSAttributedString", "NSStringDrawing", "NSStatusItem", "NSStatusBarButton", "NSButton", "NSControl", "NSImageRep", "NSVisualEffectView"] }
+objc2-app-kit = { version = "0.3", features = ["NSWindow", "NSView", "NSResponder", "NSColor", "NSGraphics", "NSEvent", "NSScreen", "NSImage", "NSBezierPath", "NSFont", "NSFontDescriptor", "NSAttributedString", "NSStringDrawing", "NSStatusItem", "NSStatusBarButton", "NSButton", "NSControl", "NSImageRep", "NSVisualEffectView", "NSGlassEffectView"] }
 objc2-foundation = { version = "0.3", features = ["NSArray", "NSGeometry", "NSAttributedString", "NSDictionary", "NSString", "NSData", "NSProcessInfo", "NSLocale", "NSError", "NSTimeZone", "NSAppleEventManager", "NSAppleEventDescriptor"] }
 # 菜单栏用量：屏幕是否睡着（调度暂停）
 objc2-core-graphics = { version = "0.3", features = ["CGDirectDisplay", "CGDisplayConfiguration"] }

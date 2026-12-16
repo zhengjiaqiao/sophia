@@ -1,4 +1,4 @@
-//! Sophia 起的子进程（「连接 Claude 用量」的安装脚本与 `claude auth login`、后台用量探测）用什么代理
+//! Sophia 起的子进程（「登录 Claude Code」的 `claude auth login`、后台用量探测）用什么代理
 //! （spec #195「修订（2026-10-07）：代理」）。
 //!
 //! 命令行程序（Claude Code、安装脚本里的 curl）不读 macOS 网络设置，只认环境变量；从 Dock 打开的 Sophia
@@ -184,7 +184,7 @@ fn system_settings() -> Option<Settings> {
         .ok()
         .map(|out| crate::sysproxy::parse(&out));
     if settings.as_ref().is_some_and(|s| s.pac_enabled) {
-        log::info!("系统开着自动代理（PAC）：本版不支持，子进程按没有系统代理处理");
+        log::info!("system auto proxy (PAC) is on: unsupported, child processes treat it as no system proxy");
     }
     *cache = Some((Instant::now(), settings.clone()));
     settings

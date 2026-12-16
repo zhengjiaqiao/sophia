@@ -587,43 +587,80 @@ async fn third_party_error_is_passed_through() {
     assert!(res.text().contains("Too Many Requests"));
 }
 
-/// 上游 401 / 403（两种协议）：一律回 403 并说明是第三方网关拒绝了密钥。
+/// 上游 401（两种协议）：回 403 并说明是第三方网关拒绝了密钥。
 /// 不回 401：Codex 会把 401 当成自己的 ChatGPT 登录失效
 #[tokio::test]
 async fn third_party_key_rejection_becomes_403() {
-    for status in [401u16, 403] {
-        for chat in [false, true] {
-            let respond: Responder = Arc::new(move |_| {
-                (
-                    status,
-                    vec![("content-type".into(), "application/json".into())],
-                    br#"{"type":"error","error":"Unauthorized"}"#.to_vec(),
-                )
-            });
-            let (h, body) = if chat {
-                (Harness::chat(Some(respond)).await, RESPONSES_BODY)
-            } else {
-                (
-                    Harness::new(Some(respond)).await,
-                    r#"{"model":"weibo-glm-5"}"#,
-                )
-            };
-            let res = h.send(post(body)).await;
-            assert_eq!(
-                res.status,
+    let status = 401u16;
+    for chat in [false, true] {
+        let respond: Responder = Arc::new(move |_| {
+            (
+                status,
+                vec![("content-type".into(), "application/json".into())],
+                br#"{"type":"error","error":"Unauthorized"}"#.to_vec(),
+            )
+        });
+        let (h, body) = if chat {
+            (Harness::chat(Some(respond)).await, RESPONSES_BODY)
+        } else {
+            (
+                Harness::new(Some(respond)).await,
+                r#"{"model":"weibo-glm-5"}"#,
+            )
+        };
+        let res = h.send(post(body)).await;
+        assert_eq!(
+            res.status,
+            403,
+            "upstream {status}, chat {chat}: {}",
+            res.text()
+        );
+        let message = json(&res.body)["error"]["message"]
+            .as_str()
+            .unwrap_or("")
+            .to_owned();
+        assert!(
+            message.contains("rejected the API key") && message.contains("Unauthorized"),
+            "upstream {status}, chat {chat}: {message}"
+        );
+    }
+}
+
+/// 上游 403（两种协议）：多半是套餐不含这个模型或账号无权限，不是密钥被拒（#446）——照常把上游的话转回去（403、
+/// 密钥打码），不说「拒绝了密钥」
+#[tokio::test]
+async fn third_party_403_is_not_a_key_rejection() {
+    for chat in [false, true] {
+        let respond: Responder = Arc::new(move |_| {
+            (
                 403,
-                "upstream {status}, chat {chat}: {}",
-                res.text()
-            );
-            let message = json(&res.body)["error"]["message"]
-                .as_str()
-                .unwrap_or("")
-                .to_owned();
-            assert!(
-                message.contains("rejected the API key") && message.contains("Unauthorized"),
-                "upstream {status}, chat {chat}: {message}"
-            );
-        }
+                vec![("content-type".into(), "application/json".into())],
+                format!(
+                    r#"{{"error":{{"message":"model not in your plan ({THIRD_PARTY_KEY})"}}}}"#
+                )
+                .into_bytes(),
+            )
+        });
+        let (h, body) = if chat {
+            (Harness::chat(Some(respond)).await, RESPONSES_BODY)
+        } else {
+            (
+                Harness::new(Some(respond)).await,
+                r#"{"model":"weibo-glm-5"}"#,
+            )
+        };
+        let res = h.send(post(body)).await;
+        let text = res.text();
+        assert_eq!(res.status, 403, "chat {chat}: {text}");
+        assert!(
+            text.contains("model not in your plan"),
+            "chat {chat}: {text}"
+        );
+        assert!(
+            !text.contains("rejected the API key"),
+            "chat {chat}: {text}"
+        );
+        assert!(!text.contains(THIRD_PARTY_KEY), "chat {chat}: {text}");
     }
 }
 
@@ -2482,8 +2519,8 @@ impl VerdictHarness {
     }
 }
 
-/// 第三方 401 / 403 报「被拒」（带去了密钥的原文），2xx 报「接受」；同一把密钥、同一结论只报一次，
-/// 换了密钥重报；别的失败（5xx）说明不了密钥，不报。两种协议都是
+/// 第三方 401 报「被拒」（带去了密钥的原文），2xx 报「接受」；同一把密钥、同一结论只报一次，
+/// 换了密钥重报；别的失败（403、5xx）说明不了密钥，不报。两种协议都是
 #[tokio::test]
 async fn key_verdicts_are_reported_on_change_only() {
     for protocol in [Protocol::Responses, Protocol::Chat] {
@@ -2503,11 +2540,16 @@ async fn key_verdicts_are_reported_on_change_only() {
             "原文里不能有密钥：{detail}"
         );
 
-        v.answer(403);
         assert_eq!(v.h.send(request()).await.status, 403);
         assert_eq!(v.verdicts().len(), 1, "{protocol:?}：结论没变，不再报");
 
+        // 403 只说这个模型用不了，说明不了密钥（#446）：换了密钥也不报
         *v.key.lock().unwrap() = "sk-another-key".to_owned();
+        v.answer(403);
+        assert_eq!(v.h.send(request()).await.status, 403);
+        assert_eq!(v.verdicts().len(), 1, "{protocol:?}：403 不说明密钥");
+
+        v.answer(401);
         assert_eq!(v.h.send(request()).await.status, 403);
         assert_eq!(v.verdicts().len(), 2, "{protocol:?}：换了密钥，重报");
 
@@ -2534,4 +2576,66 @@ async fn without_a_sink_key_rejection_still_answers_403() {
     let respond: Responder = Arc::new(|_| (401, vec![], b"{}".to_vec()));
     let h = Harness::new(Some(respond)).await;
     assert_eq!(h.send(post(RESPONSES_BODY)).await.status, 403);
+}
+
+// ---------- 一律跟随系统代理（#569 撤回 #264） ----------
+
+/// 一个连不上的代理地址：占一个端口再放掉，连过去会被拒
+async fn dead_proxy() -> url::Url {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    drop(listener);
+    url::Url::parse(&format!("http://{addr}")).unwrap()
+}
+
+impl Harness {
+    /// 同 [`Harness::new`]，但系统代理指向 `proxy`（每个地址都走它）
+    async fn behind_proxy(proxy: url::Url) -> Self {
+        let mut h = Self::new(None).await;
+        h.router = Router::new(Config {
+            third_party_url: String::new(),
+            third_party_protocol: Protocol::Responses,
+            chatgpt_url: format!("{}/backend-api/codex", h.chatgpt.url),
+            openai_url: format!("{}/v1", h.openai.url),
+            routing_catalog_path: h.dir.path().join("routing.json"),
+            activity_log_path: Some(h.dir.path().join("router.log")),
+            third_party_key: Arc::new(|_, _| Ok(THIRD_PARTY_KEY.to_owned())),
+            max_body_bytes: 0,
+            proxy: Some(Arc::new(move |_| Some(proxy.clone()))),
+            claude_routing_path: None,
+            workbuddy_routing_path: None,
+            router_token: Arc::new(|| Err("not set".to_owned())),
+            keepalive: Duration::ZERO,
+            locale: None,
+            key_verdicts: None,
+        })
+        .unwrap();
+        h
+    }
+}
+
+/// 旧版本写的清单里标了 `direct` 的上游照常读，但和没标的一样跟随系统代理：代理挂了两家都连不上，
+/// 原文都写明走的是哪个代理
+#[tokio::test]
+async fn every_upstream_follows_the_system_proxy_even_if_an_old_list_says_direct() {
+    let proxy = dead_proxy().await;
+    let h = Harness::behind_proxy(proxy.clone()).await;
+    let cn = FakeUpstream::start(None).await;
+    let global = FakeUpstream::start(None).await;
+    h.catalog(&format!(
+        r#"{{"providers":[{{"id":"cn","base_url":"{}/v1","protocol":"responses","direct":true}},
+                          {{"id":"global","base_url":"{}/v1","protocol":"responses"}}],
+            "models":[{{"slug":"cn-m","provider":"cn"}},{{"slug":"global-m","provider":"global"}}]}}"#,
+        cn.url, global.url
+    ));
+    let want = format!("via proxy 127.0.0.1:{}", proxy.port().unwrap());
+    for model in ["cn-m", "global-m"] {
+        let res = h
+            .send(post(&format!(r#"{{"model":"{model}","input":"hi"}}"#)))
+            .await;
+        assert_eq!(res.status, 502, "{model}: {}", res.text());
+        assert!(res.text().contains(&want), "{model}: {}", res.text());
+    }
+    assert!(cn.requests.lock().unwrap().is_empty());
+    assert!(global.requests.lock().unwrap().is_empty());
 }

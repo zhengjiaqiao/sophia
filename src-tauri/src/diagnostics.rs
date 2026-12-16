@@ -286,8 +286,7 @@ fn log_dir() -> PathBuf {
     home.join("Library/Logs").join(identity())
 }
 
-/// 正在写的日志文件 `sophia.log`（反馈附诊断内容时读它的末尾；内部版没有反馈）
-#[cfg(not(feature = "weiboap"))]
+/// 正在写的日志文件 `sophia.log`（反馈附诊断内容时读它的末尾）
 pub fn log_file() -> PathBuf {
     log_dir().join(LOG_FILE)
 }
@@ -375,7 +374,6 @@ fn record_panic(info: &std::panic::PanicHookInfo<'_>) {
     // 自动上报的崩溃次数：panic = "abort"，内存里的次数马上就没了，当场落盘（落不进去记在旁边，下次启动补上）；
     // 已去隐私的崩溃记录记在崩溃旁文件里，下次启动作为事件补传（R8）
     sophia_core::report::count(sophia_core::report::Kind::Panic);
-    #[cfg(not(feature = "weiboap"))]
     crate::report::on_panic(&report);
     log::error!("panic（{}）：{message}", location.as_deref().unwrap_or("-"));
     flush_log(Duration::from_secs(1));
@@ -415,6 +413,14 @@ pub fn redact_text(text: String) -> String {
 #[tauri::command]
 pub fn debug_fault() -> Option<String> {
     faults::raw()
+}
+
+/// 调试版 `SOPHIA_TOAST_HOLD=1`：带撤销的提示条不自动消失（真机验收里后台点击来回几轮常错过撤销）。
+/// 同 `SOPHIA_FAULT` 只在调试版与 `diag-faults` 构建里认，正式版恒为 false
+#[tauri::command]
+pub fn debug_toast_hold() -> bool {
+    cfg!(any(debug_assertions, feature = "diag-faults"))
+        && std::env::var("SOPHIA_TOAST_HOLD").is_ok_and(|v| v.trim() == "1")
 }
 
 /// `gateway_state` 是否该故意报「读不到状态 · 没权限」（`SOPHIA_FAULT=gateway-state`）：一直报，直到

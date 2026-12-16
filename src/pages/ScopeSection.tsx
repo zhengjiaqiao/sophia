@@ -35,7 +35,8 @@ export interface ScopeSectionProps {
 /// 设置 `Skills 和 MCP` 一节的 `生效范围` 一块（spec 2026-10-05-skill-mcp-batch2「项目来源」；DESIGN「设置 › 生效范围」）：
 /// SKILLS、MCP 页筛选行上那一排在这里管，**勾上的才出现在筛选行与「切换项目…」浮层里**。
 /// 一块＝一条设置行（名字 `生效范围` + 灰字说用户级与项目从哪来，右端 `+ 项目`）连同下面的名单（2026-10-06 并节）。
-/// 名单画法照 `显示的 agent`（三列 `CheckRow` grid），差两处：第一格用户级勾着且禁用；
+/// 名单画法照 `显示的 agent`（三列 `CheckRow` grid），差两处：第一格用户级一直勾着、名字后写 `一直在`
+/// （#313 R15：不画成灰的禁用框，按下不改、当即说「一直在，不能取消」）；
 /// 项目格没有图标，停上去提示框给路径。只有勾不勾一个动作——没有「移除」、不分手动还是自动；
 /// 没勾的折进下面「不显示的 N 个 ›」（照「未安装的 N 个 ›」，拉手在字后），拉开能勾回来
 export function ScopeSection({
@@ -105,13 +106,15 @@ export function ScopeSection({
         </span>
       </SettingRow>
       <div className="settings-page__grid">
-        {/* 用户级一直在：勾着、禁用，按下即说原因 */}
+        {/* 用户级一直在：勾着置灰、名字照常，名字后写 `一直在`；按下不改、当即说原因（2026-11-12，取代 R15 的照常勾框） */}
         <div className="settings-page__cell">
           <CheckRow
             size="grid"
             checked
             onChange={() => undefined}
-            disabledReason={t("settings.scope.userLocked")}
+            note={t("settings.scope.always")}
+            refuseReason={t("settings.scope.userLocked")}
+            locked
           >
             {t("skills.scope.user")}
           </CheckRow>

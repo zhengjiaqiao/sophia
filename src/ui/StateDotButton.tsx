@@ -5,8 +5,8 @@ import type { ButtonHTMLAttributes, ReactNode } from "react";
 /// 悬停 / 键盘聚焦它时，里面 `hoverable` 的 `StateDot` 出光晕（点本身不变）；键盘焦点 1px `ink` 外框。
 ///
 /// 里面放 `StateDot`（或忙碌时的 14 宽刻度）；点击、键盘、读屏名都由调用方给，其余属性原样落到 `<button>` 上
-/// （`Tooltip` 转进来的 `aria-describedby` 也是）。刚变化的那一格要闪一下：在**格子**上加 `data-flash`
-/// （见 ui.css「刚变化的格子闪一下」），不在这颗按钮上
+/// （`Tooltip` 转进来的 `aria-describedby` 也是）。刚写入的那一格要播实心长出来 / 缩回：在**格子**上加 `data-flash`
+/// （见 ui.css「刚写入的格子」），不在这颗按钮上
 export interface StateDotButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
   children: ReactNode;
 }

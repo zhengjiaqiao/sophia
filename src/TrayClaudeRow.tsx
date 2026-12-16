@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import type { ReactElement } from "react";
 import { api } from "./api.ts";
 import { t } from "./i18n.ts";
@@ -12,36 +12,40 @@ import {
   claudeSwitchTip,
 } from "./claudeView.ts";
 import { parseBackendError } from "./backendError.ts";
+import { copyDetails } from "./diagnostics.ts";
+import { sayNotice } from "./trayView.ts";
 import type { RestartPhase } from "./modelsView.ts";
 import type { TrayRowProps } from "./shell/agentRegistry.ts";
 import type { GatewayState } from "./types.ts";
 import { trayClaudeRow } from "./trayView.ts";
 import {
+  AgentIcon,
   BusySlot,
   Button,
   Confirm,
   FloatingToast,
   NoticePanel,
   Switch,
+  TipLines,
   Toast,
   Tooltip,
-  TruncTip,
 } from "./ui/index.ts";
 
-/// 托盘面板里 Claude 那一块的「第三方模型」一行（注册表 Claude 那一项的 `trayRow`，经 TrayModelsRow 导出；
+/// 托盘面板 `第三方模型` 段里 Claude 桌面应用那一行（注册表 Claude 那一项的 `trayRow`，经 TrayModelsRow 导出；
 /// spec 2026-09-29 R44，DESIGN「托盘面板」「Claude 的页：桌面应用」）。样式在 TrayPanel.css。
 ///
-/// 与 Codex 那一行同一骨架（TrayModelsRow 的 `TrayThirdPartyModels`）：名字 + 右端 [键位 12 开关]，
+/// 与 Codex 那一行同一骨架（TrayModelsRow 的 `TrayThirdPartyModels`）：图标 + 名字 …… [键位 12 开关]，
+/// 开着时第二行灰字；
 /// 确认与做不成的灰面板在行下当场展开。只差 Claude 自己的几样：
 /// - 开关＝配置里开没开：拨了就写、不确认、乐观翻转。桌面应用在运行时后端只记为待生效（键位出 `重启生效`），
-///   没在运行时当场写好（开着时键位出 `打开 Claude`）。撤回由后端在同一动作里做（spec R32），这里不反向再写；
+///   没在运行时当场写好（开着时键位出 `启动`）。撤回由后端在同一动作里做（spec R32），这里不反向再写；
 ///   没成就重读真实状态、画上去，行下灰面板 + `再试一次`
-/// - 键位 `重启生效` / `打开 Claude` 占同一位（claudeView.claudeKeyKind）。`重启生效` 打断正在用的桌面应用，
-///   先在面板里展开 `重启 Claude？`（正文按方向）；`打开 Claude` 不打断什么，不确认。后端等到它重新在跑才返回
-/// - 开着时能力行下一行灰字 `账号里的对话暂时看不到`（代价写在明处）；已选不进托盘（托盘是拨开关的地方）
+/// - 键位 `重启` / `启动`（读屏全称 `重启 Claude` / `启动 Claude`）占同一位（claudeView.claudeKeyKind）。`重启` 打断正在用的桌面应用，
+///   先在面板里展开 `重启 Claude？`（正文按方向）；`启动` 不打断什么，不确认。后端等到它重新在跑才返回
+/// - 开着时第二行灰字 `账号里的对话暂时看不到`（代价写在明处）；已选不进托盘（托盘是拨开关的地方）
 /// - Esc：确认开着先收回那一问（捕获阶段接住）；面板每次弹出，上次没答的确认作废
 
-/// `✓ 已重启 / 已打开` 的锚：能力行右端那一组（键位 + 开关）
+/// `✓ 已重启 / 已启动` 的锚：那一家右端那一组（键位 + 开关）
 const endOf = (probe: HTMLElement) => probe.closest(".tray__end");
 
 /// 键位那一处在做什么：modelsView 的阶段（switching / restarting / done / launching / launched），外加确认展开着
@@ -51,18 +55,28 @@ type Phase = RestartPhase | { kind: "confirming" };
 interface TrayNotice {
   message: string;
   reason: string;
+  /// 技术原文（去隐私后），进「!」
+  detail?: string;
   retry: () => void;
   for: "restart" | "launch" | "switch";
 }
 
-export function TrayClaudeModels({ title, state, tray }: TrayRowProps) {
+export function TrayClaudeModels({ agent, name, title, state, tray, announce }: TrayRowProps) {
   const view = claudeOf(state);
   const [busy, setBusy] = useState(false);
   const [phase, setPhase] = useState<Phase>({ kind: "idle" });
   const [notice, setNotice] = useState<TrayNotice | null>(null);
   const confirmId = useId();
+  /// 上一次没做成的技术原文（去隐私后），进灰面板的「!」
+  const lastDetail = useRef<string | undefined>(undefined);
 
-  // 面板每次弹出：收起时没答的确认作废；正在做的（重启、打开、拨开关）照常做完
+  // 没做成的那一句交给这一家的读屏区（灰面板连内容一起插进来，读屏可能漏念）；
+  // 做成了的 `✓ 已启动` 那一窗自己是 role=status，不再在这里念一遍
+  useEffect(() => {
+    if (notice) announce(sayNotice(notice.message, notice.reason));
+  }, [notice, announce]);
+
+  // 面板每次弹出：收起时没答的确认作废；正在做的（重启、启动、拨开关）照常做完
   useEffect(() => {
     setPhase((p) =>
       p.kind === "restarting" || p.kind === "switching" || p.kind === "launching"
@@ -100,13 +114,16 @@ export function TrayClaudeModels({ title, state, tray }: TrayRowProps) {
   const run = async (act: () => Promise<GatewayState>) => {
     setNotice(null);
     setBusy(true);
+    lastDetail.current = undefined;
     let reason: string | null = null;
     try {
       await tray.idle();
       const fresh = await act();
       if (tray.alive()) tray.applyGateway(fresh);
     } catch (error) {
-      reason = parseBackendError(String(error)).message;
+      const parsed = parseBackendError(String(error));
+      reason = parsed.message;
+      lastDetail.current = parsed.detail;
       await reread();
     } finally {
       if (tray.alive()) setBusy(false);
@@ -126,6 +143,7 @@ export function TrayClaudeModels({ title, state, tray }: TrayRowProps) {
       setNotice({
         message: claudeSwitchText(next).failed,
         reason,
+        detail: lastDetail.current,
         retry: () => void toggle(next),
         for: "switch",
       });
@@ -142,13 +160,14 @@ export function TrayClaudeModels({ title, state, tray }: TrayRowProps) {
       setNotice({
         message: t("models.notice.notRestarted", { app: "Claude" }),
         reason,
+        detail: lastDetail.current,
         retry: () => void restartClaude(),
         for: "restart",
       });
     }
   };
 
-  /// 打开 Claude：有待生效的先写再打开，后端等到它在跑才返回；不确认
+  /// 启动 Claude：有待生效的先写再启动，后端等到它在跑才返回；不确认
   const launchClaude = async () => {
     setPhase({ kind: "launching" });
     const reason = await run(() => api.gatewayLaunchClaude());
@@ -156,8 +175,9 @@ export function TrayClaudeModels({ title, state, tray }: TrayRowProps) {
     setPhase(reason === null ? { kind: "launched" } : { kind: "idle" });
     if (reason !== null) {
       setNotice({
-        message: t("models.notice.notOpened", { app: "Claude" }),
+        message: t("models.notice.notLaunched", { app: "Claude" }),
         reason,
+        detail: lastDetail.current,
         retry: () => void launchClaude(),
         for: "launch",
       });
@@ -179,67 +199,71 @@ export function TrayClaudeModels({ title, state, tray }: TrayRowProps) {
       (notice.for === "launch" && key === "launch"));
   const label = t("models.tray.switchLabel", { tool: "Claude", title });
 
-  /// 开关旁那一位：忙碌刻度 / `✓ 已重启 · 已打开` / `重启生效` / `打开 Claude`
+  /// 键位那一处：`✓ 已重启 · 已启动` / `重启` / `启动`（忙时同一颗键平贴 + 刻度）。
+  /// 键上只写短名，读屏名与提示框用全称（`重启 Claude`、`启动 Claude`，全称包含短名）。
+  /// 忙闲同一棵树（Tooltip > BusySlot key > Button）：键不重挂，键盘按下后焦点留在它上面；
+  /// 忙时键 aria-disabled、读屏名与提示框换成「正在启动 Claude」（DESIGN-components「忙碌」例外三）
   const keySlot = (): ReactElement | null => {
-    if (phase.kind === "restarting" || phase.kind === "launching") {
-      const restarting = phase.kind === "restarting";
-      return (
-        <BusySlot
-          busy
-          label={
-            restarting
-              ? t("models.control.restartingLabel", { app: "Claude" })
-              : t("models.control.openingLabel", { app: "Claude" })
-          }
-        >
-          <Button size="compact">
-            {restarting
-              ? t("models.control.restartKey")
-              : t("models.control.openKey", { app: "Claude" })}
-          </Button>
-        </BusySlot>
-      );
-    }
     if (phase.kind === "done" || phase.kind === "launched") {
       return (
         <FloatingToast align="end" anchor={endOf}>
           <Toast
             kind="success"
-            sentence={phase.kind === "done" ? "models.control.restarted" : "models.control.opened"}
+            sentence={
+              phase.kind === "done" ? "models.control.restarted" : "models.control.launched"
+            }
             onDismiss={dismissDone}
           />
         </FloatingToast>
       );
     }
-    if (key === null) return null;
-    const restart = key === "restart";
-    const text = restart
-      ? t("models.control.restartKey")
-      : t("models.control.openKey", { app: "Claude" });
+    const working = phase.kind === "restarting" || phase.kind === "launching";
+    const kind = working ? (phase.kind === "restarting" ? "restart" : "launch") : key;
+    if (kind === null) return null;
+    const restart = kind === "restart";
+    const text = restart ? t("tray.key.restart") : t("tray.key.launch");
+    const busyLabel = restart
+      ? t("models.control.restartingLabel", { app: "Claude" })
+      : t("models.control.launchingLabel", { app: "Claude" });
+    const fullName = restart
+      ? t("tray.key.restartName", { app: "Claude" })
+      : t("models.control.launchKey", { app: "Claude" });
     const expanded = restart ? phase.kind === "confirming" : undefined;
     return (
-      <Tooltip content={restart ? claudeRestartTip() : claudeLaunchTip()} placement="bottom">
-        {busy ? (
-          <Button size="compact" disabled disabledReason={t("models.control.busyPrev")}>
-            {text}
-          </Button>
-        ) : (
-          <Button
-            size="compact"
-            onClick={
-              restart
-                ? () => {
-                    setNotice(null);
-                    setPhase({ kind: "confirming" });
-                  }
-                : () => void launchClaude()
-            }
-            ariaExpanded={expanded}
-            ariaControls={expanded ? confirmId : undefined}
-          >
-            {text}
-          </Button>
-        )}
+      <Tooltip
+        content={working ? busyLabel : restart ? claudeRestartTip() : claudeLaunchTip()}
+        placement="bottom"
+      >
+        <BusySlot busy={working} mode="key" label={busyLabel}>
+          {busy && !working ? (
+            <Button
+              size="compact"
+              disabled
+              disabledReason={t("models.control.busyPrev")}
+              ariaLabel={fullName}
+            >
+              {text}
+            </Button>
+          ) : (
+            <Button
+              size="compact"
+              ariaDisabled={working}
+              onClick={
+                restart
+                  ? () => {
+                      setNotice(null);
+                      setPhase({ kind: "confirming" });
+                    }
+                  : () => void launchClaude()
+              }
+              ariaExpanded={expanded}
+              ariaControls={expanded ? confirmId : undefined}
+              ariaLabel={working ? busyLabel : fullName}
+            >
+              {text}
+            </Button>
+          )}
+        </BusySlot>
       </Tooltip>
     );
   };
@@ -247,12 +271,11 @@ export function TrayClaudeModels({ title, state, tray }: TrayRowProps) {
   return (
     <>
       <div className="tray__cap">
-        {/* 名字撑满键位左边的宽（同 Codex 那一行）：不撑开的话开关贴着名字，不在右端 */}
-        <TruncTip content={title} fit="grow">
-          <span className="tray__cap-title">{title}</span>
-        </TruncTip>
+        {/* 行首图标 + 这一家在模型页里的名字（全称，不截断） */}
+        <AgentIcon id={agent} name={name} size={16} />
+        <span className="tray__cap-title">{name}</span>
         <span className="tray__end">
-          {/* 键位：失败的灰面板出来时让给它 */}
+          {/* 键位：`重启` / `启动` 在开关左边 12；失败的灰面板出来时让给它 */}
           {noticeLive ? null : keySlot()}
           {/* 开关＝配置里开没开：按不动时按下即说原因；拨了就写，滑块当即过去 */}
           {row.toggle.disabledReason !== null && phase.kind !== "switching" ? (
@@ -268,7 +291,7 @@ export function TrayClaudeModels({ title, state, tray }: TrayRowProps) {
               busy={phase.kind === "switching"}
               label={claudeSwitchText(phase.kind === "switching" ? phase.next : true).busy}
             >
-              <Tooltip content={claudeSwitchTip(on)} placement="bottom">
+              <Tooltip content={<TipLines {...claudeSwitchTip(on)} />} placement="bottom">
                 <Switch
                   checked={on}
                   onChange={(next) => void toggle(next)}
@@ -282,8 +305,8 @@ export function TrayClaudeModels({ title, state, tray }: TrayRowProps) {
           )}
         </span>
       </div>
-      {/* 开着时的代价写在明处（12 ink-mute，同一条左沿） */}
-      {on ? <p className="tray__cost">{claudeAccountCost()}</p> : null}
+      {/* 第二行只放灰字：开着时的代价（12 ink-mute，与名字左沿对齐，放不下就折行） */}
+      {on ? <p className="tray__sub">{claudeAccountCost()}</p> : null}
       {phase.kind === "confirming" && key === "restart" ? (
         // 确认在面板里当场展开（窄面板形态）：标题 + 按方向的后果 + `取消` 与主动作
         <div className="tray__confirm">
@@ -306,6 +329,8 @@ export function TrayClaudeModels({ title, state, tray }: TrayRowProps) {
             scope="section"
             message={notice.message}
             reason={notice.reason}
+            technical={notice.detail}
+            onCopy={(text) => copyDetails(text)}
             action={{ label: t("models.notice.retry"), onClick: notice.retry }}
             onClose={() => setNotice(null)}
           />

@@ -25,31 +25,3 @@ test("shortPath：主目录写成 ~；超过四级留开头两级与末两级、
   assert.equal(shortPath("C:\\Users\\x\\a\\b\\c\\d"), "C:\\Users\\…\\c\\d");
   setHome(null);
 });
-
-test("configPathText：项目里的文件只写项目里的那段；别处超过两级中段省成 …、留文件名", async () => {
-  const { configPathText } = await import("../src/pathText.ts");
-  setHome("/Users/jia");
-  assert.equal(configPathText("/Users/jia/.claude.json"), "~/.claude.json");
-  assert.equal(configPathText("/Users/jia/.codex/config.toml"), "~/.codex/config.toml");
-  assert.equal(
-    configPathText("/Users/jia/Library/Application Support/Claude/claude_desktop_config.json"),
-    "~/…/claude_desktop_config.json",
-  );
-  // 项目的本地配置写在主目录的 ~/.claude.json 里，不在项目下：照别处的写
-  assert.equal(
-    configPathText("/Users/jia/.claude.json", "/Users/jia/code/CardBox"),
-    "~/.claude.json",
-  );
-  assert.equal(
-    configPathText("/Users/jia/code/CardBox/.mcp.json", "/Users/jia/code/CardBox/"),
-    "~/…/.mcp.json",
-  );
-  assert.equal(
-    configPathText("/Users/jia/code/CardBox/.codex/config.toml", "/Users/jia/code/CardBox"),
-    "~/…/.codex/config.toml",
-  );
-  // 项目不在主目录下
-  assert.equal(configPathText("/opt/work/a/.mcp.json", "/opt/work/a"), "/…/.mcp.json");
-  assert.equal(configPathText("/etc/codex/config.toml"), "/…/config.toml");
-  setHome(null);
-});

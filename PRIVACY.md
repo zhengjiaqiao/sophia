@@ -31,21 +31,21 @@ Sophia 是在你电脑上运行的桌面应用。这份说明写清楚 Sophia �
 
 用户名、项目名、skill 与 MCP 的内容、配置文件、密钥、你和模型之间的请求与回复、外部原因（网络、第三方服务、你的配置）引起的错误的原文——自动上报都不发（只有你主动反馈时附带的最近错误记录里可能有，见上）。你电脑上的文件和文件夹路径不发；Sophia 自身出错、错误原文里带着路径时，只留文件名。
 
-**IP 地址**：任何网络请求都会带上你的 IP 地址。接收服务只在限流（防止被人刷）时短暂用到它，不写进数据库，也不保存它的哈希。
+**IP 地址**：任何网络请求都会带上你的 IP 地址。接收服务只用它防止被人刷：数一数同一个 IP 每分钟、每天发了多少，这个计数只在内存里，第二天就清掉；IP 不写进数据库，也不保存它的哈希。
 
 Sophia 的其他联网是功能本身要用的，直接连对应的服务，不经过维护者的服务器：检查 Sophia 更新（GitHub）、在「发现」里搜索和安装 skill / MCP（skills.sh、MCP Registry、GitHub）、菜单栏用量向 Claude Code、Codex 查你自己的用量、模型网关把你的请求转给你自己配置的服务商。
 
 ## 存多久
 
-每日上报的原始记录存 13 个月；之后只留按天汇总的数字（台数、版本与系统的分布、各类异常次数之和），不再有安装 ID。错误记录存 13 个月后删除。反馈的文字与截图存 12 个月后删除；库快满时先删最旧的截图，文字保留。
+每日上报的原始记录存 13 个月；之后只留按天汇总的数字（台数、版本与系统的分布、各类异常次数之和），不再有安装 ID。错误记录存 13 个月后删除。反馈的文字与截图存 12 个月后删除。库快满时按时间先删最旧的：截图、反馈、错误记录直接删；每日上报先并成按天汇总的数字，再删原始记录。服务器每天备份一次、备份留 7 天，所以删掉的数据在备份里还会多留至多 7 天。
 
-只有维护者能看这些数据（统计页有口令）。数据存在 Cloudflare（Workers 与 D1）。
+只有维护者能看这些数据（统计页有口令）。数据存在维护者在阿里云（上海）租用的服务器上；2026 年 10 月 16 日之前的版本发到 Cloudflare（Workers 与 D1）。
 
 ## 怎么关
 
 - 设置 › 关于 › 「使用统计和错误报告」，关掉开关。关掉后你电脑上的安装 ID 立即删除，之后不再自动发送任何东西。
 - 或者设环境变量 `DO_NOT_TRACK=1`：Sophia 不自动发送任何东西（设置里也不再显示这一行）。
-- 开发版（debug 构建）、从源码自己编译的版本、内部版里没有接收服务的地址，从不发送。开发版只在开发者自己用环境变量把它指向测试用的接收服务时，才往那里发。
+- 从源码自己编译的版本里没有接收服务的地址，从不发送。开发版（debug 构建）只发往 Sophia 维护者自己的测试用接收服务（与正式版的数据分开存放），地址只在维护者自己的电脑上、不在源码里；你自己编译的开发版拿不到这个地址，也就什么都不发。
 
 ## 联系
 
@@ -88,21 +88,21 @@ The error text is scrubbed before it is sent: file paths on your computer keep o
 
 Usernames, project names, the contents of your skills and MCP servers, config files, API keys, requests to and replies from models, and the text of errors with external causes (network, third-party services, your own configuration) — none of it is sent automatically (only the recent error records attached when you send feedback yourself may include some, see above). File and folder paths on your computer are not sent; when an error from Sophia itself contains a path, only the file name is kept.
 
-**IP address**: every network request carries your IP address. The collection service uses it only briefly for rate limiting (to stop abuse); it is not written to the database and no hash of it is kept.
+**IP address**: every network request carries your IP address. The collection service uses it only to stop abuse: it counts how much each IP sends per minute and per day, and that count lives only in memory and is cleared the next day. The IP is not written to the database and no hash of it is kept.
 
 Sophia's other network use is part of its features and goes directly to the service involved, never through the maintainer's servers: checking for Sophia updates (GitHub), searching and installing skills / MCP servers in Discover (skills.sh, the MCP Registry, GitHub), menu bar usage asking Claude Code and Codex for your own usage, and the model gateway forwarding your requests to the providers you configured.
 
 ## How long it is kept
 
-Raw daily reports are kept for 13 months. After that only per-day totals remain (number of installs, version and OS breakdown, summed error counts), with no install IDs. Error records are deleted after 13 months. Feedback text and screenshots are deleted after 12 months; if storage runs low, the oldest screenshots are deleted first and the text is kept.
+Raw daily reports are kept for 13 months. After that only per-day totals remain (number of installs, version and OS breakdown, summed error counts), with no install IDs. Error records are deleted after 13 months. Feedback text and screenshots are deleted after 12 months. If storage runs low, the oldest data is deleted first: screenshots, feedback and error records are simply deleted; daily reports are first rolled up into per-day totals, then the raw records are deleted. The server is backed up once a day and backups are kept for 7 days, so deleted data can remain in a backup for up to 7 more days.
 
-Only the maintainer can see this data (the statistics page is password-protected). It is stored on Cloudflare (Workers and D1).
+Only the maintainer can see this data (the statistics page is password-protected). It is stored on a server the maintainer rents from Alibaba Cloud (Shanghai); versions released before October 16, 2026 send it to Cloudflare (Workers and D1).
 
 ## How to turn it off
 
 - Settings › About › **Usage statistics and error reports**: turn the switch off. The install ID on your computer is deleted immediately and nothing is sent automatically from then on.
 - Or set the environment variable `DO_NOT_TRACK=1`: Sophia sends nothing automatically (and the setting is hidden).
-- Development (debug) builds, builds you compile from source yourself, and internal builds contain no collection address and never send anything. A development build sends only when a developer explicitly points it at a test collection service with an environment variable.
+- Builds you compile from source yourself contain no collection address and never send anything. Development (debug) builds send only to the maintainers' own test collection service, stored separately from release data; that address lives only on the maintainers' machines, not in the source, so a development build you compile yourself has no address and sends nothing.
 
 ## Contact
 

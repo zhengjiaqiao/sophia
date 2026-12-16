@@ -22,19 +22,19 @@ import { placeToast, type AnchorRect, type ToastAlign } from "../layerPlace.ts";
 ///   浮层走 portal 挂到 body、fixed 定位，不跟着滚动、不被滚动容器裁掉；锚点滚走了它也留在原处，
 ///   到点淡出；改窗口大小也不挪。锚点在出现那一刻不在窗口里、或被二级页盖住（inert）时不出现
 /// - `CornerToast`：不属于任何一处的（后台自动规则、后台 MCP）：
-///   右下，壳上一处 `ToastStack`，主视图不再另有一套
+///   底部居中，壳上一处 `ToastStack`，主视图不再另有一套
 ///
 /// 各页不再自写 absolute / fixed 偏移。换一条内容就是新出现一次：调用方换 `key`。
 ///
 /// **长相跟着位置走**（2026-10-04，DESIGN-components「提示条 Toast」）：两套外壳各自经
 /// `ToastPlacementContext` 告诉里面的 `Toast` 出在哪——锚点（`FloatingToast`）一律是轻量一行，
-/// 右下（`CornerToast` / `ToastStack`）一律带 40 记号栏。调用方不传。
+/// 底部居中（`CornerToast` / `ToastStack`）一律带 40 记号栏。调用方不传。
 
-/// 提示小窗出在哪：`anchored` 锚在触发处 / `corner` 右下那一叠
+/// 提示小窗出在哪：`anchored` 锚在触发处 / `corner` 底部居中那一叠
 export type ToastPlacement = "anchored" | "corner";
 
 /// 由外壳给出位置，`Toast` 据它选长相。不在任何外壳里（测试、画廊里就地画的）按锚点档；
-/// 画廊要看右下档的样张就包一层 `CornerToast`（没有壳时它就地画、照样给出「右下」）
+/// 画廊要看底部居中档的样张就包一层 `CornerToast`（没有壳时它就地画、照样给出「底部居中」）
 export const ToastPlacementContext = createContext<ToastPlacement>("anchored");
 
 export interface FloatingToastProps {
@@ -57,7 +57,7 @@ type Placed = { top: number; left: number } | "hidden";
 
 /// 浮起小窗里的内容量完尺寸又变了（例行提示条放不下最宽 420、折成两行，第三批画板 8A）：请外壳按新尺寸再定一次位。
 /// 内容与外壳在同一刻量：外壳先按一行定了位，内容随后才折，不再定一次就会按一行的宽与高对齐。
-/// 都在画出来之前（布局阶段的同步更新），看不到跳。不在 `FloatingToast` 里（右下那一叠、就地画的）为 null
+/// 都在画出来之前（布局阶段的同步更新），看不到跳。不在 `FloatingToast` 里（底部居中那一叠、就地画的）为 null
 export const ToastRelayoutContext = createContext<(() => void) | null>(null);
 
 export function FloatingToast({ children, align = "center", anchor, bounds }: FloatingToastProps) {
@@ -151,34 +151,52 @@ export function FloatingToast({ children, align = "center", anchor, bounds }: Fl
   );
 }
 
-// ===== 右下：全应用一套 =====
+// ===== 底部居中：全应用一套 =====
 
 const HostContext = createContext<{
   el: HTMLElement | null;
   setEl: (el: HTMLElement | null) => void;
 } | null>(null);
 
-/// 壳在最外层包一次：右下那一叠提示小窗挂在哪
+/// 壳在最外层包一次：底部居中那一叠提示小窗挂在哪
 export function ToastHost({ children }: { children: ReactNode }) {
   const [el, setEl] = useState<HTMLElement | null>(null);
   const value = useMemo(() => ({ el, setEl }), [el]);
   return <HostContext.Provider value={value}>{children}</HostContext.Provider>;
 }
 
-/// 右下那一叠（壳上一处）：右沿对齐内容区右沿、底 16，新的在下面。
+/// 底部居中那一叠（壳上一处）：在机面水平正中、离机面底 24，几条同宽，新的在下面。
 /// `children` 是壳自己的（后台 MCP），各页经 `CornerToast` 挂进来
 export function ToastStack({ className, children }: { className: string; children?: ReactNode }) {
   // setEl 是 useState 的，身份不变：ref 只在挂上 / 卸下时各叫一次
   const setEl = useContext(HostContext)?.setEl;
+  // 这一叠有多高：写进根上的 `--toast-stack-h`，机面里的滚动区据它在底部多留白，最后一行不被盖住、点得到
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const el = box.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const root = document.documentElement;
+    const ro = new ResizeObserver(() =>
+      root.style.setProperty(
+        "--toast-stack-h",
+        `${Math.ceil(el.getBoundingClientRect().height)}px`,
+      ),
+    );
+    ro.observe(el);
+    return () => {
+      ro.disconnect();
+      root.style.removeProperty("--toast-stack-h");
+    };
+  }, []);
   return (
-    <div className={className}>
+    <div ref={box} className={`ss-toaststack ${className}`}>
       <ToastPlacementContext.Provider value="corner">{children}</ToastPlacementContext.Provider>
       <div className="ss-toaststack__slot" ref={setEl} />
     </div>
   );
 }
 
-/// 不属于任何一处的提示小窗：挂到壳右下那一叠里（没有壳时就地画，测试与菜单栏面板）
+/// 不属于任何一处的提示小窗：挂到壳底部居中那一叠里（没有壳时就地画，测试与菜单栏面板）
 export function CornerToast({ children }: { children: ReactNode }) {
   const host = useContext(HostContext);
   const corner = (

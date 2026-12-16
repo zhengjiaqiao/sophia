@@ -14,13 +14,15 @@ const distribution = (col: "version" | "os") => `(
       SELECT ${col}, COUNT(*) AS n FROM daily WHERE day = d.day GROUP BY ${col}
     ))`;
 
-// 13 个月前的每日记录先并成按天汇总，再删原始行。
-// 每日上报只收 31 天内的日期，汇总过的日子不会再有新行，所以撞上已有汇总只可能是重跑，跳过即可
-const SUMMARIZE = `
+/**
+ * 把 where 选中的日子的每日记录并成按天汇总（删原始行前先跑）：13 个月前的（保留期），或存满时淘汰的最旧一天（ingest.ts）。
+ * 每日上报只收 31 天内的日期，汇总过的日子不会再有新行，所以撞上已有汇总只可能是重跑，跳过即可
+ */
+export const summarize = (where: string) => `
   INSERT INTO daily_summary (day, installs, by_version_json, by_os_json, counts_json)
   SELECT d.day, COUNT(*), ${distribution("version")}, ${distribution("os")},
          json_object('self', ${layerTotals("self")}, 'external', ${layerTotals("external")})
-  FROM daily d WHERE d.day < ?1 GROUP BY d.day
+  FROM daily d WHERE ${where} GROUP BY d.day
   ON CONFLICT (day) DO NOTHING`;
 
 const cost = (k: string) => `(SELECT v FROM budget WHERE k = '${k}')`;
@@ -46,8 +48,9 @@ export async function retention(env: Env, now: number): Promise<void> {
 
   // 一个 batch 是一个事务：汇总与删除要么都成、要么都不成
   const res = await env.DB.batch([
-    env.DB.prepare(SUMMARIZE).bind(cut.m13),
+    env.DB.prepare(summarize("d.day < ?1")).bind(cut.m13),
     env.DB.prepare("DELETE FROM daily WHERE day < ?1").bind(cut.m13),
+    env.DB.prepare("DELETE FROM daily_kind WHERE day < ?1").bind(cut.m13),
     env.DB.prepare("DELETE FROM event WHERE day < ?1").bind(cut.m13),
     env.DB.prepare("DELETE FROM event_quota WHERE day < ?1").bind(cut.d7),
     env.DB.prepare("DELETE FROM daily_new WHERE day < ?1").bind(cut.d7),

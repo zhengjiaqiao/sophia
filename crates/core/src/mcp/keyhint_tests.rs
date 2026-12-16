@@ -1,5 +1,5 @@
 //! 密钥提醒接到 MCP 上（spec 2026-10-05-skill-mcp-batch2「密钥提醒（S19）」，issue #112）：
-//! 「像密钥的值」的判断、安装页每个目标的提醒、勾了「同时加进 .gitignore」之后写入时追加。
+//! 「像密钥的值」的判断、安装页每个目标的提醒、勾了「不随仓库提交」之后写入时追加。
 //! 在临时目录里搭真实项目（`git init`），不碰本机配置
 use super::*;
 use crate::keyhint::KeyHint;
@@ -28,6 +28,9 @@ fn literal_values_under_key_names_are_keys() {
         json!({"url": "https://x.test/mcp?api_key=abc"}),
         json!({"url": "https://x.test/mcp#access_token=abc"}),
         json!({"url": "https://user:pw@x.test/mcp"}),
+        // 令牌写在路径里（钉钉）
+        json!({"url": "https://mcp-gw.dingtalk.test/server/0123456789abcdef0123456789abcdef"}),
+        json!({"command": "npx", "args": ["mcp-remote", "https://x.test/s/1b4e28ba-2fa1-11d2-883f-0016d3cca427/mcp"]}),
         // 名字不像，值本身有已知的密钥前缀
         json!({"command": "srv", "env": {"OPENAI": "sk-proj-0123456789abcdefghij"}}),
         json!({"command": "srv", "args": ["ghp_0123456789abcdefghijklmn"]}),
@@ -47,6 +50,8 @@ fn placeholders_and_plain_values_are_not_keys() {
         json!({"command": "srv", "args": ["--token=${TOKEN}"]}),
         json!({"url": "https://x.test/mcp?api_key=${KEY}"}),
         json!({"url": "https://x.test/mcp?page=2&lang=en"}),
+        json!({"url": "https://mcp-gw.dingtalk.test/oauth/server/doc"}),
+        json!({"url": "https://x.test/v1beta2/models/gemini-2.5-flash-preview-05-20"}),
         json!({"command": "npx", "args": ["-y", "pkg", "/tmp"], "env": {"DEBUG": "1"}}),
         // 名字像密钥、值是空的：没有东西可泄露
         json!({"command": "npx", "env": {"API_KEY": ""}}),
@@ -65,6 +70,8 @@ fn placeholders_and_plain_values_are_not_keys() {
 
 fn harness(id: &str, name: &str) -> Harness {
     Harness {
+        reads: Vec::new(),
+        project_reads: Vec::new(),
         id: id.into(),
         display_name: name.into(),
         brand: id.into(),
@@ -72,9 +79,6 @@ fn harness(id: &str, name: &str) -> Harness {
         project_dir: None,
         global_dir: None,
         universal: false,
-        agent_dirs: Vec::new(),
-        managed_global_dir: false,
-        agent_labels: None,
     }
 }
 
@@ -176,20 +180,20 @@ fn check_reminds_only_for_keys_written_into_a_git_project() {
     let env = env(&home);
     let ids = ["claude-code", "cursor"];
 
-    // Claude Code 仅自己写 ~/.claude.json，不进仓库；Cursor 写 .cursor/mcp.json
-    let checks = check_targets(&env, &harnesses(), &request(brave(), &project, &ids, None));
+    // Claude Code 写本地配置（勾了「不随仓库提交」）：~/.claude.json，不进仓库；Cursor 写 .cursor/mcp.json
+    let checks = check_targets(
+        &env,
+        &harnesses(),
+        &request(brave(), &project, &ids, Some("self")),
+    );
     assert_eq!(hint(&checks, "claude-code"), KeyHint::Quiet);
     assert_eq!(hint(&checks, "cursor"), KeyHint::Remind);
     // 提示框要说加哪一行：只有要提醒的目标给
     assert_eq!(line(&checks, "cursor").as_deref(), Some(".cursor/mcp.json"));
     assert_eq!(line(&checks, "claude-code"), None);
 
-    // 团队共享：写项目的 .mcp.json
-    let team = check_targets(
-        &env,
-        &harnesses(),
-        &request(brave(), &project, &ids, Some("team")),
-    );
+    // 缺省：写项目的 .mcp.json（#492），同样提醒
+    let team = check_targets(&env, &harnesses(), &request(brave(), &project, &ids, None));
     assert_eq!(hint(&team, "claude-code"), KeyHint::Remind);
     assert_eq!(line(&team, "claude-code").as_deref(), Some("/.mcp.json"));
 
@@ -282,8 +286,8 @@ fn write_leaves_gitignore_alone_for_files_outside_the_repo_or_without_keys() {
         return;
     };
     let env = env(&home);
-    // Claude Code 仅自己：写的是 ~/.claude.json
-    let mut own = request(brave(), &project, &["claude-code"], None);
+    // Claude Code 本地配置：写的是 ~/.claude.json
+    let mut own = request(brave(), &project, &["claude-code"], Some("self"));
     own.add_to_gitignore = true;
     let report = write_definitions(&env, &harnesses(), &own, backups());
     assert!(
@@ -485,7 +489,7 @@ fn tracked_target_is_noted_and_never_gets_a_gitignore_line() {
         eprintln!("没有 git，跳过");
         return;
     };
-    // 团队共享的 .mcp.json 已经提交过（里面没有密钥）
+    // .mcp.json 已经提交过（里面没有密钥）
     fs::write(project.join(".mcp.json"), "{\"mcpServers\": {}}\n").unwrap();
     for args in [
         &["add", ".mcp.json"][..],
@@ -516,7 +520,7 @@ fn tracked_target_is_noted_and_never_gets_a_gitignore_line() {
     assert_eq!(hint(&checks, "claude-code"), KeyHint::Tracked);
     assert_eq!(line(&checks, "claude-code").as_deref(), Some("/.mcp.json"));
     assert_eq!(hint(&checks, "cursor"), KeyHint::Remind);
-    // 勾了「同时加进 .gitignore」（为 Cursor 那一份）：只加没被跟踪的那一行
+    // 勾了「不随仓库提交」（为 Cursor 那一份）：只加没被跟踪的那一行
     let mut asked = request(brave(), &project, &ids, Some("team"));
     asked.add_to_gitignore = true;
     let report = write_definitions(&env, &harnesses(), &asked, backups());

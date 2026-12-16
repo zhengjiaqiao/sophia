@@ -32,7 +32,7 @@ describe("限流与 IP", () => {
       "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%' AND name NOT LIKE 'd1_%'",
     ).all<{ name: string }>();
     const names = tables.results.map((t) => t.name).sort();
-    expect(names).toEqual(["budget", "daily", "daily_new", "daily_summary", "event", "event_quota", "feedback", "feedback_shot", "installs"]);
+    expect(names).toEqual(["budget", "daily", "daily_kind", "daily_new", "daily_summary", "event", "event_quota", "feedback", "feedback_shot", "installs"]);
 
     const fbTables = await env.FB.prepare(
       "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%' AND name NOT LIKE 'd1_%'",

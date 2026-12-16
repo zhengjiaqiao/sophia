@@ -73,9 +73,8 @@ impl UnreachableReason {
                 crate::t!("models.fetch.reasonRateLimitedIn", seconds = seconds)
             }
             UnreachableReason::RateLimited(None) => crate::t!("models.fetch.reasonRateLimited"),
-            UnreachableReason::Server(code) => {
-                crate::t!("models.fetch.reasonServer", code = code)
-            }
+            // 状态码只进详情（第二层），这一句不带
+            UnreachableReason::Server(_) => crate::t!("models.fetch.reasonServer"),
             UnreachableReason::AnthropicAddress => crate::t!("models.fetch.reasonAnthropic"),
             UnreachableReason::Legacy(text) => text.clone(),
         }
@@ -318,6 +317,9 @@ pub struct GatewaySettings {
     /// 选这种接法的原因（模型页那一行说明用）；还没判断过为 None
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mode_reason: Option<ModeReason>,
+    /// 认不出的成员（以后版本加的）：原样带着写回（#356）
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
 }
 
 /// 一次会被 Codex 看到的变更：从 `at` 起，注入是否开着、目录内容是什么
@@ -375,6 +377,7 @@ impl Default for GatewaySettings {
             history: Vec::new(),
             mode: HookupMode::Builtin,
             mode_reason: None,
+            extra: serde_json::Map::new(),
         }
     }
 }
@@ -426,8 +429,8 @@ impl GatewaySettings {
     }
 }
 
-/// 读入时忽略旧版的网关列表：按 agent 存的网关（`providers`）与更早的单网关平铺字段（`baseUrl` / `models`）
-/// 不迁移（ADR 0003），下次保存就不再写出
+/// 读入时丢掉旧版的网关列表：按 agent 存的网关（`providers`）与更早的单网关平铺字段（`baseUrl` / `models`）
+/// 不迁移（ADR 0003），下次保存就不再写出。其余认不出的成员原样带着（#356）
 impl<'de> Deserialize<'de> for GatewaySettings {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         #[derive(Deserialize, Default)]
@@ -445,6 +448,13 @@ impl<'de> Deserialize<'de> for GatewaySettings {
             history: Vec<Change>,
             mode: HookupMode,
             mode_reason: Option<ModeReason>,
+            #[serde(flatten, deserialize_with = "retired")]
+            extra: serde_json::Map<String, serde_json::Value>,
+        }
+        fn retired<'de, D: Deserializer<'de>>(
+            d: D,
+        ) -> Result<serde_json::Map<String, serde_json::Value>, D::Error> {
+            crate::store::extra_without(d, &["providers", "baseUrl", "models"])
         }
         let raw = Raw::deserialize(deserializer)?;
         Ok(Self {
@@ -464,6 +474,7 @@ impl<'de> Deserialize<'de> for GatewaySettings {
             history: raw.history,
             mode: raw.mode,
             mode_reason: raw.mode_reason,
+            extra: raw.extra,
         })
     }
 }
@@ -506,7 +517,7 @@ mod tests {
             .collect();
         let expected: Vec<Option<&str>> = vec![
             Some("地址无法访问"),
-            Some("密钥无效，请换一个密钥"),
+            Some("API Key 无效，请换一个 API Key"),
             Some("地址有误，返回的不是模型列表"),
             Some("超时"),
             None,
@@ -558,7 +569,10 @@ mod tests {
         let value = serde_json::to_value(&p).unwrap();
         let back: ProviderSettings = serde_json::from_value(value).unwrap();
         assert_eq!(back.unreachable, Some(UnreachableReason::Auth));
-        assert_eq!(back.unreachable.unwrap().text(), "密钥无效，请换一个密钥");
+        assert_eq!(
+            back.unreachable.unwrap().text(),
+            "API Key 无效，请换一个 API Key"
+        );
 
         // 旧文件：现在的说法（没经过 D24 前的迁移）也认成种类，换语言后跟着换
         let old: ProviderSettings = serde_json::from_value(
@@ -612,9 +626,9 @@ mod tests {
             ),
             (
                 UnreachableReason::Server(503),
-                "模型提供商出了问题（HTTP 503），稍后再试",
+                "模型提供商出了问题，稍后再试",
             ),
-            (UnreachableReason::Auth, "密钥无效，请换一个密钥"),
+            (UnreachableReason::Auth, "API Key 无效，请换一个 API Key"),
             (
                 UnreachableReason::Unexpected,
                 "地址有误，返回的不是模型列表",
@@ -766,6 +780,7 @@ mod tests {
             }],
             mode: HookupMode::Builtin,
             mode_reason: None,
+            extra: serde_json::Map::new(),
         };
         let value = serde_json::to_value(&settings).expect("json");
         assert_eq!(

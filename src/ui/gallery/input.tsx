@@ -14,7 +14,10 @@ export function InputFamily() {
       title="输入"
       lead="凹面输入框：高 28、左右 10、13 号字；搜索形态带放大镜、快捷键提示与清除。"
     >
-      <Block name="TextField" guide="网关地址与密钥、表单里的一格｜ 不含标签与表单布局、不做校验">
+      <Block
+        name="TextField"
+        guide="提供商地址与 API Key、表单里的一格｜ 不含标签与表单布局、不做校验"
+      >
         <Specimen label="空 · 占位" width={360}>
           <TextField
             value=""
@@ -29,16 +32,16 @@ export function InputFamily() {
         <Specimen label="聚焦（边转 ink-mute）" force="focus" width={360}>
           <TextField value="https://openrouter.ai/api/v1" onChange={noop} label="地址" />
         </Specimen>
-        <Specimen label="密钥" width={360}>
+        <Specimen label="API Key" width={360}>
           <TextField
             value="sk-or-v1-000000"
             onChange={noop}
-            label="密钥"
+            label="API Key"
             type="password"
             autoComplete="off"
           />
         </Specimen>
-        <Specimen label="密钥 · 可看一眼（安装 MCP 的要填的）" width={360}>
+        <Specimen label="API Key · 可看一眼（安装 MCP 的要填的）" width={360}>
           <TextField
             value="BSA-000000000000"
             onChange={noop}

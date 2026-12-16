@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { t } from "../i18n.ts";
 import { Button } from "./Button.tsx";
 import { HoverCard } from "./HoverCard.tsx";
-import { IconAttention } from "./icons.tsx";
+import { IconTriangleAlert } from "./icons.tsx";
 
 /// 详情（spec 2026-10-04-local-diagnostics R13；DESIGN-components「详情 Details」）：出错提示上的技术原文
 /// （请求、状态码、返回的错误、调用栈）。
@@ -11,6 +11,8 @@ import { IconAttention } from "./icons.tsx";
 /// 即是按钮，点了也能出悬浮窗口，也能直接悬浮出」）：一颗图标键（`ss-markbtn`），手放上去出底色；停上去或点一下，
 /// 在它下面浮起悬浮卡（`HoverCard`，宽 440、内边距 12），里面是等宽 12 的原文（可选中、太长在框里滚）和右下一颗
 /// `复制详情`。原文不在行里、长条里展开；不是一颗 `详情` 字键，也不挂在一句普通文字上（看不出能停，规范 ⑧）。
+///
+/// 「!」画成红色三角（`IconTriangleAlert`，`bad`；悬停、卡开着只出底色，不转墨）：全应用唯一的异常记号（2026-10-12 #513）。
 ///
 /// 复制不在这里做：组件库不碰 api，`onCopy(text)` 交给调用方（它负责先去隐私再写剪贴板）。
 /// 回调成功后键上的字换成 `已复制` 一会儿；回调拒绝（脱敏没做成时不能把原文放出去）就不换，也不抛。
@@ -29,9 +31,18 @@ export interface DetailsProps {
   size?: keyof typeof MARK_SIZE;
   /// 初始就钉住打开（样张用；服务端渲染没有锚点，不画卡）
   defaultOpen?: boolean;
+  /// 紧跟「!」的短词（同说明记号键 `HintMark` 的短词，#498 2026-10-12：修改生效范围计划问不出来时
+  /// `读取 sophia-site 时出错`）：与「!」同一颗键、同一个命中区，两者都取 `bad`（这里说的是坏了）；只给 `row` 档
+  label?: string;
 }
 
-export function Details({ text, onCopy, size = "panel", defaultOpen = false }: DetailsProps) {
+export function Details({
+  text,
+  onCopy,
+  size = "panel",
+  defaultOpen = false,
+  label,
+}: DetailsProps) {
   const [copied, setCopied] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(
@@ -58,12 +69,13 @@ export function Details({ text, onCopy, size = "panel", defaultOpen = false }: D
     <HoverCard
       label={t("common.details.toggle")}
       triggerLabel={t("common.details.open")}
-      className={`ss-markbtn ss-markbtn--${size}`}
+      className={`ss-markbtn ss-markbtn--${size}${label ? " has-label" : ""}`}
       cardClassName="ss-details__layer"
       defaultOpen={defaultOpen}
       content={<DetailsBody text={text} copied={copied} onCopy={copy} />}
     >
-      <IconAttention size={MARK_SIZE[size]} />
+      <IconTriangleAlert size={MARK_SIZE[size]} />
+      {label ? <span className="ss-markbtn__label">{label}</span> : null}
     </HoverCard>
   );
 }

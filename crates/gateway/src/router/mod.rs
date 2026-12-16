@@ -110,7 +110,7 @@ pub(crate) async fn key_off_thread(
 /// 不要鉴权），密钥错没错要等真发一次请求才知道
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum KeyVerdict {
-    /// 上游答了 401 / 403：`detail` 是那次请求的技术原文（已去密钥与隐私）
+    /// 上游答了 401：`detail` 是那次请求的技术原文（已去密钥与隐私）
     Rejected { detail: String },
     /// 上游答了 2xx
     Accepted,
@@ -161,7 +161,7 @@ pub struct Config {
     pub keepalive: Duration,
     /// 每个请求进来先按它换当前语言，路由说的话（错误句）跟界面语言走。None：不动当前语言
     pub locale: Option<LocaleSource>,
-    /// 第三方答了 401 / 403 或 2xx 时报给编排层（#144）。None：不报（测试、没有编排层的场合）
+    /// 第三方答了 401 或 2xx 时报给编排层（#144；403 不报，#446）。None：不报（测试、没有编排层的场合）
     pub key_verdicts: Option<KeyVerdictSink>,
 }
 
@@ -202,6 +202,8 @@ pub struct Router {
     // 两个上游各用各的客户端，一路不通不拖累另一路
     native: reqwest::Client,
     third_party: reqwest::Client,
+    /// 系统代理：连不上时原文里写走了哪条路
+    proxy: Option<ProxyFn>,
     log: Arc<ActivityLog>,
     counters: Arc<Counters>,
     /// 会话标识 → 这个会话最近一轮
@@ -368,6 +370,7 @@ impl Router {
             native: build_client(&config.proxy, None)?,
             // 内网网关不可达时尽快失败；流式响应不设总超时
             third_party: build_client(&config.proxy, Some(Duration::from_secs(5)))?,
+            proxy: config.proxy,
             log: Arc::new(ActivityLog {
                 path: config.activity_log_path,
                 lock: Arc::new(Mutex::new(())),
@@ -646,7 +649,7 @@ impl Router {
                             "Sophia did not send this thread-title request to OpenAI: this session uses a third-party model that is no longer in Sophia's routing list");
                     };
                     log::info!(
-                        "路由把起标题请求改发给会话的第三方模型：session={} model={} to={} action=rewritten",
+                        "router rewrote the title request to the session third-party model: session={} model={} to={} action=rewritten",
                         session_hash(&sessions),
                         log_safe(model),
                         log_safe(&routed.slug)
@@ -924,6 +927,15 @@ impl Router {
         })
     }
 
+    /// 发往第三方连不上时的一句原文：错误类别 + 走了哪条路（见 [`route_text`]）
+    pub(crate) fn unreachable_text(&self, error: &reqwest::Error, url: &url::Url) -> String {
+        format!(
+            "{} ({})",
+            describe(error),
+            route_text(self.proxy.as_ref(), url)
+        )
+    }
+
     #[allow(clippy::too_many_arguments)]
     async fn forward_third_party(
         &self,
@@ -988,7 +1000,10 @@ impl Router {
             (
                 route,
                 StatusCode::BAD_GATEWAY,
-                format!("upstream unreachable: {}", describe(&e)),
+                format!(
+                    "upstream unreachable: {}",
+                    self.unreachable_text(&e, &upstream.url)
+                ),
             )
         })?;
         if response.status().is_redirection() {
@@ -1088,7 +1103,10 @@ impl Router {
                 (
                     route,
                     StatusCode::BAD_GATEWAY,
-                    format!("upstream unreachable: {}", describe(&e)),
+                    format!(
+                        "upstream unreachable: {}",
+                        self.unreachable_text(&e, &upstream.url)
+                    ),
                 )
             })?;
             let status = response.status();
@@ -1281,7 +1299,7 @@ impl Router {
             return Some(found);
         }
         log::info!(
-            "路由没等到起标题请求对应的那一轮，按全局最近一轮处理：session={} waited_ms={} action=title_fallback_latest",
+            "router did not see the turn for the title request, using the latest turn globally: session={} waited_ms={} action=title_fallback_latest",
             session_hash(keys),
             self.title_wait.as_millis()
         );
@@ -1417,9 +1435,9 @@ impl Router {
 
 type UpstreamBody = Pin<Box<dyn Stream<Item = Result<Bytes, BoxError>> + Send>>;
 
-/// 第三方网关拒绝了密钥（401 / 403）
+/// 第三方网关拒绝了密钥（401）。403 不算：多半是套餐不含这个模型或账号无权限，照常把上游的话转回去、不记到那一家上（#446）
 fn is_key_rejection(status: StatusCode) -> bool {
-    matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN)
+    status == StatusCode::UNAUTHORIZED
 }
 
 /// 密钥被拒那次请求的技术原文（记到网关行 `详情` 里）：与拉模型、试调失败的原文同一个写法，已去密钥与隐私
@@ -1512,6 +1530,19 @@ pub(crate) async fn send_with_connect_retry(
             retry.send().await
         }
         other => other,
+    }
+}
+
+/// 这个地址实际走直连还是代理：`direct`，或 `via proxy 主机:端口`（只写代理的主机与端口，不带账号）。
+/// 走不走代理全由系统代理定（#569），`proxy` 为 None（没有系统代理）或它不代理这个地址是直连
+pub(crate) fn route_text(proxy: Option<&ProxyFn>, url: &url::Url) -> String {
+    match proxy.and_then(|resolve| resolve(url)) {
+        Some(via) => format!(
+            "via proxy {}:{}",
+            via.host_str().unwrap_or("?"),
+            via.port_or_known_default().unwrap_or(0)
+        ),
+        None => "direct".to_owned(),
     }
 }
 
@@ -1674,7 +1705,7 @@ fn session_hash(keys: &[String]) -> String {
 /// 不转官方、在本地拒绝的请求记一行日志：会话哈希、原模型名、处理方式，不记请求内容
 fn log_blocked(sessions: &[String], model: &str, action: &str) {
     log::info!(
-        "路由拦下不该发往官方的请求：session={} model={} action={action}",
+        "router blocked a request that must not go to the official endpoint: session={} model={} action={action}",
         session_hash(sessions),
         log_safe(model)
     );
@@ -1831,7 +1862,7 @@ fn append_activity_line(log_path: &std::path::Path, line: &str, max_bytes: u64) 
     if let Err(e) =
         sophia_core::diagnostics::rotate_before_append(log_path, line.len() as u64, max_bytes, 1)
     {
-        log::warn!("轮转 {} 失败：{e}", log_path.display());
+        log::warn!("rotating {} failed: {e}", log_path.display());
     }
     let mut options = std::fs::OpenOptions::new();
     options.append(true).create(true);
@@ -1844,7 +1875,7 @@ fn append_activity_line(log_path: &std::path::Path, line: &str, max_bytes: u64) 
         .open(log_path)
         .and_then(|mut file| file.write_all(line.as_bytes()))
     {
-        log::warn!("写 {} 失败：{e}", log_path.display());
+        log::warn!("writing {} failed: {e}", log_path.display());
     }
 }
 

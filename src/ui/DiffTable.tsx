@@ -38,12 +38,28 @@ export function DiffTable({ fields, rows, actionLabel, onAction, label }: DiffTa
   const act = actionLabel !== undefined && onAction !== undefined ? onAction : null;
   // 各行键所在的格：按下时交给调用方当锚点
   const keys = useRef(new Map<string, HTMLElement>());
+  const table = useRef<HTMLDivElement>(null);
+  // 按下的那一行被拿掉、键没了：焦点落到下一行的键，没有下一行就落到表上方的节名（#440）。
+  // 槽卸掉之前先问一次（这一行还在：取它的下一行），结果出来之后再问一次（这一行已摘掉：原来的下一行顶了上来）
+  const fallbackFor = (id: string, index: number) => () => {
+    const el = table.current;
+    if (!el) return null;
+    const cell = keys.current.get(id);
+    const next = cell
+      ? cell.parentElement?.nextElementSibling
+      : el.querySelectorAll(".ss-difftable__row")[index + 1];
+    const key = next?.querySelector<HTMLElement>("button");
+    if (key) return key;
+    // 节名本来不可聚焦：BusySlot 放焦点的那一刻才临时给它 tabindex
+    return (el.previousElementSibling as HTMLElement | null) ?? el;
+  };
   // 位置名、键按内容宽；字段列可以收窄（长路径折行），键那一列吃掉剩下的宽度，键右对齐在最右
   const columns =
     `max-content repeat(${fields.length}, minmax(0, max-content))` +
     (act ? " minmax(max-content, 1fr)" : "");
   return (
     <div
+      ref={table}
       className="ss-difftable"
       role="table"
       aria-label={label}
@@ -58,7 +74,7 @@ export function DiffTable({ fields, rows, actionLabel, onAction, label }: DiffTa
         ))}
         {act ? <span className="ss-difftable__head" role="columnheader" /> : null}
       </div>
-      {rows.map((row) => (
+      {rows.map((row, index) => (
         <div key={row.id} className="ss-difftable__row" role="row">
           <span className="ss-difftable__place" role="rowheader">
             {row.place}
@@ -82,7 +98,11 @@ export function DiffTable({ fields, rows, actionLabel, onAction, label }: DiffTa
                   {actionLabel}
                 </Button>
               ) : (
-                <BusySlot busy={row.actionBusy !== undefined} label={row.actionBusy ?? ""}>
+                <BusySlot
+                  busy={row.actionBusy !== undefined}
+                  label={row.actionBusy ?? ""}
+                  fallbackFocus={fallbackFor(row.id, index)}
+                >
                   <Button
                     size="compact"
                     ariaLabel={row.actionAriaLabel}

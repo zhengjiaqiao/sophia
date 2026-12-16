@@ -1,6 +1,6 @@
 //! 把编排层接到真实世界：密钥文件、本进程里的路由、系统代理、Codex 可执行文件，以及升级时卸旧版 launchd 服务。
 //! 以及无界面入口 `Sophia gateway run|status|doctor|restore|enable|provider-add|select|probe|restart|launch|…`。
-use crate::app::{App, AppError, Deps, StartError};
+use crate::app::{App, AppError, Deps, KeyReadError, StartError};
 use crate::router::{
     Agent, Config, KeySource, KeyVerdict, KeyVerdictSink, LocaleSource, Protocol, ProxyFn, Router,
     TokenSource,
@@ -290,9 +290,21 @@ impl KeyFile {
         }
     }
 
-    /// 一家模型提供商的密钥（全局名单，所有 agent 共用：`providers.global.<id>`）
-    fn get(&self, id: &str) -> Result<Option<String>, String> {
-        self.present(self.keys.get(GLOBAL, id))
+    /// 一家模型提供商的密钥（全局名单，所有 agent 共用：`providers.global.<id>`）。读不出时分开给人话原因与系统原文
+    fn get(&self, id: &str) -> Result<Option<String>, KeyReadError> {
+        match self.keys.get(GLOBAL, id) {
+            Ok(Some(value)) => Ok(Some(value)),
+            Ok(None) => self.missing_reason().map_or(Ok(None), |reason| {
+                Err(KeyReadError {
+                    reason: Some(reason),
+                    detail: None,
+                })
+            }),
+            Err(e) => Err(KeyReadError {
+                reason: e.reason(),
+                detail: e.detail().map(str::to_owned),
+            }),
+        }
     }
 
     fn set(&self, id: &str, key: &str) -> Result<(), String> {
@@ -356,7 +368,7 @@ pub(crate) fn key_verdict_recorder(app: Weak<App>) -> KeyVerdictSink {
                 let Some(app) = app.upgrade() else { break };
                 if let Err(e) = app.record_key_verdict(&provider, verdict) {
                     log::warn!(
-                        "记下网关 {}（{}）的密钥结论失败：{e}",
+                        "recording key verdict for gateway {} ({}) failed: {e}",
                         crate::router::log_safe(&provider),
                         agent.as_str()
                     );
@@ -364,7 +376,9 @@ pub(crate) fn key_verdict_recorder(app: Weak<App>) -> KeyVerdictSink {
             }
         });
     if let Err(e) = spawned {
-        log::warn!("起记录密钥结论的线程失败，路由的密钥结论不落盘：{e}");
+        log::warn!(
+            "spawning the key verdict thread failed, router key verdicts are not persisted: {e}"
+        );
     }
     let sender = Mutex::new(sender);
     Arc::new(move |agent, provider: &str, verdict| {
@@ -587,31 +601,44 @@ fn proxied(resolve: &ProxyFn, address: &str) -> bool {
     url::Url::parse(address.trim()).is_ok_and(|url| resolve(&url).is_some())
 }
 
-/// 拉取模型列表：返回网关的模型（`id` 与网关给了的上下文长度）和探明的接口基址
+/// 拉取模型列表：返回网关的模型（`id` 与网关给了的上下文长度）和探明的接口基址。
+/// 只给命令行的 `provider-add` 用
 pub async fn fetch_models(base_url: &str, key: &str) -> Result<(Vec<Model>, String), AppError> {
     fetch_models_detailed(base_url, key)
         .await
         .map_err(|failure| failure.error)
 }
 
-/// 向第三方网关发请求用的客户端：不跟随重定向（带着密钥），代理按 macOS 系统设置
-/// 同时交回解析代理用的那一份（判断某个地址走不走代理）
-fn gateway_client() -> Result<(reqwest::Client, ProxyFn), AppError> {
+/// 向第三方网关发请求用的客户端：不跟随重定向（带着密钥），代理按 `resolve`
+fn gateway_client(resolve: &ProxyFn) -> Result<reqwest::Client, AppError> {
     let _ = rustls::crypto::ring::default_provider().install_default();
-    let resolve = system_proxy();
-    let client = with_proxy(provider::client_builder_defaults(), resolve.clone())
+    with_proxy(provider::client_builder_defaults(), resolve.clone())
         .build()
-        .map_err(|e| AppError::new("internal", e.to_string()))?;
-    Ok((client, resolve))
+        .map_err(|e| AppError::new("internal", e.to_string()))
 }
 
-/// 启用前试调一个模型（[`provider::probe_model`]，等 [`provider::PROBE_TIMEOUT`]）。`target` 由
+/// 技术原文末尾另起一行写这次实际走了哪条路：`route: direct` 或 `route: via proxy 主机:端口`。
+/// 地址解析不了（请求根本没发出）不写这一行
+fn with_route(detail: Option<String>, resolve: &ProxyFn, address: &str) -> String {
+    let detail = detail.filter(|d| !d.trim().is_empty());
+    let Ok(url) = url::Url::parse(address.trim()) else {
+        return detail.unwrap_or_default();
+    };
+    let route = crate::router::route_text(Some(resolve), &url);
+    match detail {
+        Some(detail) => format!("{detail}\nroute: {route}"),
+        None => format!("route: {route}"),
+    }
+}
+
+/// 手填模型 id 时试调一个模型（[`provider::probe_model`]，等 [`provider::PROBE_TIMEOUT`]）。`target` 由
 /// `App::probe_target` 取（地址、协议同路由；缺密钥、没有这一家报 `invalid`，不联网）。
 /// 这里不写任何文件，调用方不必持 `config_lock`（结果说明了密钥时由调用方经 [`probe_verdict`] 记到网关上）。
-/// 界面命令 `providers_set_enabled` / `providers_add_typed` 与 `Sophia gateway probe` 都经这里。错误代码：`invalid`、`auth`（401/403）、`network`（连不上、超时）、
-/// `upstream`（别的非 2xx）
+/// 界面命令 `providers_probe_draft` 与 `Sophia gateway probe` 都经这里。错误代码：`invalid`、`auth`（401）、`network`（连不上、超时）、
+/// `model`（401、403、额度、限流以外的 4xx：多半是模型 id 不对）、`forbidden`（403：这个账号用不了这个模型，#446）、`upstream`（5xx、额度用完、第一个事件就报错）
 pub async fn probe_target(target: &crate::app::ProbeTarget) -> Result<(), AppError> {
-    let (client, resolve) = gateway_client()?;
+    let resolve = system_proxy();
+    let client = gateway_client(&resolve)?;
     provider::probe_model(
         &client,
         &target.api_base,
@@ -627,13 +654,19 @@ pub async fn probe_target(target: &crate::app::ProbeTarget) -> Result<(), AppErr
             provider::ProbeErrorKind::Invalid => "invalid",
             provider::ProbeErrorKind::Auth => "auth",
             provider::ProbeErrorKind::Network => "network",
+            provider::ProbeErrorKind::Model => "model",
+            provider::ProbeErrorKind::Forbidden => "forbidden",
             provider::ProbeErrorKind::Upstream => "upstream",
         };
-        AppError::new(code, e.message).with_detail(e.detail)
+        AppError::new(code, e.message).with_detail(with_route(
+            Some(e.detail),
+            &resolve,
+            &target.api_base,
+        ))
     })
 }
 
-/// 试调的结果对密钥说明了什么（#144）：通了＝密钥被接受，`auth`（401/403）＝被拒（带技术原文），
+/// 试调的结果对密钥说明了什么（#144）：通了＝密钥被接受，`auth`（401）＝被拒（带技术原文），
 /// 别的失败（连不上、别的非 2xx、没联网就失败）说明不了密钥。调用方拿它调 `App::record_key_verdict`
 pub fn probe_verdict(result: &Result<(), AppError>) -> Option<KeyVerdict> {
     match result {
@@ -652,12 +685,22 @@ pub struct FetchFailure {
     pub unreachable: Option<sophia_core::codex_models::settings::UnreachableReason>,
 }
 
-/// 同 [`fetch_models`]，失败时多带一个按错误种类归纳的短原因，供调用方记到那一家网关上
+/// 同 [`fetch_models`]，失败时多带一个按错误种类归纳的短原因，供调用方记到那一家网关上。
+/// 走不走代理跟随 [`system_proxy`]，不按提供商选路（#569）
 pub async fn fetch_models_detailed(
     base_url: &str,
     key: &str,
 ) -> Result<(Vec<Model>, String), FetchFailure> {
-    let (client, resolve) = gateway_client().map_err(|error| FetchFailure {
+    fetch_models_via(system_proxy(), base_url, key).await
+}
+
+/// [`fetch_models_detailed`] 的本体，代理由调用方给（测试里换成假的）
+async fn fetch_models_via(
+    resolve: ProxyFn,
+    base_url: &str,
+    key: &str,
+) -> Result<(Vec<Model>, String), FetchFailure> {
+    let client = gateway_client(&resolve).map_err(|error| FetchFailure {
         error,
         unreachable: None,
     })?;
@@ -673,7 +716,11 @@ pub async fn fetch_models_detailed(
                 "network"
             };
             Err(FetchFailure {
-                error: AppError::new(code, e.message).with_detail(e.detail),
+                error: AppError::new(code, e.message).with_detail(with_route(
+                    Some(e.detail),
+                    &resolve,
+                    base_url,
+                )),
                 unreachable: Some(e.kind.unreachable()),
             })
         }
@@ -689,7 +736,7 @@ fn flag<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
         .map(String::as_str)
 }
 
-const USAGE: &str = "用法: Sophia gateway <命令> [--agent codex|claude|workbuddy]\n  run           在前台运行本机路由（调试用；平时路由在 Sophia 进程里）\n  status        当前状态（JSON；带 --agent 时只打印那一家；Claude 那一份带 profile 里写着的模型 profileModels）\n  doctor        诊断：设置、路由、端口、版本、最近日志\n  restore       移除本功能写入这一家的一切（界面不可用时应急）\n  enable        按已保存的网关和模型启用（界面不可用时应急）\n  provider-add  --url <地址> --key-env <环境变量名> [--name <名称>]：加一家模型提供商（所有 agent 共用），密钥从环境变量读，拉取模型、按默认规则启用（不选进任何 agent，要用的再 select）\n  select        --models <提供商 id/模型,…>：按顺序设这一家的已选（覆盖；官方模型写 @official/<slug>）\n  probe         --provider <提供商 id> --model <模型 id>：同界面启用前的试调，通了打印 ok，不通打印原因并以 1 退出\n  restart       --agent claude：同界面的「重启生效」（在跑则退出→写→打开）\n  launch        --agent claude：同界面的「打开 Claude」（有待生效先写再打开）\n  adopt-key     把 agents-manager 钥匙串里的密钥复制进 Sophia 的密钥文件（密钥不显示）\n  --agent       作用于哪一家：codex（缺省）、claude（Claude 桌面应用）或 workbuddy（只认 status、enable、restore、select）"; // i18n-exempt: 网关命令行（Sophia gateway …）的终端输出，不进界面
+const USAGE: &str = "用法: Sophia gateway <命令> [--agent codex|claude|workbuddy]\n  run           在前台运行本机路由（调试用；平时路由在 Sophia 进程里）\n  status        当前状态（JSON；带 --agent 时只打印那一家；Claude 那一份带 profile 里写着的模型 profileModels）\n  doctor        诊断：设置、路由、端口、版本、最近日志\n  restore       移除本功能写入这一家的一切（界面不可用时应急）\n  enable        按已保存的网关和模型启用（界面不可用时应急）\n  provider-add  --url <地址> --key-env <环境变量名> [--name <名称>]：加一家模型提供商（所有 agent 共用），密钥从环境变量读，拉取模型（不选进任何 agent，要用的再 select）\n  select        --models <提供商 id/模型,…>：按顺序设这一家的已选（覆盖；官方模型写 @official/<slug>）\n  probe         --provider <提供商 id> --model <模型 id>：同界面手填模型 id 时的试调，通了打印 ok，不通打印原因并以 1 退出\n  restart       --agent claude：同界面的「重启生效」（在跑则退出→写→打开）\n  launch        --agent claude：同界面的「打开 Claude」（有待生效先写再打开）\n  adopt-key     把 agents-manager 钥匙串里的密钥复制进 Sophia 的密钥文件（密钥不显示）\n  --agent       作用于哪一家：codex（缺省）、claude（Claude 桌面应用）或 workbuddy（只认 status、enable、restore、select）"; // i18n-exempt: 网关命令行（Sophia gateway …）的终端输出，不进界面
 
 /// `--agent codex|claude|workbuddy`，缺省 codex（保持文档里已写的含义）
 fn agent_flag(args: &[String]) -> Result<Option<Agent>, String> {
@@ -778,7 +825,7 @@ fn probe_args(args: &[String]) -> Result<(String, String), String> {
     Ok((provider.to_owned(), model.to_owned()))
 }
 
-/// `probe`：同界面启用前的试调（`App::probe_target` → `probe_target`，同一条路）。结果说明了密钥时
+/// `probe`：同界面手填模型 id 时的试调（`App::probe_target` → `probe_target`，同一条路）。结果说明了密钥时
 /// 记到那一家提供商上（`probe_verdict`，#144），别的文件不写
 fn probe(app: &App, args: &[String]) -> Result<(), String> {
     let (provider_id, model_id) = probe_args(args)?;
@@ -806,8 +853,8 @@ fn print_warnings(warnings: Vec<String>) {
     }
 }
 
-/// `provider-add`：同界面「添加模型提供商」——先拉模型（不持锁），成功再存名单与密钥、按默认规则启用。
-/// 启用与选是两步（2026-10-08）：不选进任何 agent，要用的再 `select`
+/// `provider-add`：同界面「添加模型提供商」——先拉模型（不持锁），成功再存名单与密钥。
+/// 不选进任何 agent（提供商只管连接，2026-10-08），要用的再 `select`
 fn provider_add(store_dir: &Path, args: &[String]) -> Result<(), String> {
     let add = provider_add_args(args, |name| std::env::var(name).ok())?;
     let cleaned = crate::app::clean_base_url(&add.url).map_err(|e| e.to_string())?;
@@ -834,7 +881,6 @@ fn provider_add(store_dir: &Path, args: &[String]) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     let out = serde_json::json!({
         "providerId": added.id,
-        "enabled": added.enabled,
         "models": added.total,
     });
     println!("{out}");
@@ -1200,13 +1246,13 @@ fn print_models(view: &crate::app::AgentGatewayView, store_dir: &Path) {
             Err(e) => format!("读不出（{e}）"), // i18n-exempt: 同上
         };
         println!(
-            "模型提供商 {}（{}）: {}；协议: {}；密钥已保存: {}；已启用 {} 个",
+            "模型提供商 {}（{}）: {}；协议: {}；密钥已保存: {}；模型 {} 个",
             provider.name,
             provider.id,
             provider.base_url,
             provider.protocol(),
             key,
-            provider.enabled_count()
+            provider.models.len()
         );
     }
 }
@@ -1460,7 +1506,10 @@ mod tests {
 
         // 文件读不出、格式损坏：缓存过期了也照用
         *now.lock().unwrap() += Duration::from_secs(31);
-        *answer.lock().unwrap() = Err(KeyStoreError::Unreadable("Permission denied".into()));
+        *answer.lock().unwrap() = Err(KeyStoreError::Unreadable {
+            reason: Some("Permission denied".into()),
+            detail: None,
+        });
         assert_eq!(cache.get("a").unwrap(), "sk-a-1234567");
         *answer.lock().unwrap() = Err(KeyStoreError::Corrupt);
         assert_eq!(cache.get("a").unwrap(), "sk-a-1234567");
@@ -1491,7 +1540,10 @@ mod tests {
         std::fs::write(file.keys.path(), b"{\"version\":1,").unwrap();
         assert_eq!(
             file.get("a").unwrap_err(),
-            KeyStoreError::Corrupt.to_string()
+            KeyReadError {
+                reason: KeyStoreError::Corrupt.reason(),
+                detail: None
+            }
         );
         // 命令行进程不另存损坏的文件，写也写不进去
         assert!(file.set("b", "sk-new-12345678").is_err());
@@ -1517,9 +1569,63 @@ mod tests {
             b"{\"version\":1,\"provi"
         );
         let repaired = sophia_core::t!("models.secrets.repaired");
+        let repaired = KeyReadError {
+            reason: Some(repaired),
+            detail: None,
+        };
         assert_eq!(file.get("a").unwrap_err(), repaired);
         file.set("a", "sk-again-1234567").unwrap();
         assert!(file.get("a").unwrap().is_some());
         assert_eq!(file.get("b").unwrap_err(), repaired);
+    }
+
+    // ---------- 获取模型列表跟随系统代理（#569） ----------
+
+    /// 本机一个只会答模型列表的假提供商；返回它的地址
+    async fn fake_models_server() -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let mut buf = [0u8; 4096];
+                let _ = stream.read(&mut buf).await;
+                let body = r#"{"data":[{"id":"m"}]}"#;
+                let reply = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(reply.as_bytes()).await;
+            }
+        });
+        format!("http://{addr}/v1")
+    }
+
+    /// 一个连不上的代理：占一个端口再放掉
+    async fn dead_proxy() -> ProxyFn {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        drop(listener);
+        let url = url::Url::parse(&format!("http://{addr}")).unwrap();
+        Arc::new(move |_| Some(url.clone()))
+    }
+
+    /// 没有系统代理就直连；系统代理指向挂掉的端口时照样走它（不按提供商改走直连），原文末行写明走的是哪个代理
+    #[tokio::test]
+    async fn fetching_models_follows_the_system_proxy_and_says_it_on_failure() {
+        let base = fake_models_server().await;
+        let no_proxy: ProxyFn = Arc::new(|_| None);
+        let (models, _) = fetch_models_via(no_proxy, &base, "k").await.unwrap();
+        assert_eq!(
+            models.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
+            ["m"]
+        );
+
+        let proxy = dead_proxy().await;
+        let via = proxy(&url::Url::parse(&base).unwrap()).unwrap();
+        let failure = fetch_models_via(proxy, &base, "k").await.unwrap_err();
+        let detail = failure.error.detail.unwrap_or_default();
+        let want = format!("route: via proxy 127.0.0.1:{}", via.port().unwrap());
+        assert_eq!(detail.lines().last(), Some(want.as_str()), "{detail}");
     }
 }

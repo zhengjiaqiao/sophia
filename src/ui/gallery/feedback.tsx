@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { Fragment, useState } from "react";
 import {
   BusySlot,
   Button,
@@ -7,7 +7,9 @@ import {
   CornerToast,
   Details,
   FaultView,
+  HintMark,
   NoticePanel,
+  NoticeQueueMore,
   Spinner,
   StateDot,
   StateDotButton,
@@ -16,23 +18,95 @@ import {
   Tooltip,
 } from "../index.ts";
 import { Block, Family, Specimen } from "./Gallery.tsx";
+import type { NoticeSlot } from "../NoticePanel.tsx";
+
+/// 排队的样张：三条，「还有 2 条 ˅」能真的打开浮层（按浮层里的键＝收起、那条提到最前）
+function QueueSpecimen() {
+  const [layer, setLayer] = useState(false);
+  const [order, setOrder] = useState(["orphans", "update", "first-scan"]);
+  const panel = (key: string, slot: NoticeSlot) =>
+    key === "orphans" ? (
+      <NoticePanel
+        scope="section"
+        flush
+        oneLine
+        {...slot}
+        message="4 条失效的软链接"
+        tip="2 个 skill 的原件已经不在了"
+        action={{ label: "只看这些", onClick: () => {} }}
+        secondary={{ label: "全部清除", onClick: () => {} }}
+      />
+    ) : key === "update" ? (
+      <NoticePanel
+        scope="section"
+        mark="new"
+        flush
+        oneLine
+        {...slot}
+        message="2 个 skill 有新版本"
+        action={{ label: "只看这些", onClick: () => {} }}
+        secondary={{ label: "全部更新", onClick: () => {} }}
+        onClose={() => {}}
+      />
+    ) : (
+      <NoticePanel
+        scope="section"
+        mark={false}
+        flush
+        oneLine
+        {...slot}
+        message="在 Claude Code 和 Codex 中找到 24 个 skill"
+        onClose={() => {}}
+      />
+    );
+  const top = order[0];
+  return (
+    <div>
+      {order.map((key) => (
+        <Fragment key={key}>
+          {panel(key, {
+            open: key === top,
+            stacked: key === top ? order.length - 1 : 0,
+            swap: false,
+            queueKey: key,
+          })}
+        </Fragment>
+      ))}
+      <NoticeQueueMore
+        queue={{
+          top,
+          below: order.length - 1,
+          order,
+          layer,
+          setLayer,
+          pin: (key) => setOrder((o) => [key, ...o.filter((k) => k !== key)]),
+        }}
+        keys={order}
+        render={panel}
+      />
+    </div>
+  );
+}
 
 const noop = () => {};
 const codex = [{ id: "codex", name: "Codex" }];
 
-/// 引导气泡指着一颗键（位置按打开那一刻量的；样张页滚动后不跟着走）
+/// 引导气泡指着一格（位置按打开那一刻量的；样张页滚动后不跟着走）
 function CoachDemo() {
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
   const [open, setOpen] = useState(true);
   return (
     <div className="gallery-tipstage">
       <span ref={setAnchor}>
-        <Button size="compact" onClick={() => setOpen(true)}>
-          已选 1
-        </Button>
+        <StateDotButton
+          aria-label="canvas-design · Codex：已加上 · 软链接"
+          onClick={() => setOpen(true)}
+        >
+          <StateDot dot="linked" link hoverable />
+        </StateDotButton>
       </span>
       <Coach anchor={anchor} open={open} onDismiss={() => setOpen(false)}>
-        已选的模型会出现在 Codex 的模型列表里，可以在这里拖动调整顺序
+        在 Codex 里建了一个软链接，指向 Claude Code 里的原件，Codex 也能读取这个 skill 了。
       </Coach>
     </div>
   );
@@ -45,11 +119,11 @@ export function FeedbackFamily() {
     <Family
       id="feedback"
       title="提示与反馈"
-      lead="提示框补一句屏幕上没写的；提示条说刚做完了什么、会自己走（锚点轻量一行，右下带记号栏）；灰面板嵌在页面里、不会自己走（左 ! 要你处理，没有 ! 是一次性说明）；确认框只问不可逆的决定。"
+      lead="提示框补一句屏幕上没写的；提示条说刚做完了什么、会自己走（锚点轻量一行，底部居中带记号栏）；灰面板嵌在页面里、不会自己走（左 ! 要你注意：出错不能关、冲突能关；没有 ! 是一次性说明）；确认框只问不可逆的决定。"
     >
       <Block
         name="Tooltip"
-        guide="悬停补一句屏幕上没写的（禁用原因、截断全文、格子动作）｜ 已经写在屏幕上的话不要再说"
+        guide="悬停补一句屏幕上没写的（禁用原因、被截断的字（最多 8 行）、格子动作）｜ 已经写在屏幕上的话不要再说"
       >
         <Specimen label="表格外 · 默认键上的说明" width={280} height={96}>
           <div className="gallery-tipstage">
@@ -97,16 +171,16 @@ export function FeedbackFamily() {
 
       <Block
         name="Coach"
-        guide="第一次做完某件事后，指着下一步在哪说一句、只出一次（记在设置里）｜ 常挂的说明、报错、确认都不是它"
+        guide="第一次做完某件事后，指着那一处说一句、只出一次（记在设置里）；那一次由它兼任提示条｜ 常挂的说明、报错、确认都不是它"
       >
-        <Specimen label="指着页签（选模型浮层里第一次勾上）" width={360} height={120}>
+        <Specimen label="指着一格（第一次建软链接）" width={360} height={140}>
           <CoachDemo />
         </Specimen>
       </Block>
 
       <Block
         name="Toast"
-        guide="刚做完的结果，会自己走（成功 3 / 6 秒、做不成 8 秒）；长相由出在哪定：锚在触发处一律轻量一行，右下一律带记号栏｜ 要用户处理的事用灰面板"
+        guide="刚做完的结果，会自己走（成功 3 / 6 秒、做不成 8 秒）；长相由出在哪定：锚在触发处一律轻量一行，底部居中一律带记号栏｜ 要用户处理的事用灰面板"
       >
         <Specimen label="锚点 · 成功 · 带撤销">
           <Toast
@@ -151,7 +225,7 @@ export function FeedbackFamily() {
             kind="partial"
             sentence="toast.line.partial.write"
             tally={{ done: 2, failed: 1 }}
-            reason="Cline 的 skills 目录是一个指向外置磁盘的链接，磁盘此刻没有接上"
+            reason="Cline 的 skills 目录是一个指向外置磁盘的软链接，磁盘此刻没有接上"
             action={{ label: "撤销", onClick: noop }}
             onClose={noop}
           />
@@ -182,9 +256,9 @@ export function FeedbackFamily() {
           />
         </Specimen>
         <Specimen label="锚点 · 忙碌形态（结果出来前同一位置）">
-          <Toast busy="正在拆开 CardBox 的链接" />
+          <Toast busy="正在拆开 CardBox 的软链接" />
         </Specimen>
-        <Specimen label="右下 · 成功（后台自动添加）">
+        <Specimen label="底部居中 · 成功（后台自动添加）">
           <CornerToast>
             <Toast
               kind="success"
@@ -194,7 +268,7 @@ export function FeedbackFamily() {
             />
           </CornerToast>
         </Specimen>
-        <Specimen label="右下 · 成功 · 没有名字（读数）">
+        <Specimen label="底部居中 · 成功 · 没有名字（读数）">
           <CornerToast>
             <Toast
               kind="success"
@@ -203,7 +277,7 @@ export function FeedbackFamily() {
             />
           </CornerToast>
         </Specimen>
-        <Specimen label="右下 · 成功 · 读数很长（在框里折行）">
+        <Specimen label="底部居中 · 成功 · 读数很长（在框里折行）">
           <CornerToast>
             <Toast
               kind="success"
@@ -222,7 +296,7 @@ export function FeedbackFamily() {
             action={{ label: "撤销", onClick: noop }}
           />
         </Specimen>
-        <Specimen label="右下 · 部分失败">
+        <Specimen label="底部居中 · 部分失败">
           <CornerToast>
             <Toast
               kind="partial"
@@ -234,7 +308,7 @@ export function FeedbackFamily() {
             />
           </CornerToast>
         </Specimen>
-        <Specimen label="右下 · 部分失败 · 放不下折两行（去处理 · 撤销，键跨两行居中）">
+        <Specimen label="底部居中 · 部分失败 · 放不下折两行（去处理 · 撤销，键跨两行居中）">
           <CornerToast>
             <Toast
               kind="partial"
@@ -251,12 +325,12 @@ export function FeedbackFamily() {
 
       <Block
         name="NoticePanel"
-        guide="嵌在页面里、不会自己走的一句｜ 左 ! ＝有问题要你处理，没有 ! ＝一次性说明；右 × ＝能关｜ scope：row 挂在一行下 / section 满这一节 / app 应用级｜ 一次性结果用提示条"
+        guide="嵌在页面里、不会自己走的一句｜ 左 !（红色三角）＝要你注意：出错类不能关、冲突类能关，蓝点 ＝有新版本，没有记号 ＝一次性说明；右 × ＝能关｜ scope：row 挂在一行下 / section 满这一节 / app 应用级｜ 每页顶部的提示排一个队、始终一行（useNoticeQueue、oneLine）｜ 一次性结果用提示条"
       >
         <Specimen label="! · 不可关 · 一颗键（待办）">
           <NoticePanel
-            message="Sophia 写进去的设置被改掉了"
-            action={{ label: "重新写入", onClick: noop }}
+            message="第三方模型的设置已被更改"
+            action={{ label: "修复", onClick: noop }}
           />
         </Specimen>
         <Specimen label="! · 原因写全 · 可关">
@@ -267,8 +341,9 @@ export function FeedbackFamily() {
             onClose={noop}
           />
         </Specimen>
-        <Specimen label="! · 两颗键">
+        <Specimen label="蓝点 · 两颗键（有新版本）">
           <NoticePanel
+            mark="new"
             message="有新版本 0.2.0"
             action={{ label: "安装并重启", onClick: noop }}
             secondary={{ label: "稍后", onClick: noop }}
@@ -283,8 +358,8 @@ export function FeedbackFamily() {
         </Specimen>
         <Specimen label="! · 键禁用" force="hover">
           <NoticePanel
-            message="Sophia 写进去的设置被改掉了"
-            action={{ label: "重新写入", onClick: noop, disabledReason: "正在处理上一步" }}
+            message="第三方模型的设置已被更改"
+            action={{ label: "修复", onClick: noop, disabledReason: "正在处理上一步" }}
           />
         </Specimen>
         <Specimen label="section · 满这一节的宽" width={640}>
@@ -309,10 +384,21 @@ export function FeedbackFamily() {
             </Button>
           )}
         </Specimen>
-        <Specimen label="没有 ! · 两颗键 + ×（有新版本）" width={640}>
+        <Specimen label="! · × · 冲突类（同名原件：能关，关掉＝这一批不再提示）" width={640}>
           <NoticePanel
             scope="section"
-            mark={false}
+            oneLine
+            message="2 个 skill 有两份同名的"
+            tip="同一个生效范围里，同名的只能用上一份"
+            action={{ label: "只看这些", onClick: noop }}
+            onClose={noop}
+            dismissTitle="这一批不再提示"
+          />
+        </Specimen>
+        <Specimen label="蓝点 · 两颗键 + ×（有新版本）" width={640}>
+          <NoticePanel
+            scope="section"
+            mark="new"
             message="2 个 skill 有新版本"
             action={{ label: "只看这些", onClick: noop }}
             secondary={{ label: "全部更新", onClick: noop }}
@@ -320,21 +406,17 @@ export function FeedbackFamily() {
             dismissTitle="这一批不再提示"
           />
         </Specimen>
-        <Specimen label="没有 ! · 叠放（下面还压着一张）" width={640}>
-          <NoticePanel
-            scope="section"
-            mark={false}
-            open
-            stacked={1}
-            message="在 Claude Code、Codex 中找到 31 个 skill"
-            onClose={noop}
-          />
+        <Specimen
+          label="排队（每页顶部，一次只露一条）：薄边 + 「还有 N 条 ˅」浮起一层列出全部 · 始终一行"
+          width={640}
+        >
+          <QueueSpecimen />
         </Specimen>
         <Specimen label="! · 出错带详情：详情 + 往前走的路（键在主键之前）" width={640}>
           <NoticePanel
             scope="section"
-            message="读不到第三方模型的状态"
-            reason="~/.codex/config.toml 不归你的账户所有，读不了（多半是用 sudo 运行过 Codex）"
+            message="无法读取第三方模型的状态"
+            reason="~/.codex/config.toml 不归你的账户所有，无法读取（多半是用 sudo 运行过 Codex）"
             technical={"open ~/.codex/config.toml\nPermission denied (os error 13)"}
             onCopy={noop}
             action={{ label: "修复权限", onClick: noop }}
@@ -343,7 +425,7 @@ export function FeedbackFamily() {
         <Specimen label="! · 详情 + 离开 Sophia 的浅键 + 再试一次" width={640}>
           <NoticePanel
             scope="section"
-            message="读不到第三方模型的状态"
+            message="无法读取第三方模型的状态"
             reason="~/.codex/config.toml 第 3 行格式有误"
             technical={"/Users/…/.codex/config.toml\nTOML parse error at line 3, column 8"}
             onCopy={noop}
@@ -354,7 +436,7 @@ export function FeedbackFamily() {
         <Specimen label="app · 应用级故障（错误）" width={640}>
           <NoticePanel
             scope="app"
-            message="读不到 skill 目录"
+            message="无法读取 skill 目录"
             detail="~/.agents/skills 没有读权限"
             action={{ label: "再试一次", onClick: noop }}
             onClose={noop}
@@ -364,9 +446,9 @@ export function FeedbackFamily() {
 
       <Block
         name="Details"
-        guide="出错提示上的技术原文（请求、状态码、返回的错误、调用栈）｜ 入口是错误前面的 `!`（图标键）：停上去或点一下浮起悬浮卡——原文 + `复制详情`，点外面 / Esc 关｜ 灰面板 16、网关行 14、出错页标题 18｜ 长条提示里不展开；提示条里不放"
+        guide="出错提示上的技术原文（请求、状态码、返回的错误、调用栈）｜ 入口是错误前面的 `!`（图标键）：停上去或点一下浮起悬浮卡——原文 + `复制详情`，点外面 / Esc 关｜ 红色三角，悬停只出底色｜ 灰面板 16、提供商行 14、出错页标题 16｜ 长条提示里不展开；提示条里不放"
       >
-        <Specimen label="三档：灰面板 16 · 网关行 14 · 出错页标题 18">
+        <Specimen label="三档：灰面板 16 · 提供商行 14 · 出错页标题 16">
           <Details text="GET https://openrouter.ai/api/v1/models → 429" onCopy={noop} />
           <Details size="row" text="GET https://openrouter.ai/api/v1/models → 429" onCopy={noop} />
           <Details
@@ -403,23 +485,62 @@ export function FeedbackFamily() {
             onCopy={noop}
           />
         </Specimen>
+        <Specimen
+          label="整窗出错（外壳形态）：没有原文，标题前是静态的同一个三角，只有重新加载"
+          frame="stage"
+          width={520}
+          height={240}
+        >
+          <FaultView shell details="" onReload={noop} onCopy={noop} />
+        </Specimen>
+      </Block>
+
+      <Block
+        name="HintMark"
+        guide="说明记号键：冲突 / 风险说明（修改生效范围选中那一项名字后）｜ git 在前、只留图标、ink-mute；警示小三角 bad 红、短词正文色｜ 有在访达中显示的那几条时按下钉出悬浮卡（纸卡、能点）｜ 停上去出提示框、按下当即钉出（按下即说）｜ 提示框纯文字一条一行、没有复制（技术原文用 Details）｜ 读屏名就是这几句"
+      >
+        <Specimen label="两种：警示冲突与风险（带短词）· git 放进 / 移出仓库">
+          <HintMark
+            kind="warn"
+            label="将替换同名等 2 项"
+            lines={[
+              "sophia-site 里已有一份内容不同的 pdf（3 天前改过），将被替换。",
+              "Kimi Code、Trae 等 3 个 agent 将无法使用它，sophia-site 里没有它们的 skill 文件夹。",
+            ]}
+          />
+          <HintMark kind="git" lines={["它会放进 sophia-site 的 git 仓库。"]} />
+        </Specimen>
+        <Specimen label="被替换的同名不是 skill：按下钉出悬浮卡，每条下面一颗在访达中显示">
+          <HintMark
+            kind="warn"
+            label="将替换同名"
+            lines={[
+              "Claude Code 的用户级文件夹里已有一个 data-analysis 文件夹（不是 skill），将被替换，原来那个移到废纸篓。",
+            ]}
+            reveal={{
+              label: "在访达中显示",
+              paths: ["~/.claude/skills/data-analysis"],
+              onReveal: noop,
+            }}
+          />
+        </Specimen>
       </Block>
 
       <Block
         name="Confirm"
-        guide="真正不可逆的决定（删原件、删网关、重启 Codex）｜ 能撤销的操作给撤销，不弹确认"
+        guide="真正不可逆的决定（删原件、删提供商、重启 Codex）｜ 能撤销的操作给撤销，不弹确认"
       >
         <Specimen label="居中弹窗 · 遮罩" frame="stage" width={520} height={260}>
-          <Confirm title="删掉 openrouter？" confirmLabel="删掉" onConfirm={noop} onCancel={noop}>
-            地址和密钥一起删掉，删除后无法恢复
+          <Confirm title="删除 openrouter？" confirmLabel="删除" onConfirm={noop} onCancel={noop}>
+            地址和 API Key 一起删除，删除后无法恢复
           </Confirm>
         </Specimen>
         <Specimen label="路径铭牌 · 主动作禁用" frame="stage" width={520} height={300}>
           <Confirm
-            title="删掉 defuddle 的原件？"
+            title="删除 defuddle 的原件？"
             nameplate={{ path: "~/.agents/skills/defuddle", meta: "3 个文件 · 24 KB" }}
             confirmLabel="删到废纸篓"
-            confirmDisabledReason="原件在 git 仓库里，请在仓库里删掉并提交"
+            confirmDisabledReason="原件在 git 仓库里，请在仓库里删除并提交"
             onCancel={noop}
           />
         </Specimen>
@@ -456,7 +577,7 @@ export function FeedbackFamily() {
         <Specimen label="float · 一句话浮在键下" frame="stage" width={260} height={120}>
           <div className="gallery-tipstage">
             <BusySlot busy mode="float" label="正在拆开">
-              <StateDotButton aria-label="ego-browser · Codex：整个文件夹是链接">
+              <StateDotButton aria-label="ego-browser · Codex：整个文件夹是软链接">
                 <StateDot dot="wholeLinked" />
               </StateDotButton>
             </BusySlot>

@@ -1,17 +1,19 @@
 //! 发现与安装的命令层（spec `docs/specs/2026-09-27-skill-mcp-market.md`）。
-//! 联网都在这里：skills.sh 搜索、MCP Registry v0.1、codeload 下载、GitHub trees、raw 取 SKILL.md / README，
+//! 联网都在这里：skills.sh 搜索、MCP 发现的签名数据（`market/mcp_board.rs`）、codeload 下载、GitHub trees、raw 取 SKILL.md / README，
 //! 搜索目录缓存 6 小时，在线热门榜单缓存 10 分钟，限流识别（403 / 429 + 限流头 → `GitHub 暂时限流，稍后再试`），连不上时退回上次缓存或随包数据。
 //! 解析、解包、tree SHA、计划与执行都在 core 的 `sophia_core::market`，命令拿到字节后一行调过去。
 //!
 //! 各服务怎么用（R5–R16，数据源见 `docs/research/2026-09-27-market-sources.md`）：
 //! - skills.sh：`GET /api/search?q=&limit=`（不到 2 个字它直接报错，这时列热门快照）；
-//! - MCP Registry：`GET /v0.1/servers?search=&limit=&version=latest`，只收 `active` 与 npm / pypi / oci / 远程；
+//! - MCP 发现：每日数据任务发布的榜单快照与官方索引（COS / GitHub Release，minisign 验签），本机排与搜（#695）；
 //! - 默认分支：`github.com/{repo}.git/info/refs?service=git-upload-pack` 首行的 `symref=HEAD:refs/heads/…`，
 //!   只读开头几 KB，不走 `api.github.com`，不占每小时 60 次；
 //! - 下载：`codeload.github.com`，不占次数；字节在内存里留一会儿，安装页出计划与真装共用一次下载；
 //! - 介绍页：`raw.githubusercontent.com`，不占次数；搜索结果不带仓库内路径时先按常见布局猜，
 //!   猜不中再下整包找（仍不占次数）；
-//! - 查更新：只有这里用 `api.github.com`（git trees），一个仓库一次；本地改过的再取一次记下那一版的 tree。
+//! - 查更新：用 `api.github.com`（git trees），一个仓库一次；本地改过的再取一次记下那一版的 tree；
+//! - 仓库摘要（发现页的 stars、skill 数，`market/repos.rs`）：也用 `api.github.com`（`repos/{repo}` + trees），
+//!   与查更新共用额度与限流记录，缓存一天，榜单刷新后后台一次最多补 8 个。
 //!
 //! 缓存：内存里一份，另把最近成功的结果写进应用数据目录的 `market-cache.json`
 //! （与 settings.json 同目录；重开时离线也有「上次的结果」）。里面只有公开目录数据与查更新的结果，
@@ -24,19 +26,21 @@
 
 use crate::net_kind::NetKind;
 use crate::AppState;
+mod mcp_board;
 #[cfg(test)]
 mod net_tests;
 mod popular;
+mod repos;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sophia_core::discovery::{self, Env};
-use sophia_core::fs::{entry_kind, normalize, EntryKind};
+use sophia_core::fs::{entry_kind, EntryKind};
+use sophia_core::market::discover::{last_segment, loose, match_skill_dir, repo_name};
 use sophia_core::market::lock::LockEntry;
 use sophia_core::market::{
     archive, install, install::InstallUndo, installs, link, lock, InstallOutcome, InstallPlan,
-    InstallRecord, McpCatalogEntry, McpDefinitionInput, McpFieldKind, McpFieldSpec,
-    McpInstallRequest, McpParseResult, McpTargetCheck, McpTransport, SkillInstallRequest,
-    SkillListing, UpdateInfo, UpdateTarget, MAX_DOWNLOAD_BYTES,
+    InstallRecord, McpCatalogEntry, McpInstallRequest, McpParseResult, McpTargetCheck,
+    SkillInstallRequest, SkillListing, UpdateFailure, UpdateInfo, UpdateTarget, MAX_DOWNLOAD_BYTES,
 };
 use sophia_core::mcp::McpReport;
 use sophia_core::models::{Harness, SyncReport};
@@ -45,6 +49,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, UNIX_EPOCH};
+use tauri::ipc::Channel;
 
 // ── 常量 ──
 
@@ -59,11 +64,8 @@ fn intro_unavailable() -> String {
     sophia_core::t!("market.error.intro")
 }
 const SKILLS_SEARCH_URL: &str = "https://skills.sh/api/search";
-const REGISTRY_URL: &str = "https://registry.modelcontextprotocol.io/v0.1/servers";
 /// skills.sh 一次取多少条（`npx skills find` 取 20）
 const SKILLS_LIMIT: usize = 50;
-/// 官方目录一次取多少条（过滤之前）
-const REGISTRY_LIMIT: usize = 30;
 /// skills.sh 少于 2 个字直接报 `Query must be at least 2 characters`
 const MIN_QUERY_CHARS: usize = 2;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -82,6 +84,9 @@ const CACHE_FILE: &str = "market-cache.json";
 /// 限流头里没写什么时候恢复时，按这么久之后再试
 const RATE_LIMIT_FALLBACK_SECS: u64 = 10 * 60;
 const UNDO_LIMIT: usize = 16;
+
+/// 内容指纹记最近几个包的（#511）
+const FINGERPRINT_PACKAGES: usize = 8;
 const GLOBAL: &str = "global";
 /// 粘贴的 `tree/<分支>/<路径>` 里分支带 `/` 时，最多把路径的前几段挪进分支再试
 const BRANCH_SLASH_RETRIES: usize = 3;
@@ -91,7 +96,8 @@ const BRANCH_SLASH_RETRIES: usize = 3;
 /// 市场自己的运行时状态，`lib.rs` 里 `.manage(market::MarketState::default())`
 #[derive(Default)]
 pub struct MarketState {
-    /// 装 / 更新的撤销记录，按 id 存在内存里：前端只拿 id。用过即删，退出即丢
+    /// 装 / 更新的撤销记录，按 id 存在内存里：前端只拿 id。用过即删；它那一窗消失（`crate::release_undo`）、
+    /// 被挤出（`UNDO_LIMIT`）、退出时作废，暂存的旧版当场移进废纸篓
     undo: Mutex<Vec<(String, InstallUndo)>>,
     next_undo: AtomicU64,
     /// 上一次查更新的结果：`market_check_updates(force = false)` 不到时候时原样返回它
@@ -105,12 +111,19 @@ pub struct MarketState {
     cache: Mutex<Option<DiskCache>>,
     /// 最近下载的包：安装页出计划、真装、介绍页找路径共用
     archives: Mutex<Vec<CachedArchive>>,
+    /// 包里 skill 文件夹的内容指纹（#511 比本地同名的内容）：按（仓库、提交 SHA）记最近几个包，
+    /// 出计划、换生效范围重出计划、按安装都直接用，不再解包
+    fingerprints: Mutex<Vec<(String, String, install::PackagePrints)>>,
     /// 仓库（小写）→ (取的时刻, 默认分支)
     branches: Mutex<HashMap<String, (u64, String)>>,
     /// GitHub 接口限流到这一刻（unix 秒）之前不再请求
     github_blocked_until: Mutex<Option<u64>>,
     /// 热门榜单独立的 10 分钟刷新与失败冷却；不阻塞默认读取。
     popular_refresh: popular::Refresh,
+    /// MCP 发现的签名数据（#695）：榜单快照与官方索引
+    mcp_data: mcp_board::McpData,
+    /// 仓库摘要的补缺（一次只跑一个）与 GitHub 接口、raw 的地址（单测指到本机假服务）
+    repos: repos::RepoState,
 }
 
 struct CachedArchive {
@@ -127,8 +140,12 @@ struct CachedArchive {
 struct DiskCache {
     popular: Option<Cached<Vec<SkillHit>>>,
     skills: BTreeMap<String, Cached<Vec<SkillHit>>>,
-    mcp: BTreeMap<String, Cached<Vec<RegistryHit>>>,
     updates: Option<UpdateCheck>,
+    /// 小写 `owner/repo` → 仓库摘要（stars、简介、默认分支、skill 目录）；一天过期，最多记 `repos::CACHE_CAP` 个
+    repos: BTreeMap<String, Cached<sophia_core::market::discover::RepoInfo>>,
+    /// 小写 `owner/repo` → 读懂的作者清单（#651，`.claude-plugin/` 下两个文件；都不在是空清单）。
+    /// 不在这里＝还不知道。只记 raw 给了确定答复的（取到、或 404），连不上不记；一天后重取，最多 `repos::CACHE_CAP` 个
+    manifests: BTreeMap<String, Cached<sophia_core::market::collection::Manifest>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -138,23 +155,20 @@ struct Cached<T> {
     items: T,
 }
 
-/// skills.sh 的一条：列表条目 + skills.sh 的 `skillId`（与显示名不一定相同，如 `react:components`）
+/// skills.sh 的一条：列表条目 + skills.sh 的 `skillId`（与显示名不一定相同，如 `react:components`）。
+/// `weekly`、`official` 只有首页数据带（R22、R39）；旧的缓存文件里没有，读出来是 None / false
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SkillHit {
     listing: SkillListing,
     #[serde(default)]
     skill_id: Option<String>,
-}
-
-/// 官方目录的一条：条目 + 目录里的全名（唯一）+ 源码仓库（介绍页取 README）
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct RegistryHit {
-    id: String,
-    entry: McpCatalogEntry,
+    /// 近一周安装：`weeklyInstalls`（最近几周每周的数）的最后一位
     #[serde(default)]
-    repository: Option<String>,
+    weekly: Option<u64>,
+    /// `isOfficial`；缺省 false
+    #[serde(default)]
+    official: bool,
 }
 
 // ── 返回给前端的类型 ──
@@ -199,6 +213,8 @@ pub struct SkillRow {
     pub skill_id: Option<String>,
     /// 域 key（`global` / `project:<路径>`）
     pub installed_in: Vec<String>,
+    /// 官方仓库（R39：随包名单 ∪ 首页的 `isOfficial`）
+    pub official: bool,
 }
 
 /// 热门或搜索结果（R5）
@@ -208,6 +224,8 @@ pub struct SkillList {
     pub items: Vec<SkillRow>,
     pub fallback: Option<Fallback>,
     pub popular: Option<PopularMeta>,
+    /// 发现页首屏货架与完整榜单（R22、R40、R44）；搜索结果为 None
+    pub board: Option<repos::Board>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -222,7 +240,7 @@ pub struct PopularMeta {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct McpRow {
-    /// 行的身份：精选 `curated:<名字>`，官方目录是目录里的全名（`io.github.brave/brave-search-mcp-server`）
+    /// 行的身份：目录里的全名（`io.github.brave/brave-search-mcp-server`）
     pub id: String,
     #[serde(flatten)]
     pub entry: McpCatalogEntry,
@@ -230,23 +248,12 @@ pub struct McpRow {
     pub repository: Option<String>,
     /// 已经有同名服务的位置（域 key）
     pub installed_in: Vec<String>,
-}
-
-/// MCP 列表：没输入时只有 `curated`；搜索时 `curated` 是精选里匹配的，`registry` 是官方目录的结果
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct McpList {
-    pub curated: Vec<McpRow>,
-    pub registry: Vec<McpRow>,
-    pub fallback: Option<Fallback>,
-    pub search_cache: Option<McpSearchCache>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct McpSearchCache {
-    pub updated_at: Option<u64>,
-    pub refresh_needed: bool,
+    /// 源码仓库的累计 GitHub star；GitHub 收录里没有这个仓库为 None（界面写 `暂无 star`）
+    pub stars: Option<u64>,
+    /// 近一周新增 star；没有近一周数据为 None
+    pub weekly: Option<u64>,
+    /// 源码仓库的 GitHub owner（头像）
+    pub owner: Option<String>,
 }
 
 /// 介绍页正文（R5B / 08B）：raw 取回的 SKILL.md 或 README 原文，frontmatter 由前端去掉
@@ -714,33 +721,6 @@ impl MarketState {
         })
     }
 
-    // ── MCP Registry ──
-
-    async fn fetch_registry(&self, query: &str) -> Result<Vec<RegistryHit>, NetFailure> {
-        self.fetch_registry_at(REGISTRY_URL, query).await
-    }
-
-    /// 地址由参数给（单测指到本机假服务）
-    async fn fetch_registry_at(
-        &self,
-        base: &str,
-        query: &str,
-    ) -> Result<Vec<RegistryHit>, NetFailure> {
-        let url = reqwest::Url::parse_with_params(
-            base,
-            &[
-                ("search", query),
-                ("limit", &REGISTRY_LIMIT.to_string()),
-                ("version", "latest"),
-            ],
-        )
-        .map_err(|e| NetFailure::new(NetError::Client, base, &e.to_string()))?;
-        let body = self.get_bytes(url.as_str(), false).await?;
-        parse_registry(&body).ok_or_else(|| {
-            NetFailure::unreadable(url.as_str(), "response is not the expected JSON", &body)
-        })
-    }
-
     // ── GitHub：默认分支、下载、raw、trees ──
 
     /// 仓库的默认分支：读 git 智能 HTTP 首行的 `symref=HEAD:refs/heads/<分支>`，不占接口次数。缓存 6 小时
@@ -847,22 +827,24 @@ impl MarketState {
         }
     }
 
-    /// `GET /repos/{repo}/git/trees/{reference}?recursive=1`：reference 是分支或 tree SHA
-    async fn fetch_tree(&self, repo: &str, reference: &str) -> Result<ParsedTree, NetFailure> {
-        let url = format!("https://api.github.com/repos/{repo}/git/trees/{reference}?recursive=1");
+    /// GitHub 接口（`api.github.com`，每小时 60 次，查更新与仓库摘要共用）：限流中不发；限流了记下恢复时刻
+    async fn api_bytes(&self, url: &str) -> Result<Vec<u8>, NetFailure> {
         if self.github_blocked(now()) {
-            return Err(blocked_failure(&url));
+            return Err(blocked_failure(url));
         }
-        let result = match self.get_bytes(&url, true).await {
-            Ok(body) => parse_tree(&body).ok_or_else(|| {
-                NetFailure::unreadable(&url, "response is not the expected JSON", &body)
-            }),
-            Err(e) => Err(e),
-        };
+        let result = self.get_bytes(url, true).await;
         if let Err(e) = &result {
             self.note_rate_limit(&e.error);
         }
         result
+    }
+
+    /// `GET /repos/{repo}/git/trees/{reference}?recursive=1`：reference 是分支或 tree SHA
+    async fn fetch_tree(&self, repo: &str, reference: &str) -> Result<ParsedTree, NetFailure> {
+        let url = format!("https://api.github.com/repos/{repo}/git/trees/{reference}?recursive=1");
+        let body = self.api_bytes(&url).await?;
+        parse_tree(&body)
+            .ok_or_else(|| NetFailure::unreadable(&url, "response is not the expected JSON", &body))
     }
 
     // ── 缓存 ──
@@ -891,6 +873,52 @@ impl MarketState {
         }
     }
 
+    /// 包里这几个 skill 文件夹的内容指纹：记过的直接用，没记过的一起算（整包解一遍）再记下。
+    /// 读不出提交 SHA 时不记（认不出是不是同一个包）
+    fn fingerprints(&self, repo: &str, bytes: &[u8], paths: &[String]) -> install::PackagePrints {
+        let Ok(commit) = archive::commit_sha(bytes) else {
+            return install::package_fingerprints(bytes, paths);
+        };
+        let repo = repo.to_ascii_lowercase();
+        let missing: Vec<String> = {
+            let cache = guard(&self.fingerprints);
+            let known = cache
+                .iter()
+                .find(|(r, c, _)| r == &repo && c == &commit)
+                .map(|(_, _, m)| m);
+            paths
+                .iter()
+                .filter(|p| known.is_none_or(|m| !m.contains_key(*p)))
+                .cloned()
+                .collect()
+        };
+        let fresh = if missing.is_empty() {
+            BTreeMap::new()
+        } else {
+            install::package_fingerprints(bytes, &missing)
+        };
+        let mut cache = guard(&self.fingerprints);
+        let at = match cache
+            .iter()
+            .position(|(r, c, _)| r == &repo && c == &commit)
+        {
+            Some(at) => at,
+            None => {
+                if cache.len() >= FINGERPRINT_PACKAGES {
+                    cache.remove(0);
+                }
+                cache.push((repo, commit, BTreeMap::new()));
+                cache.len() - 1
+            }
+        };
+        let known = &mut cache[at].2;
+        known.extend(fresh);
+        paths
+            .iter()
+            .map(|p| (p.clone(), known.get(p).cloned().flatten()))
+            .collect()
+    }
+
     /// 撤销记录登记进内存，id 写回结果
     fn register_undo(&self, outcome: &mut InstallOutcome) {
         let Some(undo) = outcome.take_undo() else {
@@ -900,12 +928,39 @@ impl MarketState {
             "market-{}",
             self.next_undo.fetch_add(1, Ordering::Relaxed) + 1
         );
-        let mut records = guard(&self.undo);
-        if records.len() >= UNDO_LIMIT {
-            records.remove(0);
-        }
-        records.push((id.clone(), undo));
+        let evicted = {
+            let mut records = guard(&self.undo);
+            let evicted = (records.len() >= UNDO_LIMIT).then(|| records.remove(0).1);
+            records.push((id.clone(), undo));
+            evicted
+        };
         outcome.undo_id = Some(id);
+        if let Some(evicted) = evicted {
+            release(&evicted.held_items());
+        }
+    }
+
+    /// 拿走一条撤销记录（作废）；认不出的为 None
+    pub(crate) fn take_undo(&self, undo_id: &str) -> Option<InstallUndo> {
+        let mut records = guard(&self.undo);
+        let at = records.iter().position(|(id, _)| id == undo_id)?;
+        Some(records.remove(at).1)
+    }
+
+    /// 退出：撤销记录全部作废（暂存处由调用方整个收尾）
+    pub(crate) fn drop_undos(&self) {
+        guard(&self.undo).clear();
+    }
+}
+
+/// 暂存的那几份当场移进废纸篓（撤销作废、撤过了）；没收成的只记日志
+fn release(held: &[PathBuf]) {
+    if held.is_empty() {
+        return;
+    }
+    match crate::held_dir() {
+        Ok(hold_root) => crate::log_unreleased(sophia_core::sync::release_items(&hold_root, held)),
+        Err(e) => log::warn!("找不到暂存原件的目录：{e}"),
     }
 }
 
@@ -915,6 +970,10 @@ fn guard<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 fn cache_path() -> Option<PathBuf> {
+    // 单测不读写真实的缓存文件（应用数据目录）
+    if cfg!(test) {
+        return None;
+    }
     crate::runtime_store_dir().ok().map(|d| d.join(CACHE_FILE))
 }
 
@@ -930,8 +989,19 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 
 /// 记一个查询的结果；超过 `CACHE_QUERIES` 个时去掉最旧的
 fn remember<T>(map: &mut BTreeMap<String, Cached<T>>, key: String, at: u64, items: T) {
+    remember_capped(map, key, at, items, CACHE_QUERIES);
+}
+
+/// 记一条；超过 `cap` 个时去掉最旧的
+fn remember_capped<T>(
+    map: &mut BTreeMap<String, Cached<T>>,
+    key: String,
+    at: u64,
+    items: T,
+    cap: usize,
+) {
     map.insert(key, Cached { at, items });
-    while map.len() > CACHE_QUERIES {
+    while map.len() > cap {
         let Some(oldest) = map.iter().min_by_key(|(_, c)| c.at).map(|(k, _)| k.clone()) else {
             break;
         };
@@ -941,8 +1011,14 @@ fn remember<T>(map: &mut BTreeMap<String, Cached<T>>, key: String, at: u64, item
 
 // ── 纯解析（单测覆盖）──
 
-/// skills.sh `/api/search` 的响应 → 条目。`source` 不像 `owner/repo` 的跳过；
-/// 显示名用 `name`（没有时用 `skillId`），`skillId` 另记。读不懂整个响应为 None
+/// 安装数：整数，或（偶见）浮点
+fn count(v: &Value) -> Option<u64> {
+    v.as_u64().or_else(|| v.as_f64().map(|f| f.max(0.0) as u64))
+}
+
+/// skills.sh `/api/search` 的响应（首页的 `initialSkills` 也交给这里）→ 条目。`source` 不像 `owner/repo` 的跳过；
+/// 显示名用 `name`（没有时用 `skillId`），`skillId` 另记；`weeklyInstalls` 取最后一位、`isOfficial` 缺省为 false。
+/// 读不懂整个响应为 None
 fn parse_skill_search(body: &[u8]) -> Option<Vec<SkillHit>> {
     let root: Value = serde_json::from_slice(body).ok()?;
     let skills = root.get("skills")?.as_array()?;
@@ -964,10 +1040,13 @@ fn parse_skill_search(body: &[u8]) -> Option<Vec<SkillHit>> {
                 let name = text("name")
                     .map(str::to_string)
                     .or_else(|| skill_id.clone())?;
-                let installs = s
-                    .get("installs")
-                    .and_then(|v| v.as_u64().or_else(|| v.as_f64().map(|f| f.max(0.0) as u64)))
-                    .unwrap_or(0);
+                let installs = s.get("installs").and_then(count).unwrap_or(0);
+                // 最近几周每周的安装数，最后一位是最近一周（spec ui-polish R22）
+                let weekly = s
+                    .get("weeklyInstalls")
+                    .and_then(Value::as_array)
+                    .and_then(|weeks| weeks.last())
+                    .and_then(count);
                 Some(SkillHit {
                     listing: SkillListing {
                         name,
@@ -976,6 +1055,8 @@ fn parse_skill_search(body: &[u8]) -> Option<Vec<SkillHit>> {
                         installs,
                     },
                     skill_id,
+                    weekly,
+                    official: s.get("isOfficial").and_then(Value::as_bool) == Some(true),
                 })
             })
             .collect(),
@@ -1027,37 +1108,6 @@ fn parse_tree(body: &[u8]) -> Option<ParsedTree> {
         }
     }
     Some(out)
-}
-
-/// 比较名字用：小写，只留字母数字（`react:components`、`react-components`、`reactcomponents` 算同一个）
-fn loose(name: &str) -> String {
-    name.chars()
-        .filter(|c| c.is_alphanumeric())
-        .flat_map(char::to_lowercase)
-        .collect()
-}
-
-fn last_segment<'a>(path: &'a str, repo_name: &'a str) -> &'a str {
-    path.trim_matches('/')
-        .rsplit('/')
-        .next()
-        .filter(|s| !s.is_empty())
-        .unwrap_or(repo_name)
-}
-
-fn repo_name(repo: &str) -> &str {
-    repo.rsplit('/').next().unwrap_or(repo)
-}
-
-/// 包里的 skill 文件夹中，名字对得上 `wanted` 的那一个：先按文件夹名完全相同，再按 `loose` 相同。
-/// 仓库根的 skill 名字是仓库名
-fn match_skill_dir<'a>(dirs: &'a [String], wanted: &[&str], repo: &str) -> Option<&'a String> {
-    let name = |d: &'a String| last_segment(d, repo_name(repo));
-    dirs.iter().find(|d| wanted.contains(&name(d))).or_else(|| {
-        let wanted: Vec<String> = wanted.iter().map(|w| loose(w)).collect();
-        dirs.iter()
-            .find(|d| !loose(name(d)).is_empty() && wanted.contains(&loose(name(d))))
-    })
 }
 
 /// 请求里的路径换成包里真有的 skill 文件夹：本来就是的不动；只写了名字（搜索结果没有路径）
@@ -1135,420 +1185,11 @@ fn guess_paths(names: &[&str], repo: &str) -> Vec<String> {
     out
 }
 
-// ── MCP Registry 的映射 ──
-
-/// `{name}` 模板（Registry 的写法）换成 `${name}`（定义里占位的写法），已是 `${…}` 的不动。
-/// 返回换好的文本与里面的变量名（按先后）
-fn convert_template(text: &str) -> (String, Vec<String>) {
-    let mut out = String::with_capacity(text.len() + 4);
-    let mut vars = Vec::new();
-    let mut rest = text;
-    while let Some(open) = rest.find('{') {
-        let (before, after) = rest.split_at(open);
-        out.push_str(before);
-        let body = &after[1..];
-        let close = body.find('}');
-        let ok_name = |name: &str| {
-            !name.is_empty()
-                && name
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
-        };
-        match close {
-            Some(len) if ok_name(&body[..len]) => {
-                let name = &body[..len];
-                if !out.ends_with('$') {
-                    out.push('$');
-                }
-                out.push('{');
-                out.push_str(name);
-                out.push('}');
-                if !vars.iter().any(|v| v == name) {
-                    vars.push(name.to_string());
-                }
-                rest = &body[len + 1..];
-            }
-            _ => {
-                out.push('{');
-                rest = body;
-            }
-        }
-    }
-    out.push_str(rest);
-    (out, vars)
-}
-
-fn looks_secret(name: &str) -> bool {
-    let n = name.to_lowercase();
-    ["key", "token", "secret", "password", "auth", "credential"]
-        .iter()
-        .any(|w| n.contains(w))
-}
-
-fn flag(v: &Value, key: &str) -> Option<bool> {
-    v.get(key).and_then(Value::as_bool)
-}
-
 fn text_of<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
     v.get(key)
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
-}
-
-/// 收集「要填的」：同名只记一次（先到的为准）
-struct Fields(Vec<McpFieldSpec>);
-
-impl Fields {
-    fn add(
-        &mut self,
-        key: &str,
-        kind: McpFieldKind,
-        required: bool,
-        secret: bool,
-        desc: Option<&str>,
-    ) {
-        if self.0.iter().any(|f| f.key == key) {
-            return;
-        }
-        self.0.push(McpFieldSpec {
-            key: key.to_string(),
-            kind,
-            required,
-            secret,
-            description: desc.map(str::to_string),
-            label: None,
-            help: None,
-        });
-    }
-
-    /// Registry 的一个输入（`KeyValueInput` / `Input`）→ 定义里的值。
-    /// - 有 `value`：把里面的 `{var}` 换成占位，每个变量成一项（`variables` 里有说明就用它的）。
-    ///   这种嵌在固定文字里的变量一律必填：没填的话整条不写（`define` 的规则）
-    /// - 没 `value`：整个值就是 `${名字}`，必填、密钥照 Registry 写的
-    fn value_of(&mut self, input: &Value, key: &str, kind: McpFieldKind) -> String {
-        let secret = flag(input, "isSecret").unwrap_or(false);
-        let desc = text_of(input, "description");
-        match text_of(input, "value") {
-            Some(value) => {
-                let (converted, vars) = convert_template(value);
-                for var in vars {
-                    let spec = input.get("variables").and_then(|v| v.get(&var));
-                    let var_secret = spec.and_then(|s| flag(s, "isSecret")).unwrap_or(secret)
-                        || looks_secret(&var);
-                    let var_desc = spec.and_then(|s| text_of(s, "description")).or(desc);
-                    self.add(&var, kind, true, var_secret, var_desc);
-                }
-                converted
-            }
-            None => {
-                let required = flag(input, "isRequired").unwrap_or(false);
-                self.add(key, kind, required, secret || looks_secret(key), desc);
-                format!("${{{key}}}")
-            }
-        }
-    }
-
-    /// 包参数（`PositionalArgument` / `NamedArgument`）→ 命令行里的几段
-    fn args_of(&mut self, list: Option<&Value>) -> Vec<String> {
-        let mut out = Vec::new();
-        for arg in list.and_then(Value::as_array).into_iter().flatten() {
-            let named = arg.get("type").and_then(Value::as_str) == Some("named");
-            let name = text_of(arg, "name");
-            let hint = text_of(arg, "valueHint").or(name).unwrap_or("VALUE");
-            let key: String = hint
-                .trim_start_matches('-')
-                .chars()
-                .map(|c| {
-                    if c.is_ascii_alphanumeric() {
-                        c.to_ascii_uppercase()
-                    } else {
-                        '_'
-                    }
-                })
-                .collect();
-            let has_value = arg.get("value").is_some();
-            let required = flag(arg, "isRequired").unwrap_or(false);
-            if named {
-                let Some(name) = name else { continue };
-                if !has_value && !required {
-                    // 没值又选填：多半是个开关，不加
-                    continue;
-                }
-                out.push(name.to_string());
-                if has_value || text_of(arg, "valueHint").is_some() || required {
-                    out.push(self.value_of(arg, &key, McpFieldKind::Arg));
-                }
-            } else if has_value || required {
-                out.push(self.value_of(arg, &key, McpFieldKind::Arg));
-            }
-        }
-        out
-    }
-}
-
-/// `io.github.brave/…` → `brave`；`ai.smithery/…` → `smithery.ai`；其余反向域名倒过来
-fn publisher_of(full_name: &str) -> String {
-    let namespace = full_name.split('/').next().unwrap_or(full_name);
-    if let Some(user) = namespace.strip_prefix("io.github.") {
-        return user.to_string();
-    }
-    namespace.split('.').rev().collect::<Vec<_>>().join(".")
-}
-
-/// 配置里的服务名：全名 `/` 之后那段；太泛的（`mcp`、`server`）前面加上发布方
-fn server_name(full_name: &str) -> String {
-    let slug = full_name.rsplit('/').next().unwrap_or(full_name);
-    if matches!(slug, "mcp" | "server" | "mcp-server") {
-        let publisher = publisher_of(full_name).replace('.', "-");
-        return format!("{publisher}-{slug}");
-    }
-    slug.to_string()
-}
-
-/// 一个包 → stdio 定义。只收 npm / pypi / oci，传输是 stdio（缺省也当 stdio）
-fn package_definition(
-    name: &str,
-    pkg: &Value,
-    fields: &mut Fields,
-) -> Option<(McpDefinitionInput, String)> {
-    let kind = pkg.get("registryType").and_then(Value::as_str)?;
-    let transport = pkg
-        .get("transport")
-        .and_then(|t| t.get("type"))
-        .and_then(Value::as_str)
-        .unwrap_or("stdio");
-    if transport != "stdio" {
-        return None;
-    }
-    let identifier = text_of(pkg, "identifier")?;
-    let mut env = BTreeMap::new();
-    for var in pkg
-        .get("environmentVariables")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-    {
-        let Some(key) = text_of(var, "name") else {
-            continue;
-        };
-        let value = fields.value_of(var, key, McpFieldKind::Env);
-        env.insert(key.to_string(), value);
-    }
-    let runtime = fields.args_of(pkg.get("runtimeArguments"));
-    let package = fields.args_of(pkg.get("packageArguments"));
-    let (command, homepage, mut args) = match kind {
-        "npm" => {
-            // 有的条目自己在 runtimeArguments 里写了 `-y`：不重复加
-            let mut args = runtime;
-            if !args.iter().any(|a| a == "-y" || a == "--yes") {
-                args.insert(0, "-y".to_string());
-            }
-            (
-                "npx",
-                format!("https://www.npmjs.com/package/{identifier}"),
-                args,
-            )
-        }
-        "pypi" => (
-            "uvx",
-            format!("https://pypi.org/project/{identifier}/"),
-            runtime,
-        ),
-        "oci" => {
-            let mut args: Vec<String> = ["run", "-i", "--rm"].map(String::from).to_vec();
-            args.extend(runtime);
-            // 环境变量按名字传进容器，值由 agent 的 env 给
-            for key in env.keys() {
-                if !args.windows(2).any(|w| w[0] == "-e" && &w[1] == key) {
-                    args.push("-e".into());
-                    args.push(key.clone());
-                }
-            }
-            ("docker", String::new(), args)
-        }
-        _ => return None,
-    };
-    args.push(identifier.to_string());
-    args.extend(package);
-    Some((
-        McpDefinitionInput {
-            name: name.to_string(),
-            transport: McpTransport::Stdio,
-            command: Some(command.to_string()),
-            args,
-            env,
-            url: None,
-            headers: BTreeMap::new(),
-            extra: BTreeMap::new(),
-            dialect: None,
-        },
-        homepage,
-    ))
-}
-
-/// 一个远程地址 → http / sse 定义
-fn remote_definition(
-    name: &str,
-    remote: &Value,
-    fields: &mut Fields,
-) -> Option<McpDefinitionInput> {
-    let transport = match remote.get("type").and_then(Value::as_str)? {
-        "streamable-http" | "http" => McpTransport::Http,
-        "sse" => McpTransport::Sse,
-        _ => return None,
-    };
-    let raw_url = text_of(remote, "url")?;
-    if !raw_url.starts_with("https://") && !raw_url.starts_with("http://") {
-        return None;
-    }
-    let (url, vars) = convert_template(raw_url);
-    for var in vars {
-        let spec = remote.get("variables").and_then(|v| v.get(&var));
-        let secret = spec.and_then(|s| flag(s, "isSecret")).unwrap_or(false);
-        let desc = spec.and_then(|s| text_of(s, "description"));
-        fields.add(&var, McpFieldKind::Arg, true, secret, desc);
-    }
-    let mut headers = BTreeMap::new();
-    for h in remote
-        .get("headers")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-    {
-        let Some(key) = text_of(h, "name") else {
-            continue;
-        };
-        let value = fields.value_of(h, key, McpFieldKind::Header);
-        headers.insert(key.to_string(), value);
-    }
-    Some(McpDefinitionInput {
-        name: name.to_string(),
-        transport,
-        command: None,
-        args: Vec::new(),
-        env: BTreeMap::new(),
-        url: Some(url),
-        headers,
-        extra: BTreeMap::new(),
-        dialect: None,
-    })
-}
-
-/// Registry 的一条 `ServerResponse` → 目录条目。不是 `active` 的、没有能用的包或远程地址的为 None。
-/// 包优先（npm → pypi → oci，本机跑，各家 agent 都接得住），没有才用远程地址
-fn registry_entry(item: &Value) -> Option<RegistryHit> {
-    let status = item
-        .get("_meta")
-        .and_then(|m| m.get("io.modelcontextprotocol.registry/official"))
-        .and_then(|m| m.get("status"))
-        .and_then(Value::as_str);
-    if status != Some("active") {
-        return None;
-    }
-    let server = item.get("server")?;
-    let full_name = text_of(server, "name")?;
-    let name = server_name(full_name);
-    let packages: Vec<&Value> = server
-        .get("packages")
-        .and_then(Value::as_array)
-        .map(|a| a.iter().collect())
-        .unwrap_or_default();
-    let mut chosen = None;
-    'kinds: for kind in ["npm", "pypi", "oci"] {
-        for pkg in packages
-            .iter()
-            .filter(|p| p.get("registryType").and_then(Value::as_str) == Some(kind))
-        {
-            let mut fields = Fields(Vec::new());
-            if let Some((def, homepage)) = package_definition(&name, pkg, &mut fields) {
-                chosen = Some((def, fields, Some(homepage).filter(|h| !h.is_empty())));
-                break 'kinds;
-            }
-        }
-    }
-    if chosen.is_none() {
-        for remote in server
-            .get("remotes")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-        {
-            let mut fields = Fields(Vec::new());
-            if let Some(def) = remote_definition(&name, remote, &mut fields) {
-                chosen = Some((def, fields, None));
-                break;
-            }
-        }
-    }
-    let (definition, fields, package_page) = chosen?;
-    let repo_url = server
-        .get("repository")
-        .and_then(|r| text_of(r, "url"))
-        .filter(|u| link::parse(u).is_ok());
-    let repository = repo_url.map(|url| {
-        match server
-            .get("repository")
-            .and_then(|r| text_of(r, "subfolder"))
-            .map(|s| s.trim_matches('/'))
-            .filter(|s| !s.is_empty())
-        {
-            Some(sub) => format!("{}/tree/HEAD/{sub}", url.trim_end_matches('/')),
-            None => url.to_string(),
-        }
-    });
-    let homepage = text_of(server, "websiteUrl")
-        .map(str::to_string)
-        .or_else(|| repo_url.map(str::to_string))
-        .or(package_page);
-    let description = text_of(server, "description")
-        .or_else(|| text_of(server, "title"))
-        .unwrap_or_default()
-        .to_string();
-    Some(RegistryHit {
-        id: full_name.to_string(),
-        entry: McpCatalogEntry {
-            name,
-            publisher: publisher_of(full_name),
-            description: description.into(),
-            definition,
-            fields: fields.0,
-            homepage,
-            source: "registry".into(),
-            // 官方目录不标登录方式：要填的项由 fields 说
-            sign_in: false,
-        },
-        repository,
-    })
-}
-
-/// `/v0.1/servers` 的响应 → 条目（按返回的先后，同一个全名只留一条）。读不懂整个响应为 None
-fn parse_registry(body: &[u8]) -> Option<Vec<RegistryHit>> {
-    let root: Value = serde_json::from_slice(body).ok()?;
-    let mut seen = BTreeSet::new();
-    Some(
-        root.get("servers")?
-            .as_array()?
-            .iter()
-            .filter_map(registry_entry)
-            .filter(|hit| seen.insert(hit.id.clone()))
-            .collect(),
-    )
-}
-
-/// 精选里与查询词匹配的（名字、发布方、说明里含有，不分大小写；说明的每种语言都看）；空查询是全部
-fn curated_matching(curated: Vec<McpCatalogEntry>, query: &str) -> Vec<McpCatalogEntry> {
-    let q = query_key(query);
-    curated
-        .into_iter()
-        .filter(|e| {
-            q.is_empty()
-                || [e.name.as_str(), e.publisher.as_str()]
-                    .into_iter()
-                    .chain(e.description.texts())
-                    .any(|s| s.to_lowercase().contains(&q))
-        })
-        .collect()
 }
 
 /// 随包热门里与查询词匹配的：skills.sh 连不上又没有缓存时的兜底
@@ -1562,6 +1203,8 @@ fn snapshot_matching(snapshot: Vec<SkillListing>, query: &str) -> Vec<SkillHit> 
         .map(|listing| SkillHit {
             listing,
             skill_id: None,
+            weekly: None,
+            official: false,
         })
         .collect()
 }
@@ -1609,18 +1252,17 @@ fn is_github_url(url: &str) -> bool {
 
 // ── 装在了哪 ──
 
-/// 发现列表的 `✓ 已安装`：Sophia 的记录、lock，与各位置通用仓库里此刻有的文件夹名
+/// 发现列表的 `✓ 已安装`：只认这一个 skill（#511）——Sophia 的记录、lock 里对得上仓库的，且落点文件夹还在。
+/// 只是通用仓库里有同名的不算：可能是别处来的另一个同名 skill，安装页会说内容同不同、要不要覆盖
 #[derive(Default)]
 struct Installed {
     records: Vec<InstallRecord>,
     lock: Vec<LockEntry>,
-    /// (域 key, 通用仓库里的条目名)
-    stores: Vec<(String, BTreeSet<String>)>,
 }
 
 impl Installed {
     /// 这个 skill 装在了哪些位置（域 key，去重、按先后）：
-    /// 知道仓库内路径时按 仓库 + 路径 认记录与 lock；再按 仓库 + 名字 认；再看各位置的通用仓库里有没有同名的
+    /// 知道仓库内路径时按 仓库 + 路径 认记录与 lock；再按 仓库 + 名字 认
     fn locations(&self, repo: &str, path: Option<&str>, names: &[&str]) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
         let mut push = |key: String| {
@@ -1644,24 +1286,15 @@ impl Installed {
                 push(GLOBAL.to_string());
             }
         }
-        for (key, entries) in &self.stores {
-            if names.iter().any(|n| entries.contains(*n)) {
-                push(key.clone());
-            }
-        }
         out
     }
 }
 
-fn lock_path_of(env: &Env) -> PathBuf {
+pub(crate) fn lock_path_of(env: &Env) -> PathBuf {
     lock::lock_path(
         &env.home,
         env.vars.get("XDG_STATE_HOME").map(String::as_str),
     )
-}
-
-fn project_key(project: &Path) -> String {
-    format!("project:{}", normalize(project).display())
 }
 
 /// 读装过的事实；读不到的部分当没有（发现列表不因为这个失败）
@@ -1669,29 +1302,6 @@ fn installed_context(state: &AppState) -> Installed {
     let Ok(env) = crate::runtime_env() else {
         return Installed::default();
     };
-    let projects = crate::installed_and_settings(state, &env)
-        .and_then(|(installed, settings)| {
-            let shown = discovery::enabled(installed, &settings);
-            crate::shown_projects(state, &env, &shown, &settings)
-        })
-        .unwrap_or_default();
-    let mut locations = vec![GLOBAL.to_string()];
-    locations.extend(projects.iter().map(|p| project_key(p)));
-    let stores = locations
-        .into_iter()
-        .filter_map(|key| {
-            let dir = install::store_dir(&env.home, &key)?;
-            let names: BTreeSet<String> = std::fs::read_dir(dir)
-                .map(|rd| {
-                    rd.flatten()
-                        .map(|e| e.file_name().to_string_lossy().into_owned())
-                        .filter(|n| !n.starts_with('.'))
-                        .collect()
-                })
-                .unwrap_or_default();
-            (!names.is_empty()).then_some((key, names))
-        })
-        .collect();
     // 记录与 lock 只是「装过」：文件夹被删了（在我的里删原件、手动删、npx skills remove）它们还在，
     // 所以只认落点里此刻还在的那些，不然删掉的仍显示 `✓ 已安装`
     let still_there = |location: &str, name: &str| {
@@ -1708,14 +1318,15 @@ fn installed_context(state: &AppState) -> Installed {
         .into_iter()
         .filter(|e| still_there(GLOBAL, &e.name))
         .collect();
-    Installed {
-        records,
-        lock,
-        stores,
-    }
+    Installed { records, lock }
 }
 
-fn skill_rows(hits: Vec<SkillHit>, installed: &Installed) -> Vec<SkillRow> {
+/// `official`：小写 `owner/repo` 的官方名单（`MarketState::official_repos`）
+fn skill_rows(
+    hits: Vec<SkillHit>,
+    installed: &Installed,
+    official: &BTreeSet<String>,
+) -> Vec<SkillRow> {
     hits.into_iter()
         .map(|hit| {
             let listing = hit.listing;
@@ -1730,30 +1341,17 @@ fn skill_rows(hits: Vec<SkillHit>, installed: &Installed) -> Vec<SkillRow> {
             SkillRow {
                 skill_id: hit.skill_id.clone(),
                 installed_in,
+                official: hit.official || official.contains(&listing.repo.to_lowercase()),
                 listing,
             }
         })
         .collect()
 }
 
-/// 与 `discover_mcp` 同一套 MCP 列：名单里的品牌下装了的、支持 MCP 的产品（含 Claude Desktop）；
-/// WeiboAP 照旧跟着名单
+/// 与 `discover_mcp` 同一套 MCP 列：名单里的品牌下装了的、支持 MCP 的产品（含 Claude Desktop）
 fn mcp_harnesses(state: &AppState, env: &Env) -> Result<Vec<Harness>, String> {
-    #[cfg_attr(not(feature = "weiboap"), allow(unused_mut))]
-    let (mut candidates, settings) = crate::installed_and_settings(state, env)?;
-    #[cfg(feature = "weiboap")]
-    if !candidates.iter().any(|h| h.id == "weiboap") {
-        if let Some(weiboap) = discovery::all_harnesses(env)
-            .into_iter()
-            .find(|h| h.id == "weiboap")
-        {
-            candidates.push(weiboap);
-        }
-    }
-    let shown = discovery::enabled(candidates, &settings);
-    let mut harnesses = discovery::mcp_columns(env, &settings);
-    harnesses.extend(shown.into_iter().filter(|h| h.id == "weiboap"));
-    Ok(harnesses)
+    let (_, settings) = crate::installed_and_settings(state, env)?;
+    Ok(discovery::mcp_columns(env, &settings))
 }
 
 /// 服务名 → 已经有它的位置（域 key）
@@ -1786,48 +1384,50 @@ fn mcp_row(
         id,
         repository,
         entry,
+        stars: None,
+        weekly: None,
+        owner: None,
     }
-}
-
-fn curated_rows(
-    entries: Vec<McpCatalogEntry>,
-    installed: &BTreeMap<String, Vec<String>>,
-) -> Vec<McpRow> {
-    entries
-        .into_iter()
-        .map(|entry| {
-            let repository = entry.homepage.clone().filter(|h| is_github_url(h));
-            mcp_row(
-                format!("curated:{}", entry.name),
-                entry,
-                repository,
-                installed,
-            )
-        })
-        .collect()
 }
 
 // ── 发现 ──
 
 fn popular_list(state: &AppState, market: &MarketState) -> SkillList {
     let (hits, fallback, meta) = popular::cached_result(market, now());
+    let installed = installed_context(state);
+    let official = market.official_repos();
+    let board = repos::board(market, &installed, &official, meta.updated_at);
     SkillList {
-        items: skill_rows(hits, &installed_context(state)),
+        items: skill_rows(hits, &installed, &official),
         fallback,
         popular: Some(meta),
+        board: Some(board),
     }
 }
 
-/// 热门榜单：默认只读缓存；联网刷新由前端后台请求。
+/// 后台补完仓库摘要之后发给前端的事件：收到后重新取一次 `market_popular`（不联网）
+pub const BOARD_UPDATED_EVENT: &str = "market-board-updated";
+
+/// 热门榜单：默认只读缓存；联网刷新由前端后台请求。结果带首屏货架与完整榜单（`board`）。
+/// 刷新成功后在后台补缺仓库摘要（stars、skill 数，`repos::backfill_board`），补到了发 `market-board-updated`
 #[tauri::command]
 pub async fn market_popular(
+    app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
     market: tauri::State<'_, MarketState>,
     refresh: Option<bool>,
     force: Option<bool>,
 ) -> Result<SkillList, String> {
-    if refresh.unwrap_or(false) {
-        popular::refresh(&market, force.unwrap_or(false), popular::HOME_URL).await;
+    if refresh.unwrap_or(false)
+        && popular::refresh(&market, force.unwrap_or(false), popular::HOME_URL).await
+    {
+        tauri::async_runtime::spawn(async move {
+            use tauri::{Emitter, Manager};
+            let market = app.state::<MarketState>();
+            if repos::backfill_board(&market).await {
+                let _ = app.emit(BOARD_UPDATED_EVENT, ());
+            }
+        });
     }
     Ok(popular_list(&state, &market))
 }
@@ -1865,99 +1465,97 @@ pub async fn market_search_skills(
             }
         },
     };
+    // 防刷（R43）也用在搜索结果上：按仓库判，stars 只用已知的，不为搜索现查
+    let hits = repos::drop_inflated(&market, hits);
     let installed = installed_context(&state);
     Ok(SkillList {
-        items: skill_rows(hits, &installed),
+        items: skill_rows(hits, &installed, &market.official_repos()),
         fallback,
         popular: None,
+        board: None,
     })
+}
+
+/// 合集介绍页（R41、R42）：仓库里的全部 skill（排除隐藏、deprecated、archive、template），各自装在了哪。
+/// 目录树：缓存 / 随包快照 → GitHub trees 接口 → 限流或树太大时下整包找（codeload，不占次数）。
+/// 成员的说明先给已知的，缺的由前端调 `market_skill_descriptions` 补
+#[tauri::command]
+pub async fn market_repo_skills(
+    repo: String,
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    market: tauri::State<'_, MarketState>,
+) -> Result<repos::RepoSkills, String> {
+    let repo = repo_of(&repo)?;
+    let installed = installed_context(&state);
+    let got = repos::repo_skills(&market, &installed, &repo).await;
+    // 开页时没等到的作者清单：在后台取完、记进缓存（这一页不跟着变，勾选不动；下次开就按它）
+    for (repo, branch) in repos::take_late_manifests(&market) {
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            use tauri::Manager;
+            let market = app.state::<MarketState>();
+            repos::finish_late_manifest(&market, &repo, &branch).await;
+        });
+    }
+    got
+}
+
+/// 补合集成员的说明（R41）：raw 取各自的 `SKILL.md`（不占接口次数，少量并发），只返回取到的。
+/// 键是请求里的路径
+#[tauri::command]
+pub async fn market_skill_descriptions(
+    repo: String,
+    branch: String,
+    paths: Vec<String>,
+    market: tauri::State<'_, MarketState>,
+) -> Result<BTreeMap<String, String>, String> {
+    let repo = repo_of(&repo)?;
+    Ok(repos::skill_descriptions(&market, &repo, &branch, &paths).await)
+}
+
+/// 单个 skill 介绍页的 `同一个仓库里还有 N 个 skill`（R46）：缓存 / 随包快照 / GitHub 接口，不下载整包。
+/// 取不到的字段为 null，界面不出那一句
+#[tauri::command]
+pub async fn market_repo_info(
+    repo: String,
+    market: tauri::State<'_, MarketState>,
+) -> Result<repos::RepoSummary, String> {
+    let repo = repo_of(&repo)?;
+    Ok(repos::repo_summary(&market, &repo).await)
 }
 
 /// MCP 精选（R7）：随包清单，标上装过的
+/// MCP 榜单（#695）：默认只读缓存（没有就随包快照）；`refresh` 时到了时候才联网取，`force` 不管时候
 #[tauri::command]
-pub fn market_mcp_curated(
-    query: Option<String>,
+pub async fn market_mcp_board(
     state: tauri::State<'_, AppState>,
-) -> Result<McpList, String> {
-    let installed = mcp_installed(&state);
-    Ok(McpList {
-        curated: curated_rows(
-            curated_matching(
-                sophia_core::market::curated_mcp(),
-                query.as_deref().unwrap_or(""),
-            ),
-            &installed,
-        ),
-        registry: Vec::new(),
-        fallback: None,
-        search_cache: None,
-    })
+    market: tauri::State<'_, MarketState>,
+    refresh: Option<bool>,
+    force: Option<bool>,
+) -> Result<mcp_board::McpBoardList, String> {
+    if refresh.unwrap_or(false) {
+        market.refresh_mcp_board(force.unwrap_or(false)).await;
+    }
+    Ok(mcp_board::board_list(&market, &mcp_installed(&state)))
 }
 
-/// MCP 搜索（R7）：精选里匹配的 + 官方目录 v0.1（只收 active 与 npm / pypi / oci / 远程）。
-/// 官方目录里与精选同名的不重复列。缓存与降级同 skill 搜索
+/// MCP 搜索（#695）：两份都在本机查（榜单快照 + 官方索引），先相关度三档、再 star。停 300ms 由前端做。
+/// 官方索引第一次搜索时取、一周重取一次；取不到时只查榜单那份，带 `fallback`
 #[tauri::command]
 pub async fn market_search_mcp(
     query: String,
-    cached_only: Option<bool>,
     state: tauri::State<'_, AppState>,
     market: tauri::State<'_, MarketState>,
-) -> Result<McpList, String> {
-    let key = query_key(&query);
-    let all_curated = sophia_core::market::curated_mcp();
-    if key.is_empty() {
-        return market_mcp_curated(None, state);
-    }
-    let curated_names: BTreeSet<String> = all_curated.iter().map(|e| e.name.clone()).collect();
-    let curated = curated_matching(all_curated, &key);
-    let t = now();
-    let cached = market.with_cache(|c| c.mcp.get(&key).cloned());
-    let mut cache_meta = McpSearchCache {
-        updated_at: cached.as_ref().map(|c| c.at),
-        refresh_needed: !cached.as_ref().is_some_and(|c| fresh(c.at, t, TTL_SECS)),
-    };
-    let (hits, fallback) = if cached_only.unwrap_or(false) {
-        (cached.map(|c| c.items).unwrap_or_default(), None)
-    } else {
-        match cached {
-            Some(c) if fresh(c.at, t, TTL_SECS) => (c.items, None),
-            cached => match market.fetch_registry(query.trim()).await {
-                Ok(hits) => {
-                    let items = hits.clone();
-                    market.update_cache(|c| remember(&mut c.mcp, key, t, items));
-                    (hits, None)
-                }
-                Err(failure) => {
-                    let fallback = Fallback::from_failure(
-                        &sophia_core::t!("market.service.mcpDirectory"),
-                        cached.as_ref().map(|c| c.at),
-                        &failure,
-                    );
-                    (cached.map(|c| c.items).unwrap_or_default(), Some(fallback))
-                }
-            },
-        }
-    };
-    if !cached_only.unwrap_or(false) {
-        cache_meta = market.with_cache(|c| {
-            let cached = c.mcp.get(&query_key(&query));
-            McpSearchCache {
-                updated_at: cached.map(|c| c.at),
-                refresh_needed: !cached.is_some_and(|c| fresh(c.at, now(), TTL_SECS)),
-            }
+) -> Result<mcp_board::McpSearchList, String> {
+    if query_key(&query).is_empty() {
+        return Ok(mcp_board::McpSearchList {
+            items: Vec::new(),
+            fallback: None,
         });
     }
-    let installed = mcp_installed(&state);
-    Ok(McpList {
-        curated: curated_rows(curated, &installed),
-        registry: hits
-            .into_iter()
-            .filter(|h| !curated_names.contains(&h.entry.name))
-            .map(|h| mcp_row(h.id, h.entry, h.repository, &installed))
-            .collect(),
-        fallback,
-        search_cache: Some(cache_meta),
-    })
+    let (items, fallback) = mcp_board::search(&market, &query, mcp_installed(&state)).await;
+    Ok(mcp_board::McpSearchList { items, fallback })
 }
 
 // ── 介绍页 ──
@@ -2023,7 +1621,7 @@ pub async fn market_skill_readme(
     }
 }
 
-/// MCP 介绍页的 README（08B）：精选取仓库 README，官方目录取 Registry 给的仓库（可带子目录）的 README。
+/// MCP 介绍页的 README（08B）：取目录给的仓库（可带子目录）的 README。
 /// 都走 raw，不占接口次数。`repository` 没有时看 `homepage`：是 GitHub 就用它，是 npm 包页就向
 /// npm 要包的源码仓库。都取不到时 Err，界面只留 `连接方式`、`要填的` 两行
 #[tauri::command]
@@ -2210,7 +1808,9 @@ pub async fn market_plan_skill_install(
     let (request, bytes) = prepare_skill_request(request, &market).await?;
     let env = crate::runtime_env()?;
     let harnesses = discovery::installed(&env);
-    let plan = install::plan(&env, &harnesses, &request)?;
+    let plan = install::plan_with(&env, &harnesses, &request, &|paths| {
+        market.fingerprints(&request.repo, &bytes, paths)
+    })?;
     Ok(SkillInstallPreview {
         plan,
         download_url: link::codeload_url(&request.repo, &request.branch),
@@ -2229,8 +1829,16 @@ pub async fn market_install_skill(
     let (request, bytes) = prepare_skill_request(request, &market).await?;
     let env = crate::runtime_env()?;
     let harnesses = discovery::installed(&env);
-    let plan = install::plan(&env, &harnesses, &request)?;
+    let plan = install::plan_with(&env, &harnesses, &request, &|paths| {
+        market.fingerprints(&request.repo, &bytes, paths)
+    })?;
     let commit = archive::commit_sha(&bytes).unwrap_or_default();
+    // 覆盖原有同名文件夹（#511）：原来那份挪进暂存（撤销放回、那一窗消失时进废纸篓），它的安装记录撤销时放回
+    let hold_root = crate::held_dir()?;
+    let records_now = state
+        .store
+        .load_installs()
+        .map_err(|e| crate::cmd_error::data_unread(e))?;
     // 通用仓库成为这个位置的来源：先过认领订阅那一步，改了才写回（读到写回拿着设置锁；之后不再 .await）
     let _settings_guard = state.store.lock_settings();
     let (sources, targets) = crate::discover(&state)?;
@@ -2245,6 +1853,10 @@ pub async fn market_install_skill(
         now(),
         &mut settings.subscriptions,
         &state.store,
+        &install::Placement {
+            hold_root: &hold_root,
+            records: &records_now,
+        },
     );
     if settings.subscriptions != before {
         state
@@ -2437,12 +2049,64 @@ pub async fn market_check_updates(
     Ok(check)
 }
 
+/// 一个新版本对应的更新目标（位置 + 名字）
+fn target_of(u: &UpdateInfo) -> UpdateTarget {
+    UpdateTarget {
+        location: u.location.clone(),
+        name: u.name.clone(),
+    }
+}
+
+/// 批量更新的进度（#605）：处理完几个（成没成都算）/ 一共几个。经 `Channel` 报：一个仓库开始下载时报一次
+/// （`started`：这个仓库的几个），每处理完一个报一次（`updated` / `failed`：是哪一个、成没成），
+/// 前端据此逐行改（#619）。三项都空的是开头那一次
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateProgress {
+    pub done: usize,
+    pub total: usize,
+    /// 开始下载的这个仓库里要更新的几个（它们等同一份下载）
+    pub started: Vec<UpdateTarget>,
+    /// 刚更新成的那一个
+    pub updated: Option<UpdateTarget>,
+    /// 刚没更新成的那一个（带原因与能不能重试）
+    pub failed: Option<UpdateFailure>,
+}
+
+/// 处理完一个（#619）：`one` 是这一个的结果，并进整批的 `outcome`，返回报给前端的那一次进度
+fn finish_one(
+    outcome: &mut InstallOutcome,
+    one: InstallOutcome,
+    done: usize,
+    total: usize,
+) -> UpdateProgress {
+    let progress = UpdateProgress {
+        done,
+        total,
+        updated: one.updated.first().cloned(),
+        failed: one.failures.first().cloned(),
+        ..UpdateProgress::default()
+    };
+    outcome.absorb(one);
+    progress
+}
+
+/// 没更新成的一个（找不到新版本信息、仓库下载失败）：结果只有这一条失败
+fn failed_one(target: &UpdateTarget, reason: String, retryable: bool) -> InstallOutcome {
+    let mut one = InstallOutcome::default();
+    one.fail_update(target, reason, retryable);
+    one
+}
+
 /// 更新这些 skill（R15）。有本地改过的，只有 `overwrite_modified` 为真（用户在确认里点了更新）才覆盖。
-/// 按上一次查更新的结果认；一个仓库下载一次。更新成的从「有更新」里去掉
+/// 按上一次查更新的结果认；按仓库分组，一个仓库下载一次、下完就逐个更新它的 skill，每处理完一个经
+/// `on_progress` 报一次是哪一个、成没成（#605、#619）。结果按位置 + 名字记（`updated` / `failures`），撤销仍是整批一次。
+/// 更新成的从「有更新」里去掉
 #[tauri::command]
 pub async fn market_update_skills(
     targets: Vec<UpdateTarget>,
     overwrite_modified: bool,
+    on_progress: Channel<UpdateProgress>,
     state: tauri::State<'_, AppState>,
     market: tauri::State<'_, MarketState>,
 ) -> Result<InstallOutcome, String> {
@@ -2456,61 +2120,84 @@ pub async fn market_update_skills(
         settings.last_skill_update_check,
         None,
     );
-    let mut failed = BTreeMap::new();
-    let mut chosen: Vec<UpdateInfo> = Vec::new();
+    let total = targets.len();
+    let mut done = 0;
+    let report = |progress: UpdateProgress| {
+        let _ = on_progress.send(progress);
+    };
+    let mut outcome = InstallOutcome::default();
+    // 按（仓库, 分支）分组，组的先后按第一次出现
+    let mut groups: Vec<((String, String), Vec<UpdateInfo>)> = Vec::new();
     for target in &targets {
-        match previous
+        let found = previous
             .updates
             .iter()
-            .find(|u| u.location == target.location && u.name == target.name)
-        {
-            Some(u) => chosen.push(u.clone()),
-            None => {
-                failed.insert(
-                    target.name.clone(),
-                    sophia_core::t!("market.update.noNewInfo"),
-                );
-            }
+            .find(|u| u.location == target.location && u.name == target.name);
+        let Some(u) = found else {
+            let one = failed_one(target, sophia_core::t!("market.update.noNewInfo"), false);
+            done += 1;
+            report(finish_one(&mut outcome, one, done, total));
+            continue;
+        };
+        let key = (u.repo.clone(), u.branch.clone());
+        match groups.iter_mut().find(|(k, _)| *k == key) {
+            Some((_, group)) => group.push(u.clone()),
+            None => groups.push((key, vec![u.clone()])),
         }
     }
-    let mut archives = BTreeMap::new();
-    let mut ready = Vec::new();
-    for update in chosen {
-        if let std::collections::btree_map::Entry::Vacant(slot) =
-            archives.entry((update.repo.clone(), update.branch.clone()))
-        {
-            match market.download(&update.repo, &update.branch).await {
-                Ok(bytes) => {
-                    slot.insert(bytes.as_ref().clone());
-                }
-                Err(e) => {
-                    failed.insert(update.name.clone(), github_message(&e));
-                    continue;
-                }
-            }
-        }
-        ready.push(update);
+    if done == 0 {
+        report(UpdateProgress {
+            total,
+            ..UpdateProgress::default()
+        });
     }
     let records = state
         .store
         .load_installs()
         .map_err(|e| crate::cmd_error::data_unread(e))?;
     let hold_root = crate::held_dir()?;
-    let mut outcome = install::execute_update(
-        &ready,
-        &records,
-        &archives,
-        overwrite_modified,
-        &hold_root,
-        now(),
-    );
-    outcome.failed.extend(failed);
+    let at = now();
+    for ((repo, branch), group) in groups {
+        report(UpdateProgress {
+            done,
+            total,
+            started: group.iter().map(target_of).collect(),
+            ..UpdateProgress::default()
+        });
+        let bytes = match market.download(&repo, &branch).await {
+            Ok(bytes) => bytes,
+            Err(e) => {
+                // 仓库没了、太大：再试也一样；连不上、超时、限流：过一会儿多半就好了
+                let retryable = !matches!(e.error, NetError::NotFound | NetError::TooLarge);
+                let reason = github_message(&e);
+                for u in &group {
+                    let one = failed_one(&target_of(u), reason.clone(), retryable);
+                    done += 1;
+                    report(finish_one(&mut outcome, one, done, total));
+                }
+                continue;
+            }
+        };
+        let archives = BTreeMap::from([((repo, branch), bytes.as_ref().clone())]);
+        for u in &group {
+            let one = install::execute_update(
+                std::slice::from_ref(u),
+                &records,
+                &archives,
+                overwrite_modified,
+                &hold_root,
+                at,
+            );
+            done += 1;
+            report(finish_one(&mut outcome, one, done, total));
+        }
+    }
     save_records(&state, &outcome.records)?;
     market.register_undo(&mut outcome);
     // 更新成的不再算「有更新」
-    let done: BTreeSet<(String, String)> = ready
+    let done: BTreeSet<(String, String)> = outcome
+        .updated
         .iter()
-        .filter(|u| outcome.installed.contains(&u.name))
         .map(|u| (u.location.clone(), u.name.clone()))
         .collect();
     if !done.is_empty() {
@@ -2545,20 +2232,26 @@ pub fn market_undo(
     state: tauri::State<'_, AppState>,
     market: tauri::State<'_, MarketState>,
 ) -> Result<SyncReport, String> {
-    let undo = {
-        let mut records = guard(&market.undo);
-        let at = records
-            .iter()
-            .position(|(id, _)| id == &undo_id)
-            .ok_or_else(|| sophia_core::t!("market.undo.expired"))?;
-        records.remove(at).1
-    };
+    crate::undo_log::logged("market_undo", market_undo_now(&undo_id, &state, &market))
+}
+
+fn market_undo_now(
+    undo_id: &str,
+    state: &AppState,
+    market: &MarketState,
+) -> Result<SyncReport, String> {
+    let undo = market
+        .take_undo(undo_id)
+        .ok_or_else(|| sophia_core::t!("market.undo.expired"))?;
     let hold_root = crate::held_dir()?;
     let mut records = state
         .store
         .load_installs()
         .map_err(|e| crate::cmd_error::data_unread(e))?;
-    let report = install::undo(&undo, &hold_root, &mut records, Some(&state.store));
+    let (report, moved) = install::undo(&undo, &hold_root, &mut records, Some(&state.store));
+    // 撤过就没有再撤的机会：撤掉的新版当场移进废纸篓。没放回的旧版留在暂存处（界面说「旧版未放回」），
+    // 退出 / 下次启动时 `release_held` 再收（#552）
+    release(&moved);
     state
         .store
         .save_installs(&records)
@@ -2567,7 +2260,7 @@ pub fn market_undo(
     let restored = {
         let mut kept = guard(&market.update_removed);
         kept.iter()
-            .position(|(id, _)| id == &undo_id)
+            .position(|(id, _)| id == undo_id)
             .map(|at| kept.remove(at).1)
     };
     if let Some(restored) = restored.filter(|r| !r.is_empty()) {
@@ -2576,7 +2269,7 @@ pub fn market_undo(
             .load_settings()
             .map_err(|e| crate::cmd_error::data_unread(e))?;
         let mut check = previous_check(
-            &market,
+            market,
             &settings.dismissed_update_shas,
             settings.last_skill_update_check,
             None,
@@ -2592,7 +2285,7 @@ pub fn market_undo(
         }
         check.strip_visible =
             installs::strip_visible(&check.updates, &settings.dismissed_update_shas);
-        keep_check(&market, &check);
+        keep_check(market, &check);
     }
     Ok(report)
 }
@@ -2655,6 +2348,81 @@ mod tests {
         );
         assert!(!detail.trim().is_empty());
         assert!(!head.contains(detail.trim()));
+    }
+
+    // ── 批量更新的进度（#619）──
+
+    fn target(location: &str, name: &str) -> UpdateTarget {
+        UpdateTarget {
+            location: location.into(),
+            name: name.into(),
+        }
+    }
+
+    /// 每处理完一个，进度里带上是哪一个、成没成：成了的在 `updated`，没成的在 `failed`（带原因与能不能重试），
+    /// 同时并进整批的结果（撤销、纸窗仍按整批）
+    #[test]
+    fn progress_names_the_item_just_finished() {
+        let mut outcome = InstallOutcome::default();
+
+        let mut ok = InstallOutcome::default();
+        ok.updated.push(target("user", "tdd"));
+        let p = finish_one(&mut outcome, ok, 1, 3);
+        assert_eq!(
+            p,
+            UpdateProgress {
+                done: 1,
+                total: 3,
+                updated: Some(target("user", "tdd")),
+                ..UpdateProgress::default()
+            }
+        );
+
+        let bad = failed_one(&target("project:/w", "web-access"), "no".into(), true);
+        let p = finish_one(&mut outcome, bad, 2, 3);
+        assert_eq!((p.done, p.total), (2, 3));
+        assert_eq!(p.updated, None);
+        assert!(p.started.is_empty());
+        assert_eq!(
+            p.failed,
+            Some(UpdateFailure {
+                location: "project:/w".into(),
+                name: "web-access".into(),
+                reason: "no".into(),
+                retryable: true,
+            })
+        );
+
+        assert_eq!(outcome.updated, vec![target("user", "tdd")]);
+        assert_eq!(outcome.failures.len(), 1);
+        assert_eq!(
+            outcome.failed.get("web-access").map(String::as_str),
+            Some("no")
+        );
+    }
+
+    /// 前端认的字段名（camelCase）：开始下载的一组在 `started`，空的照样带上
+    #[test]
+    fn progress_serializes_for_the_frontend() {
+        let p = UpdateProgress {
+            done: 0,
+            total: 2,
+            started: vec![target("user", "pdf"), target("user", "docx")],
+            ..UpdateProgress::default()
+        };
+        assert_eq!(
+            serde_json::to_value(&p).unwrap(),
+            serde_json::json!({
+                "done": 0,
+                "total": 2,
+                "started": [
+                    { "location": "user", "name": "pdf" },
+                    { "location": "user", "name": "docx" }
+                ],
+                "updated": null,
+                "failed": null
+            })
+        );
     }
 
     // ── 限流与缓存新鲜度 ──
@@ -2858,7 +2626,7 @@ mod tests {
     // ── 装在了哪 ──
 
     #[test]
-    fn installed_in_uses_records_lock_and_store_names() {
+    fn installed_in_uses_records_and_lock_only() {
         let record = InstallRecord {
             name: "pdf".into(),
             location: "project:/p".into(),
@@ -2880,19 +2648,15 @@ mod tests {
         let installed = Installed {
             records: vec![record],
             lock: vec![lock_entry],
-            stores: vec![
-                (GLOBAL.into(), ["pdf".to_string()].into_iter().collect()),
-                (
-                    "project:/q".into(),
-                    ["other".to_string()].into_iter().collect(),
-                ),
-            ],
         };
-        // 仓库 + 路径认记录；通用仓库里有同名的也算
+        // 仓库 + 路径认记录；只是通用仓库里有同名的不算（#511：可能是别处来的另一个同名 skill）
         assert_eq!(
             installed.locations("Anthropics/Skills", Some("/skills/pdf/"), &["pdf"]),
-            ["project:/p", "global"]
+            ["project:/p"]
         );
+        assert!(installed
+            .locations("other/repo", Some("skills/pdf"), &["pdf"])
+            .is_empty());
         // 没有路径（搜索结果）：仓库 + skillId 认 lock
         assert_eq!(
             installed.locations(
@@ -2913,10 +2677,14 @@ mod tests {
                     installs: 1,
                 },
                 skill_id: Some("pdf".into()),
+                weekly: None,
+                official: false,
             }],
             &installed,
+            &BTreeSet::from(["anthropics/skills".to_string()]),
         );
-        assert_eq!(rows[0].installed_in, ["project:/p", "global"]);
+        assert_eq!(rows[0].installed_in, ["project:/p"]);
+        assert!(rows[0].official, "按官方名单（小写）标");
         let v = serde_json::to_value(&rows[0]).unwrap();
         assert!(v.get("skillId").is_some() && v.get("installedIn").is_some());
         assert_eq!(v["repo"], "anthropics/skills");
@@ -3071,278 +2839,6 @@ mod tests {
         );
     }
 
-    // ── MCP Registry ──
-
-    const REGISTRY: &[u8] = br#"{
-      "servers": [
-        {
-          "server": {
-            "name": "ai.smithery/brave",
-            "description": "Search the web",
-            "repository": {"url": "https://github.com/brave/brave-search-mcp-server", "source": "github"},
-            "version": "2.0.58",
-            "remotes": [{
-              "type": "streamable-http",
-              "url": "https://server.smithery.ai/brave/mcp",
-              "headers": [{"name": "Authorization", "value": "Bearer {smithery_api_key}", "description": "Bearer token", "isSecret": true}]
-            }]
-          },
-          "_meta": {"io.modelcontextprotocol.registry/official": {"status": "active", "isLatest": true}}
-        },
-        {
-          "server": {
-            "name": "io.github.brave/brave-search-mcp-server",
-            "description": "Brave Search MCP Server",
-            "repository": {"url": "https://github.com/brave/brave-search-mcp-server", "source": "github", "subfolder": "packages/server"},
-            "version": "2.1.3",
-            "packages": [
-              {"registryType": "mcpb", "identifier": "https://x/y.mcpb", "transport": {"type": "stdio"}},
-              {"registryType": "npm", "identifier": "@brave/brave-search-mcp-server", "version": "2.1.3",
-               "transport": {"type": "stdio"}, "runtimeArguments": [{"type": "positional", "value": "-y"}],
-               "environmentVariables": [
-                 {"name": "BRAVE_API_KEY", "description": "Your API key", "isRequired": true, "isSecret": true},
-                 {"name": "BRAVE_MODE", "description": "Mode", "default": "web"}
-               ]}
-            ],
-            "remotes": [{"type": "sse", "url": "https://brave.example/sse"}]
-          },
-          "_meta": {"io.modelcontextprotocol.registry/official": {"status": "active"}}
-        },
-        {
-          "server": {"name": "io.github.old/gone", "description": "x",
-            "packages": [{"registryType": "npm", "identifier": "gone", "transport": {"type": "stdio"}}]},
-          "_meta": {"io.modelcontextprotocol.registry/official": {"status": "deprecated"}}
-        },
-        {
-          "server": {"name": "io.github.rusty/crate-only", "description": "x",
-            "packages": [{"registryType": "cargo", "identifier": "crate-only", "transport": {"type": "stdio"}}]},
-          "_meta": {"io.modelcontextprotocol.registry/official": {"status": "active"}}
-        },
-        {
-          "server": {"name": "com.example/mcp", "description": "Python one", "websiteUrl": "https://example.com",
-            "packages": [{"registryType": "pypi", "identifier": "example-mcp", "transport": {"type": "stdio"},
-              "packageArguments": [
-                {"type": "positional", "valueHint": "root_dir", "isRequired": true},
-                {"type": "named", "name": "--port", "value": "8080"},
-                {"type": "named", "name": "--verbose"}
-              ]}]},
-          "_meta": {"io.modelcontextprotocol.registry/official": {"status": "active"}}
-        },
-        {
-          "server": {"name": "io.github.acme/dockerized", "description": "Container",
-            "packages": [{"registryType": "oci", "identifier": "docker.io/acme/mcp:1.0", "transport": {"type": "stdio"},
-              "environmentVariables": [{"name": "ACME_TOKEN", "isRequired": true, "isSecret": true}]}]},
-          "_meta": {"io.modelcontextprotocol.registry/official": {"status": "active"}}
-        },
-        {
-          "server": {"name": "io.github.acme/tenant", "description": "Remote with url var",
-            "remotes": [{"type": "streamable-http", "url": "https://{tenant}.acme.dev/mcp",
-              "variables": {"tenant": {"description": "Your tenant", "isRequired": true}}}]},
-          "_meta": {"io.modelcontextprotocol.registry/official": {"status": "active"}}
-        },
-        {
-          "server": {"name": "io.github.acme/local-http", "description": "http package only",
-            "packages": [{"registryType": "npm", "identifier": "local-http", "transport": {"type": "streamable-http", "url": "http://localhost:3000"}}]},
-          "_meta": {"io.modelcontextprotocol.registry/official": {"status": "active"}}
-        }
-      ],
-      "metadata": {"count": 8}
-    }"#;
-
-    fn by_id(hits: &[RegistryHit], id: &str) -> RegistryHit {
-        hits.iter()
-            .find(|h| h.id == id)
-            .unwrap_or_else(|| panic!("缺 {id}"))
-            .clone()
-    }
-
-    #[test]
-    fn registry_keeps_active_and_supported_only() {
-        let hits = parse_registry(REGISTRY).unwrap();
-        let ids: Vec<&str> = hits.iter().map(|h| h.id.as_str()).collect();
-        assert_eq!(
-            ids,
-            [
-                "ai.smithery/brave",
-                "io.github.brave/brave-search-mcp-server",
-                "com.example/mcp",
-                "io.github.acme/dockerized",
-                "io.github.acme/tenant",
-            ]
-        );
-        assert!(hits.iter().all(|h| h.entry.source == "registry"));
-        assert!(parse_registry(b"{}").is_none());
-    }
-
-    #[test]
-    fn registry_remote_headers_become_placeholders() {
-        let hit = by_id(&parse_registry(REGISTRY).unwrap(), "ai.smithery/brave");
-        let e = &hit.entry;
-        assert_eq!(e.name, "brave");
-        assert_eq!(e.publisher, "smithery.ai");
-        assert_eq!(e.definition.transport, McpTransport::Http);
-        assert_eq!(
-            e.definition.url.as_deref(),
-            Some("https://server.smithery.ai/brave/mcp")
-        );
-        assert_eq!(
-            e.definition.headers["Authorization"],
-            "Bearer ${smithery_api_key}"
-        );
-        // 嵌在固定文字里的变量一律必填；密钥照 Registry
-        assert_eq!(
-            e.fields,
-            [McpFieldSpec {
-                key: "smithery_api_key".into(),
-                kind: McpFieldKind::Header,
-                required: true,
-                secret: true,
-                description: Some("Bearer token".into()),
-                label: None,
-                help: None,
-            }]
-        );
-        assert_eq!(
-            hit.repository.as_deref(),
-            Some("https://github.com/brave/brave-search-mcp-server")
-        );
-    }
-
-    #[test]
-    fn registry_npm_package_wins_over_remote() {
-        let hit = by_id(
-            &parse_registry(REGISTRY).unwrap(),
-            "io.github.brave/brave-search-mcp-server",
-        );
-        let e = &hit.entry;
-        assert_eq!(e.name, "brave-search-mcp-server");
-        assert_eq!(e.publisher, "brave");
-        let d = &e.definition;
-        assert_eq!(d.transport, McpTransport::Stdio);
-        assert_eq!(d.command.as_deref(), Some("npx"));
-        assert_eq!(d.args, ["-y", "@brave/brave-search-mcp-server"]);
-        assert_eq!(d.env["BRAVE_API_KEY"], "${BRAVE_API_KEY}");
-        assert_eq!(d.env["BRAVE_MODE"], "${BRAVE_MODE}");
-        let summary: Vec<_> = e
-            .fields
-            .iter()
-            .map(|f| (f.key.as_str(), f.kind, f.required, f.secret))
-            .collect();
-        assert_eq!(
-            summary,
-            [
-                ("BRAVE_API_KEY", McpFieldKind::Env, true, true),
-                ("BRAVE_MODE", McpFieldKind::Env, false, false),
-            ]
-        );
-        assert_eq!(
-            hit.repository.as_deref(),
-            Some("https://github.com/brave/brave-search-mcp-server/tree/HEAD/packages/server")
-        );
-        assert_eq!(
-            e.homepage.as_deref(),
-            Some("https://github.com/brave/brave-search-mcp-server")
-        );
-        // 每个要填的项在定义里都有占位（与随包精选同一条约束）
-        let text = serde_json::to_string(&e.definition).unwrap();
-        for f in &e.fields {
-            assert!(text.contains(&format!("${{{}}}", f.key)), "{}", f.key);
-        }
-    }
-
-    #[test]
-    fn registry_pypi_oci_and_url_variables() {
-        let hits = parse_registry(REGISTRY).unwrap();
-
-        let py = by_id(&hits, "com.example/mcp").entry;
-        // 太泛的名字前面加发布方
-        assert_eq!(py.name, "example-com-mcp");
-        assert_eq!(py.publisher, "example.com");
-        assert_eq!(py.definition.command.as_deref(), Some("uvx"));
-        assert_eq!(
-            py.definition.args,
-            ["example-mcp", "${ROOT_DIR}", "--port", "8080"]
-        );
-        assert_eq!(py.homepage.as_deref(), Some("https://example.com"));
-        assert_eq!(py.fields.len(), 1);
-        assert_eq!(py.fields[0].key, "ROOT_DIR");
-        assert_eq!(py.fields[0].kind, McpFieldKind::Arg);
-
-        let oci = by_id(&hits, "io.github.acme/dockerized").entry;
-        assert_eq!(oci.definition.command.as_deref(), Some("docker"));
-        assert_eq!(
-            oci.definition.args,
-            [
-                "run",
-                "-i",
-                "--rm",
-                "-e",
-                "ACME_TOKEN",
-                "docker.io/acme/mcp:1.0"
-            ]
-        );
-        assert_eq!(oci.definition.env["ACME_TOKEN"], "${ACME_TOKEN}");
-        assert!(oci.fields[0].secret && oci.fields[0].required);
-
-        let tenant = by_id(&hits, "io.github.acme/tenant").entry;
-        assert_eq!(
-            tenant.definition.url.as_deref(),
-            Some("https://${tenant}.acme.dev/mcp")
-        );
-        assert_eq!(tenant.fields[0].key, "tenant");
-        assert_eq!(tenant.fields[0].description.as_deref(), Some("Your tenant"));
-    }
-
-    #[test]
-    fn templates_convert_to_placeholders() {
-        assert_eq!(
-            convert_template("Bearer {api_key}"),
-            ("Bearer ${api_key}".to_string(), vec!["api_key".to_string()])
-        );
-        assert_eq!(
-            convert_template("${ALREADY} and {a}{b}{a}"),
-            (
-                "${ALREADY} and ${a}${b}${a}".to_string(),
-                vec!["ALREADY".to_string(), "a".to_string(), "b".to_string()]
-            )
-        );
-        // 不像变量名的花括号原样留着
-        assert_eq!(
-            convert_template(r#"{"json": 1} {}"#),
-            (r#"{"json": 1} {}"#.to_string(), vec![])
-        );
-    }
-
-    #[test]
-    fn publishers_and_names() {
-        assert_eq!(publisher_of("io.github.brave/x"), "brave");
-        assert_eq!(publisher_of("ai.smithery/x"), "smithery.ai");
-        assert_eq!(publisher_of("com.example.api/x"), "api.example.com");
-        assert_eq!(server_name("io.github.brave/brave-search"), "brave-search");
-        assert_eq!(server_name("io.github.acme/server"), "acme-server");
-    }
-
-    #[test]
-    fn curated_matching_looks_at_name_publisher_description() {
-        let curated = sophia_core::market::curated_mcp();
-        assert_eq!(curated_matching(curated.clone(), "").len(), curated.len());
-        let first = &curated[0];
-        let hits = curated_matching(curated.clone(), &first.name.to_uppercase());
-        assert!(hits.iter().any(|e| e.name == first.name));
-        assert!(curated_matching(curated, "zzzz-no-such-thing").is_empty());
-    }
-
-    #[test]
-    fn curated_matching_looks_at_every_language_of_the_description() {
-        // 精选的说明写三种语言（#305）：哪种界面语言下搜，三种写法都算
-        let curated = sophia_core::market::curated_mcp();
-        let hits = curated_matching(curated, "real browser");
-        assert_eq!(
-            hits.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(),
-            ["playwright"]
-        );
-    }
-
     // ── README 的来处 ──
 
     #[test]
@@ -3389,7 +2885,7 @@ mod tests {
     }
 
     // ── 实网冒烟（手动跑：`cargo test -p sophia --lib market::tests::live_smoke -- --ignored --nocapture`）──
-    // 只打 skills.sh、MCP 目录与 github.com 的 git 地址（不占 api.github.com 的次数）
+    // 只打 skills.sh 与 github.com 的 git 地址（不占 api.github.com 的次数）
 
     #[test]
     #[ignore]
@@ -3405,33 +2901,6 @@ mod tests {
                 );
             }
             assert!(!skills.is_empty());
-
-            for q in ["github", "brave", "filesystem"] {
-                let hits = market.fetch_registry(q).await.expect("registry");
-                println!("registry {q} → {} 条（过滤后）", hits.len());
-                for h in hits.iter().take(4) {
-                    let d = &h.entry.definition;
-                    println!(
-                        "  {} [{}] {:?} cmd={:?} args={:?} url={:?} fields={:?}",
-                        h.entry.name,
-                        h.entry.publisher,
-                        d.transport,
-                        d.command,
-                        d.args,
-                        d.url,
-                        h.entry
-                            .fields
-                            .iter()
-                            .map(|f| format!(
-                                "{}{}{}",
-                                f.key,
-                                if f.required { "!" } else { "" },
-                                if f.secret { "*" } else { "" }
-                            ))
-                            .collect::<Vec<_>>()
-                    );
-                }
-            }
 
             let branch = market
                 .default_branch("anthropics/skills")
@@ -3564,6 +3033,10 @@ mod tests {
             now(),
             &mut subs,
             &store,
+            &install::Placement {
+                hold_root: &hold_root,
+                records: &[],
+            },
         );
         println!(
             "装上 {:?} · 失败 {:?} · 链接 {:?}",
@@ -3614,7 +3087,7 @@ mod tests {
         assert!(
             found
                 .iter()
-                .any(|s| s.path == normalize(&home.join(".agents/skills"))),
+                .any(|s| s.path == sophia_core::fs::normalize(&home.join(".agents/skills"))),
             "扫描认出 ~/.agents/skills 这个来源：{:?}",
             found
                 .iter()
@@ -3657,7 +3130,7 @@ mod tests {
         // 撤销：链接删掉，文件夹进暂存，记录拿掉
         let undo = outcome.take_undo().expect("有撤销记录");
         let mut records = store.load_installs().unwrap();
-        let report = install::undo(&undo, &hold_root, &mut records, Some(&store));
+        let (report, _) = install::undo(&undo, &hold_root, &mut records, Some(&store));
         store.save_installs(&records).unwrap();
         println!(
             "撤销：{:?}",

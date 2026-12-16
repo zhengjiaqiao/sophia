@@ -1,5 +1,5 @@
-/* 筛选行（spec 2026-09-27-skill-mcp-market R2；DESIGN「位置页 › 筛选行」）：左 `位置` 胶囊，右端 `来源` 下拉，
-   一行、不折行；与「更多」浮层。胶囊本身是 ui 的 Chip / ChipRow，这里只管外壳层的排布。 */
+/* 筛选行（spec 2026-09-27-skill-mcp-market R2；DESIGN「位置页 › 筛选行」）：左 `生效范围` 胶囊 + 末位，右端 `存放位置` 下拉，
+   一行、不折行；与项目单子浮层。胶囊与末位本身是 ui 的 Chip / ChipRow / MenuChip / SlotChip，这里只管外壳层的排布。 */
 
 .filter-row {
   position: relative;
@@ -14,19 +14,15 @@
   min-width: 0;
 }
 
+/* Skills 页右端两颗下拉 `来源：全部 ˅` `存放位置：全部 ˅` 并排，间 8（#692 画板，同页面头里键与键） */
 .filter-row__source {
+  display: flex;
+  align-items: center;
+  gap: var(--space-xs);
   flex-shrink: 0;
   margin-left: auto;
   /* 几何补偿：悬停带向右外扩 8，字与记号的右沿仍落在表格右沿上 */
   margin-right: calc(-1 * var(--space-xs));
-}
-
-.filter-row__more {
-  display: inline-flex;
-}
-
-.filter-row__chevron {
-  margin-left: var(--space-xxs);
 }
 
 /* 量尺：同样的胶囊排成一行量宽；不占位、看不见、点不到 */
@@ -65,7 +61,7 @@
 }
 
 .filter-source:focus-visible {
-  outline: 1px solid var(--ink);
+  outline: 1px solid var(--accent);
   outline-offset: 2px;
 }
 
@@ -82,24 +78,22 @@
   color: var(--ink-mute);
 }
 
-/* 「更多」浮层：搜索框在上，排序与列表在下；宽随内容但不窄于搜索框 */
+/* 项目单子浮层（#665 照 `存放位置` 下拉的一张单子；#671 起末位与 ⌘P 共用）：宽随单子（菜单宽随内容）；项目多时顶上一个搜索框，下面整张单子一起滚。
+   搜索框不撑宽（宽 0、最小占满）：跟着单子的宽，悬停带与搜索框左右齐。
+   搜索框钉在滚动区顶上（paper 底盖住滚上来的项）。要 z-index：项外面包的提示外壳是定位元素，不写就按文档顺序画到它上面
+   （同 .ss-listrow.is-pinned）；同一层的上沿渐隐排在它前面，也就压不淡它 */
 .scope-list {
   display: flex;
   flex-direction: column;
-  gap: var(--space-xs);
-  padding: var(--space-xs) 0;
-  min-width: 280px;
 }
 
 .scope-list__search {
-  padding: 0 var(--space-xs);
-}
-
-.scope-list__head {
-  padding: 0 var(--space-sm);
-}
-
-.scope-list__sort {
-  display: inline-flex;
-  gap: var(--space-xxs);
+  box-sizing: border-box;
+  width: 0;
+  min-width: 100%;
+  position: sticky;
+  top: 0;
+  z-index: var(--z-fade);
+  padding: var(--space-xs) var(--space-xs) var(--space-xxs);
+  background: var(--paper);
 }

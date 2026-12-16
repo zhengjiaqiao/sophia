@@ -1,5 +1,3 @@
-#[cfg(feature = "weiboap")]
-use rusqlite::Connection;
 use serde_json::json;
 use sophia_core::mcp::{
     auto_selections, execute, location_ref, migrate_baselines, prepare, record_auto_runs, scan,
@@ -45,6 +43,7 @@ fn rule(source: &McpLocation, target_domain: &str, targets: &[McpLocation]) -> M
         baseline: Some(BTreeSet::new()),
         target_baselines: Default::default(),
         last_auto: None,
+        on: true,
     }
 }
 
@@ -232,57 +231,6 @@ fn auto_imports_execute_once_then_pick_up_later_source_additions() {
         serde_json::from_slice(&fs::read(&target_path).unwrap()).unwrap();
     assert_eq!(written["mcpServers"]["docs"]["command"], "docs");
     assert_eq!(written["mcpServers"]["search"]["command"], "search");
-}
-
-#[cfg(feature = "weiboap")]
-fn weibo_location(id: &str, database: &Path, agent_root: &Path) -> McpLocation {
-    let root = fs::canonicalize(agent_root).unwrap();
-    McpLocation {
-        id: id.into(),
-        label: "WeiboAP".into(),
-        harness_id: "weiboap".into(),
-        domain: format!("project:{}", root.display()),
-        path: database.into(),
-        selector: None,
-        matrix_hidden: false,
-        mirrors: Vec::new(),
-    }
-}
-
-#[cfg(feature = "weiboap")]
-#[test]
-fn weibo_agents_in_the_same_database_remain_distinct_rule_locations() {
-    let temp = tempdir().unwrap();
-    let root = fs::canonicalize(temp.path()).unwrap();
-    let database = root.join("agents.db");
-    let alpha = root.join("Data/agents/agent_alpha");
-    let beta = root.join("Data/agents/agent_beta");
-    fs::write(
-        root.join("config.json"),
-        r#"{"pgEnabled":false,"pgEnabled_demo":false}"#,
-    )
-    .unwrap();
-    fs::create_dir_all(&alpha).unwrap();
-    fs::create_dir_all(&beta).unwrap();
-    let connection = Connection::open(&database).unwrap();
-    connection
-        .execute_batch(
-            "CREATE TABLE agents (id TEXT PRIMARY KEY, mcp_config TEXT, mcps TEXT);\
-             INSERT INTO agents VALUES ('agent_alpha', '{\"docs\":{\"name\":\"docs\",\"type\":\"stdio\",\"command\":\"docs\"}}', '[]');\
-             INSERT INTO agents VALUES ('agent_beta', '{}', '[]');",
-        )
-        .unwrap();
-    let source = weibo_location("alpha", &database, &alpha);
-    let target = weibo_location("beta", &database, &beta);
-    assert_eq!(source.path, target.path);
-    assert_ne!(location_ref(&source), location_ref(&target));
-    let overview = scan(&[source.clone(), target.clone()]);
-    let target_domain = target.domain.clone();
-
-    assert_eq!(
-        auto_selections(&overview, &[rule(&source, &target_domain, &[target])]),
-        vec![selection("alpha", "docs", "beta")]
-    );
 }
 
 #[test]
@@ -513,7 +461,7 @@ fn turning_rule_off_then_on_resnapshots_baseline() {
     assert!(rules[0].target_excluded.is_empty());
     assert!(auto_selections(&scan(&locations), &rules).is_empty());
 
-    // 关：目标清空也算关
+    // 关着的规则（#646 起关＝`on: false`；旧文件里没有目标的规则读进来就是关着）再打开也重拍
     json_file(
         &source_path,
         json!({"mcpServers": {
@@ -523,6 +471,7 @@ fn turning_rule_off_then_on_resnapshots_baseline() {
         }}),
     );
     rules[0].targets.clear();
+    rules[0].on = false;
     set(&mut rules);
     assert_eq!(rules.len(), 1);
     assert_eq!(

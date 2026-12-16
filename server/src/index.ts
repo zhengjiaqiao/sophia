@@ -1,7 +1,7 @@
 // Sophia 接收服务入口：路由、限流、错误兜底；定时任务按保留期清理（两个库）
 import { admin, adminShot } from "./admin";
 import type { Env } from "./env";
-import { HttpError, errorResponse, json } from "./http";
+import { HttpError, clientIp, errorResponse, json } from "./http";
 import { feedback, shot } from "./feedback";
 import { daily, event } from "./ingest";
 import { RATE_LIMIT_PERIOD_SECONDS } from "./limits";
@@ -20,10 +20,10 @@ function methodNotAllowed(allow: string) {
   return new HttpError(405, "method_not_allowed", { allow });
 }
 
-/** IP 只在这里当限流的键用一下，不写库、不写日志 */
+/** IP 只当限流的键用一下（另有按 IP 每天的限额，见 quota.ts），不写库、不写日志 */
 async function rateLimit(req: Request, env: Env) {
   if (!env.RL) return;
-  const { success } = await env.RL.limit({ key: req.headers.get("CF-Connecting-IP") ?? "no-ip" });
+  const { success } = await env.RL.limit({ key: clientIp(req) });
   if (!success) throw new HttpError(429, "rate_limited", { "retry-after": String(RATE_LIMIT_PERIOD_SECONDS) });
 }
 

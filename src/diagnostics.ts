@@ -13,7 +13,7 @@ type Count = (kind: ReportCountKind, text?: string) => void;
 const REPORT_TEXT_MAX = 24_000;
 
 /// 自动上报（spec 2026-10-04-reporting-feedback R7、R8）：网页侧的一次异常记一次次数；带了原文（写进日志的那一段），
-/// 后端去隐私后作为一条错误事件上传。同 `logError`：内部版没有这个命令、IPC 断了、不在应用里跑都静默放弃
+/// 后端去隐私后作为一条错误事件上传。同 `logError`：IPC 断了、不在应用里跑都静默放弃
 export function reportCount(
   kind: ReportCountKind,
   text?: string,

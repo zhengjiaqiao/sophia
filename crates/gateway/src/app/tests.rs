@@ -2,9 +2,7 @@
 use super::*;
 use sophia_core::claude_models::settings::ClaudeGatewaySettings;
 use sophia_core::codex_models::catalog::Model;
-use sophia_core::model_providers::{
-    Enabled, EnabledBy, ModelProviders, ModelRef, Provider, ProviderModel,
-};
+use sophia_core::model_providers::{ModelProviders, ModelRef, Provider, ProviderModel};
 use std::sync::{Arc, Mutex};
 
 pub(super) const ORIGINAL: &str = "model = \"gpt-5.6-sol\"\nmodel_reasoning_effort = \"high\"\n\n[mcp_servers]\n\n[mcp_servers.node_repl]\ncommand = \"/x/node_repl\"\n";
@@ -18,6 +16,10 @@ pub(super) struct World {
     pub(super) settings: GatewaySettings,
     /// true：网关设置读不出（settings.json 坏了，spec S7）
     pub(super) settings_unreadable: bool,
+    /// 有值：写网关设置时报这个错（#447）
+    pub(super) settings_save_error: Option<fn() -> io::Error>,
+    /// 有值：改全局名单（读改写）时报这个错（#447）
+    pub(super) models_change_error: Option<fn() -> io::Error>,
     /// 卸 launchd 服务的调用（`uninstall <label>`）：旧版 Sophia 的路由服务（R14）与 agents-manager 的
     pub(super) service_calls: Vec<String>,
     old_service_installed: bool,
@@ -35,8 +37,8 @@ pub(super) struct World {
     pub(super) keys: std::collections::HashMap<String, String>,
     /// 写密钥失败的提供商 id
     pub(super) key_write_fails_for: Option<String>,
-    /// 密钥读不出的提供商 → 原因：模拟密钥文件没有读取权限
-    pub(super) key_errors: std::collections::HashMap<String, String>,
+    /// 密钥读不出的提供商 → 原因与原文：模拟密钥文件没有读取权限
+    pub(super) key_errors: std::collections::HashMap<String, KeyReadError>,
     /// 全局模型提供商名单与各 agent 的「已选」（settings.json 的 `modelProviders`）
     pub(super) models: ModelProviders,
     /// 名单被存了几次
@@ -145,7 +147,7 @@ impl Fixture {
             .map(|p| p.id.clone())
     }
     /// 加一家提供商（全局名单，提供商页做的事；这里直接写进名单）：id 由名称生成（同提供商页），
-    /// 带密钥就存进这一家的位置；`fetched` 是拉到的模型（都不启用）。返回 id
+    /// 带密钥就存进这一家的位置；`fetched` 是拉到的模型。返回 id
     pub(super) fn add_provider(
         &self,
         name: &str,
@@ -168,7 +170,7 @@ impl Fixture {
                 .iter()
                 .map(|m| ProviderModel {
                     model: Model::from(*m),
-                    enabled: None,
+                    ..ProviderModel::default()
                 })
                 .collect(),
             ..Provider::default()
@@ -204,42 +206,29 @@ impl Fixture {
         }
         Ok(())
     }
-    /// 在 `id` 这一家启用这些模型（不在列表里的加进去），其余的取消启用；返回它们的引用
+    /// 这一家的模型列表就是这些（不在列表里的加进去、其余的去掉）；返回它们的引用
     pub(super) fn enable_models(&self, id: &str, selected: &[Model]) -> Vec<ModelRef> {
         let mut w = self.world.lock().unwrap();
-        let mut seq = w.models.enable_seq;
         let provider = w.models.providers.iter_mut().find(|p| p.id == id).unwrap();
+        let mut next: Vec<ProviderModel> = Vec::with_capacity(selected.len());
         for pick in selected {
-            match provider.models.iter_mut().find(|m| m.model.id == pick.id) {
-                Some(found) => {
-                    if pick.display_name.is_some() {
-                        found.model.display_name = pick.display_name.clone();
-                    }
-                }
-                None => provider.models.push(ProviderModel {
-                    model: pick.clone(),
-                    enabled: None,
-                }),
+            let mut model = provider
+                .models
+                .iter()
+                .find(|m| m.model.id == pick.id)
+                .map_or_else(|| pick.clone(), |found| found.model.clone());
+            if pick.display_name.is_some() {
+                model.display_name = pick.display_name.clone();
             }
+            next.push(ProviderModel {
+                model,
+                ..ProviderModel::default()
+            });
         }
-        for m in provider.models.iter_mut() {
-            let on = selected.iter().any(|p| p.id == m.model.id);
-            m.enabled = match (on, m.enabled) {
-                (true, None) => {
-                    seq += 1;
-                    Some(Enabled {
-                        by: EnabledBy::User,
-                        seq,
-                    })
-                }
-                (true, kept) => kept,
-                (false, _) => None,
-            };
-        }
-        w.models.enable_seq = seq;
+        provider.models = next;
         selected.iter().map(|m| ModelRef::new(id, &m.id)).collect()
     }
-    /// 「这一家的完整勾选」（旧网关的说法）：启用这些、Codex 的已选里这一家的换成它们（别家与官方模型不动），
+    /// 「这一家的完整勾选」（旧网关的说法）：让这些成为这一家的模型、Codex 的已选里这一家的换成它们（别家与官方模型不动），
     /// 经 `App::set_picks` 让开着的配置跟上
     pub(super) fn pick_models(&self, id: &str, selected: Vec<Model>) -> Result<(), AppError> {
         let refs = self.enable_models(id, &selected);
@@ -362,6 +351,9 @@ pub(super) fn fixture() -> Fixture {
             let w = w.clone();
             move |s| {
                 let mut w = w.lock().unwrap();
+                if let Some(error) = w.settings_save_error {
+                    return Err(error());
+                }
                 w.settings = s.clone();
                 w.settings_saves += 1;
                 Ok(())
@@ -450,6 +442,9 @@ pub(super) fn fixture() -> Fixture {
             let w = w.clone();
             move |change| {
                 let mut w = w.lock().unwrap();
+                if let Some(error) = w.models_change_error {
+                    return Err(error());
+                }
                 let mut next = w.models.clone();
                 if change(&mut next) {
                     w.models = next;
@@ -798,6 +793,54 @@ fn ac19_conflict_refused_without_side_effects() {
     assert!(f.router_events().is_empty());
     assert!(!f.codex().join("sophia-models.json").exists());
     assert!(f.codex_state().conflict.contains("openai_base_url"));
+}
+
+/// #445：开着时别的程序把 Sophia 写的 openai_base_url 改了：状态说「用户开着、被改出冲突」，开关仍能关；
+/// 关掉后 Sophia 写的目录键拿掉、用户改的值保留，之后不再算被改
+#[test]
+fn overridden_while_on_can_still_be_switched_off() {
+    let f = fixture();
+    f.configure();
+    f.app.enable().unwrap();
+    let foreign = "http://127.0.0.1:15721/v1";
+    f.write_config(&f.read_config().replacen(
+        "openai_base_url = \"http://127.0.0.1:47328/v1\"",
+        &format!("openai_base_url = \"{foreign}\""),
+        1,
+    ));
+    let codex_view = |f: &Fixture| {
+        let state = f.app.state();
+        let view = state.agent(Agent::Codex).cloned().unwrap();
+        (view.enabled, view.conflict, view.codex.unwrap_or_default())
+    };
+    let (enabled, conflict, extra) = codex_view(&f);
+    assert!(!enabled);
+    assert!(conflict.contains("openai_base_url"), "{conflict}");
+    assert!(extra.wanted && extra.overridden);
+
+    f.app.restore().unwrap();
+    let config = f.read_config();
+    assert!(!config.contains("model_catalog_json"), "{config}");
+    assert!(
+        config.contains(&format!("openai_base_url = \"{foreign}\"")),
+        "{config}"
+    );
+    let (_, _, extra) = codex_view(&f);
+    assert!(!extra.wanted && !extra.overridden);
+}
+
+/// 没开着时设置里本来就有别人的 openai_base_url：只是冲突，不算被改
+#[test]
+fn conflict_while_off_is_not_overridden() {
+    let f = fixture();
+    f.configure();
+    f.write_config(&format!(
+        "openai_base_url = \"http://127.0.0.1:11434/api/codex/v1\"\n{ORIGINAL}"
+    ));
+    let state = f.app.state();
+    let view = state.agent(Agent::Codex).cloned().unwrap();
+    assert!(!view.conflict.is_empty());
+    assert!(!view.codex.unwrap_or_default().overridden);
 }
 
 #[test]
@@ -1207,24 +1250,31 @@ fn restart_codex_reports_busy_when_the_desktop_app_does_not_quit() {
     assert!(w.terminated.is_empty());
 }
 
-/// 重新打开失败：原样转述 `open` 的话；超时说「20 秒内没看到…」；读不到显示名时叫它 Codex
+/// 重新打开失败：一句话只说「启动失败」，`open` 的话去隐私后进详情；超时说「…未在 20 秒内启动」（没有原文）；读不到显示名时叫它 Codex
 #[test]
 fn restart_codex_relays_the_reopen_failure() {
     let said = "Unable to find application with bundle identifier com.openai.codex.";
     let cases = [
-        ("ChatGPT", std::io::ErrorKind::Other, said.to_owned()),
+        (
+            "ChatGPT",
+            std::io::ErrorKind::Other,
+            "ChatGPT 启动失败".to_owned(),
+            Some(said),
+        ),
         (
             "ChatGPT",
             std::io::ErrorKind::TimedOut,
-            "20 秒内没看到 ChatGPT 在运行".to_owned(),
+            "ChatGPT 未在 20 秒内启动".to_owned(),
+            None,
         ),
         (
             "",
             std::io::ErrorKind::TimedOut,
-            "20 秒内没看到 Codex 在运行".to_owned(),
+            "Codex 未在 20 秒内启动".to_owned(),
+            None,
         ),
     ];
-    for (name, kind, want) in cases {
+    for (name, kind, want, detail) in cases {
         let f = fixture();
         {
             let mut w = f.world.lock().unwrap();
@@ -1236,6 +1286,8 @@ fn restart_codex_relays_the_reopen_failure() {
         let err = f.app.restart_codex().unwrap_err();
         assert_eq!(err.code, "internal");
         assert_eq!(err.message, want);
+        assert!(!err.message.contains(said), "原文不在一句话里");
+        assert_eq!(err.detail.as_deref(), detail);
         let w = f.world.lock().unwrap();
         assert_eq!(w.terminated, [7503, 8224], "后台进程照样结束了");
         assert_eq!(w.codex_events.last().map(String::as_str), Some("open"));
@@ -1300,17 +1352,18 @@ fn launch_codex_opens_the_app_once_and_touches_nothing_else() {
     assert_eq!(f.read_config(), ORIGINAL, "启动不写 Codex 设置");
 }
 
-/// 打不开时原样转述系统的话，不编
+/// 打不开时一句话只说「启动失败」，系统的话进详情
 #[test]
-fn launch_codex_relays_the_open_error_verbatim() {
+fn launch_codex_puts_the_open_error_in_the_detail() {
     let f = fixture();
     f.world.lock().unwrap().launch_error =
         Some("Unable to find application with bundle identifier com.openai.codex.".to_owned());
     let err = f.app.launch_codex().unwrap_err();
     assert_eq!(err.code, "internal");
+    assert_eq!(err.message, "Codex 启动失败");
     assert_eq!(
-        err.message,
-        "Unable to find application with bundle identifier com.openai.codex."
+        err.detail.as_deref(),
+        Some("Unable to find application with bundle identifier com.openai.codex.")
     );
     assert_eq!(f.world.lock().unwrap().launches, 0);
 }
@@ -1492,7 +1545,8 @@ fn takeover_carries_added_newline_and_model_capabilities() {
     assert!(world.settings.added_newline);
     let model = &world.models.providers[0].models[0].model;
     assert_eq!(model.context_window, Some(200000));
-    assert!(model.vision);
+    // agents-manager 的 vision 说明不了「只收文字」：带过来一律当能看图
+    assert!(!model.text_only);
 }
 
 /// 终审发现：接管在写设置之前失败（例如设置被别人改了），此时密钥已经覆盖、
@@ -1758,20 +1812,19 @@ fn enable_checks_the_key_of_every_publishing_provider() {
     assert_eq!(f.routing()["providers"].as_array().unwrap().len(), 1);
 }
 
-/// R4 / AC2：读不出密钥不当成「没有」——启用、试调都说「不可用：原因」而不是「还没有密钥」
+/// R4 / AC2：读不出密钥不当成「没有」——启用、试调都说「不可用 · 原因」而不是「还没有密钥」
 #[test]
 fn an_unreadable_key_is_not_reported_as_missing() {
     let f = fixture();
     let (a, b) = two_providers(&f);
-    let reason = sophia_core::t!(
-        "models.secrets.unreadable",
-        reason = sophia_core::t!("models.secrets.noPermission")
+    let reason = sophia_core::t!("models.secrets.noPermission");
+    f.world.lock().unwrap().key_errors.insert(
+        b.clone(),
+        KeyReadError {
+            reason: Some(reason.clone()),
+            detail: None,
+        },
     );
-    f.world
-        .lock()
-        .unwrap()
-        .key_errors
-        .insert(b.clone(), reason.clone());
 
     let missing = sophia_core::t!("models.app.providerNoKey", name = "Other Gateway");
     let error = f.app.enable().unwrap_err();
@@ -1783,6 +1836,34 @@ fn an_unreadable_key_is_not_reported_as_missing() {
     assert_ne!(error.message, sophia_core::t!("models.app.noKey"));
     assert!(f.app.probe_target(&a, "deepseek/v4").is_ok());
     assert_eq!(f.read_config(), ORIGINAL);
+}
+
+/// 读不出密钥又分不出原因：一句话只有主句，系统原文（去隐私）在详情里，不当原因说
+#[test]
+fn an_unreadable_key_without_a_reason_keeps_the_raw_text_in_the_detail() {
+    let f = fixture();
+    let (_a, b) = two_providers(&f);
+    let raw = "Input/output error (os error 5) at /Users/someone/secrets.json";
+    f.world.lock().unwrap().key_errors.insert(
+        b.clone(),
+        KeyReadError {
+            reason: None,
+            detail: Some(raw.into()),
+        },
+    );
+    let want = sophia_core::t!("models.app.keyUnreadable", name = "Other Gateway");
+    for error in [
+        f.app.enable().unwrap_err(),
+        f.app.probe_target(&b, "deepseek/v4").unwrap_err(),
+    ] {
+        assert_eq!(error.code, "invalid");
+        assert_eq!(error.message, want);
+        assert!(!error.message.contains("os error"), "{}", error.message);
+        assert_eq!(
+            error.detail.as_deref(),
+            Some("Input/output error (os error 5) at ~/secrets.json")
+        );
+    }
 }
 
 /// 删掉一家（提供商页）：它从各家「已选」里拿掉，开着的 Codex 当场跟上，它的模型进停用名单
@@ -1828,6 +1909,57 @@ fn unpicking_the_last_third_party_model_switches_codex_back() {
         .unwrap();
     assert_eq!(f.read_config(), ORIGINAL);
     assert!(!f.codex_state().enabled);
+}
+
+/// `+ 填模型 id`（spec 2026-10-08-models-rework R8）：手填的 id 记在这一家名下（别的 agent 也看得到），
+/// 选进这个 agent 的「已选」末尾；开着的 Codex 当场跟上（目录里有它）
+#[test]
+fn a_typed_model_id_is_kept_under_the_provider_and_picked_into_the_agent() {
+    let f = fixture();
+    f.configure();
+    f.app.enable().unwrap();
+    let id = f.first_provider().unwrap();
+    f.app
+        .pick_typed(Agent::Codex, &id, " weibo/typed-x ")
+        .unwrap();
+    {
+        let world = f.world.lock().unwrap();
+        let provider = world.models.provider(&id).unwrap();
+        let typed = provider
+            .models
+            .iter()
+            .find(|m| m.model.id == "weibo/typed-x")
+            .unwrap();
+        assert!(typed.model.manual);
+        assert_eq!(
+            world.models.picked("codex").last(),
+            Some(&ModelRef::new(&id, "weibo/typed-x"))
+        );
+        assert!(
+            world.models.picked("claude").is_empty(),
+            "只选进这一个 agent"
+        );
+    }
+    let claude = f.app.models_view(Agent::Claude, true);
+    assert!(claude.groups.iter().any(|g| g
+        .models
+        .iter()
+        .any(|m| m.model_ref.model == "weibo/typed-x")));
+    assert!(
+        f.routing().to_string().contains("weibo/typed-x"),
+        "开着的 Codex 当场跟上"
+    );
+    // 取消勾选：只从「已选」拿掉，手填的 id 仍记在这一家名下、列表里还在
+    f.app
+        .pick(Agent::Codex, &ModelRef::new(&id, "weibo/typed-x"), false)
+        .unwrap();
+    let codex = f.app.models_view(Agent::Codex, true);
+    assert!(codex.groups.iter().any(|g| g
+        .models
+        .iter()
+        .any(|m| m.model_ref.model == "weibo/typed-x" && !m.picked)));
+    // 没有这一家：报错、什么都不写
+    assert!(f.app.pick_typed(Agent::Codex, "gone", "x").is_err());
 }
 
 /// 删掉的那家的模型若正是 Codex 的默认模型，改回启用前的值
@@ -2023,7 +2155,7 @@ fn catalog_context_windows(f: &Fixture) -> std::collections::HashMap<String, u64
         .collect()
 }
 
-/// 拉取时给的上下文长度：存下、出现在浮层里；再拉取时新值覆盖而没给值时沿用旧值、已启用却没返回的原样保留；
+/// 拉取时给的上下文长度：存下、出现在浮层里；再拉取时新值覆盖而没给值时沿用旧值、有 agent 选着却没返回的原样保留；
 /// 接管带来的看图能力不被抹掉；最后写进 Codex 目录的 `context_window`
 #[test]
 fn fetched_context_window_survives_refetch_and_reaches_the_catalog() {
@@ -2052,10 +2184,6 @@ fn fetched_context_window_survives_refetch_and_reaches_the_catalog() {
     assert_eq!(group["models"][0]["ref"]["model"], "weibo/glm-5");
     assert_eq!(group["models"][0]["contextWindow"], 200_000);
     assert_eq!(group["models"][1]["contextWindow"], 131_072);
-    f.world.lock().unwrap().models.providers[0].models[1]
-        .model
-        .vision = true;
-
     // 再拉取：kimi 给了新值；glm 这次没给值，沿用旧的
     f.merge_fetched_models(
         vec![
@@ -2065,7 +2193,14 @@ fn fetched_context_window_survives_refetch_and_reaches_the_catalog() {
         "",
     )
     .unwrap();
-    // 再拉取：已启用的 kimi 这次没返回，原样保留
+    f.world.lock().unwrap().models.providers[0]
+        .models
+        .iter_mut()
+        .find(|m| m.model.id == "kimi-k3")
+        .unwrap()
+        .model
+        .text_only = true;
+    // 再拉取：有 agent 选着的 kimi 这次没返回，原样保留
     f.merge_fetched_models(vec![fetched("weibo/glm-5", None)], "")
         .unwrap();
     let saved = f.world.lock().unwrap().models.providers[0].models.clone();
@@ -2079,7 +2214,7 @@ fn fetched_context_window_survives_refetch_and_reaches_the_catalog() {
     assert_eq!(window("kimi-k3"), Some(262_144));
     assert!(saved
         .iter()
-        .any(|m| m.model.id == "kimi-k3" && m.model.vision));
+        .any(|m| m.model.id == "kimi-k3" && m.model.text_only));
     assert!(saved.iter().all(|m| m.model.id != "no-context"));
 
     f.app.enable().unwrap();
@@ -2120,7 +2255,7 @@ fn probe_target_needs_a_key_a_known_provider_and_a_model() {
     assert_eq!(code(f.app.probe_target("ghost", "m")), "invalid");
     f.world.lock().unwrap().key = None;
     let err = f.app.probe_target(&id, "weibo/glm-5").unwrap_err();
-    assert_eq!(err.to_string(), "[invalid] 还没有保存密钥");
+    assert_eq!(err.to_string(), "[invalid] 还没有保存 API Key");
 }
 
 /// spec 2026-10-04-local-diagnostics R11：读不到状态时说是哪个文件、哪一种（没权限 / 格式有误），
@@ -2151,7 +2286,7 @@ fn unreadable_config_is_reported_by_kind() {
         if std::fs::read(f.config()).is_err() {
             let issue = f.app.state().unreadable.expect("没权限");
             assert_eq!(issue.kind, FileIssueKind::Permission);
-            assert!(issue.reason.contains("读不了"), "{}", issue.reason);
+            assert!(issue.reason.contains("没有读取权限"), "{}", issue.reason);
         }
         std::fs::set_permissions(f.config(), std::fs::Permissions::from_mode(0o644)).unwrap();
     }
@@ -2251,7 +2386,7 @@ fn a_rejected_call_marks_the_provider_until_a_call_succeeds() {
     assert_eq!(saves(), before + 2);
 }
 
-/// 启用前的试调：401/403（`auth`）记成被拒，通了清掉，别的失败不动（`runtime::probe_verdict` 接到同一个入口）
+/// 启用前的试调：401（`auth`）记成被拒，通了清掉，别的失败不动（`runtime::probe_verdict` 接到同一个入口）
 #[test]
 fn probe_results_feed_the_same_key_verdict() {
     let f = fixture();
@@ -2396,7 +2531,7 @@ fn codex_catalog_follows_the_pick_order_with_official_models_in_between() {
 }
 
 /// 排序（#265）：浮层「已选」里拖动或 ⌥↑ / ⌥↓ 之后，开着的 Codex 目录按新顺序重编排序值（只给看得见的几项，
-/// 别的原地不动）；恢复默认顺序＝官方在前、第三方按启用先后
+/// 别的原地不动）；恢复默认顺序＝官方在前、第三方按提供商名单与列表顺序
 #[test]
 fn reordering_rewrites_the_codex_catalog_and_restoring_puts_official_first() {
     let f = fixture();
@@ -2441,6 +2576,36 @@ fn reordering_rewrites_the_codex_catalog_and_restoring_puts_official_first() {
             ("gw.example-kimi-k3".to_owned(), 3)
         ]
     );
+}
+
+/// 开关没开过、存着的「已选」只有第三方的（官方模型只在显示时并进来）时拖动官方模型：新顺序要存下来，不弹回
+/// （2026-10-08 真机：Codex 拖过去又复原——`reorder` 只认存着的项，官方模型不在里面）
+#[test]
+fn reordering_official_models_sticks_before_codex_was_ever_turned_on() {
+    let f = fixture();
+    f.configure();
+    let id = f.first_provider().unwrap();
+    f.pick_models(&id, vec![pick("kimi-k3")]).unwrap();
+    let kimi = ModelRef::new(&id, "kimi-k3");
+    let official = ModelRef::official("gpt-5.6-sol");
+    let order = |f: &Fixture| -> Vec<ModelRef> {
+        f.codex_state()
+            .models
+            .picked
+            .iter()
+            .map(|p| p.model_ref.clone())
+            .collect()
+    };
+    assert_eq!(
+        order(&f),
+        [official.clone(), kimi.clone()],
+        "官方在前（显示时并进来）"
+    );
+
+    f.app
+        .reorder_picks(Agent::Codex, vec![kimi.clone(), official.clone()])
+        .unwrap();
+    assert_eq!(order(&f), [kimi, official], "第三方挪到官方前面，存下来了");
 }
 
 /// 恢复默认顺序不增不减（走查 2026-10-07 第 6 条）：没登录 OpenAI 时也只重排存着的那几项。
@@ -2503,5 +2668,120 @@ fn the_picker_view_follows_sign_in_and_agent_rules() {
     assert_eq!(view.groups[0].blocked, Some(Blocked::SignedOut));
     assert_eq!(view.picked.len(), 1);
     let claude = f.app.state().agent(Agent::Claude).unwrap().models.clone();
-    assert_eq!(claude.groups[0].blocked, Some(Blocked::ReadOnly));
+    assert_eq!(claude.groups[0].blocked, Some(Blocked::AccountOnly));
+}
+/// 写文件没成分两层：说得出原因的一句话带「 · 原因」，没有原文；分不出的只有主句，系统原文（去隐私）进详情
+#[test]
+fn write_failures_split_the_sentence_from_the_raw_text() {
+    let path = Path::new("/tmp/x.json");
+    let denied = io::Error::from_raw_os_error(13);
+    let error = write_failed(
+        atomicfile::write_failure_reason(path, &denied),
+        &denied,
+        |reason| file_write_sentence(path, reason),
+    );
+    assert_eq!(error.code, "internal");
+    assert!(error.message.contains(" · "), "{}", error.message);
+    assert!(!error.message.contains("os error"), "{}", error.message);
+    assert_eq!(error.detail, None);
+
+    let other = io::Error::other("boom at /Users/someone/x.json");
+    let error = write_failed(
+        atomicfile::write_failure_reason(path, &other),
+        &other,
+        |reason| file_write_sentence(path, reason),
+    );
+    assert_eq!(
+        error.message,
+        sophia_core::t!("models.app.fileWriteFailed", path = path.display())
+    );
+    assert_eq!(error.detail.as_deref(), Some("boom at ~/x.json"));
+}
+
+/// Claude 配置没写成又没能重新打开：写失败那个错误的详情接着带上，系统原文接在后面，都不在一句话里
+#[test]
+fn not_written_keeps_the_earlier_detail_and_adds_the_open_error() {
+    let written = AppError::new("internal", "写入失败").with_detail("first raw");
+    let open = io::Error::other("open raw");
+    let error = claude::not_written(written, Some(&open));
+    assert_eq!(error.code, "internal");
+    assert!(error.message.contains("写入失败"));
+    assert!(!error.message.contains("raw"));
+    assert_eq!(error.detail.as_deref(), Some("first raw\nopen raw"));
+}
+
+/// #447 U07-10：设置文件（网关设置、全局名单）读写没成，系统原文不当主句——读不出说「Sophia 的数据读取失败」、
+/// 原文进详情；写不进说得出原因的带「 · 原因」，分不出的原文进详情；新版 Sophia 写的设置那一句原样作主句
+#[test]
+fn settings_failures_say_a_sentence_and_keep_the_raw_text_in_the_detail() {
+    let f = fixture();
+    f.configure();
+    f.world.lock().unwrap().settings_unreadable = true;
+    let error = f.app.enable().unwrap_err();
+    assert_eq!(error.message, sophia_core::t!("common.data.readFailed"));
+    assert_eq!(error.detail.as_deref(), Some("settings.json 坏了"));
+
+    f.world.lock().unwrap().settings_unreadable = false;
+    f.world.lock().unwrap().settings_save_error =
+        Some(|| io::Error::from(io::ErrorKind::PermissionDenied));
+    let error = f.app.enable().unwrap_err();
+    assert_eq!(
+        error.message,
+        sophia_core::t!(
+            "common.data.saveFailedReason",
+            reason = sophia_core::t!("common.write.noPermission")
+        )
+    );
+    assert_eq!(error.detail, None);
+
+    f.world.lock().unwrap().settings_save_error =
+        Some(|| sophia_core::i18n::Said("too new".into()).into_io(io::ErrorKind::Unsupported));
+    let error = f.app.enable().unwrap_err();
+    assert_eq!((error.code, error.message.as_str()), ("invalid", "too new"));
+    assert_eq!(error.detail, None);
+}
+
+/// #447 U07-10：勾选、排序写全局名单没成：原因是人话（没有写入权限），分不出的系统原文进详情
+#[test]
+fn picking_when_the_list_cannot_be_saved_says_why_in_words() {
+    let f = fixture();
+    f.configure();
+    let model = ModelRef::new(f.first_provider().unwrap(), "weibo/glm-5");
+    f.world.lock().unwrap().models_change_error =
+        Some(|| io::Error::from(io::ErrorKind::PermissionDenied));
+    let error = f.app.pick(Agent::Codex, &model, false).unwrap_err();
+    assert_eq!(
+        error.message,
+        sophia_core::t!(
+            "common.data.saveFailedReason",
+            reason = sophia_core::t!("common.write.noPermission")
+        )
+    );
+    assert!(!error.message.contains("os error"), "{}", error.message);
+
+    f.world.lock().unwrap().models_change_error =
+        Some(|| io::Error::other("boom at /Users/someone/settings.json"));
+    let error = f.app.set_picks(Agent::Codex, Vec::new()).unwrap_err();
+    assert_eq!(error.message, sophia_core::t!("common.data.saveFailed"));
+    assert_eq!(error.detail.as_deref(), Some("boom at ~/settings.json"));
+}
+
+/// #447 U07-10：官方模型目录两处都读不出：主句只说读不出，两处的原文进详情
+#[test]
+fn an_unreadable_official_catalog_keeps_the_raw_text_in_the_detail() {
+    let f = fixture();
+    f.configure();
+    std::fs::remove_file(f.codex().join("models_cache.json")).unwrap();
+    let error = f.app.enable().unwrap_err();
+    assert_eq!(
+        error.message,
+        sophia_core::t!("models.catalog.readNativeFailed")
+    );
+    assert!(
+        error
+            .detail
+            .as_deref()
+            .is_some_and(|d| d.contains("not needed")),
+        "{error:?}"
+    );
 }

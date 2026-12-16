@@ -33,8 +33,12 @@ pub const GLOBAL: &str = "global";
 /// 读写密钥文件的错误。`Display` 给当前语言的一句话，不含密钥
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum KeyStoreError {
-    /// 文件在，但读不出（没有读取权限、是软链、I/O 出错）；附原因
-    Unreadable(String),
+    /// 文件在，但读不出（没有读取权限、是软链、I/O 出错）。`reason` 是说得出的人话原因（没有读取权限），
+    /// 分不出的为 None，一句话里只写主句；`detail` 是系统原文（未去隐私，由调用方去隐私后放进详情），说得出原因时为 None
+    Unreadable {
+        reason: Option<String>,
+        detail: Option<String>,
+    },
     /// 内容不是本程序认得的格式（截断、手改坏了）
     Corrupt,
     /// 更新版本的 Sophia 写的：只读不写
@@ -48,16 +52,41 @@ pub enum KeyStoreError {
 impl fmt::Display for KeyStoreError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let text = match self {
-            Self::Unreadable(reason) => crate::t!("models.secrets.unreadable", reason = reason),
+            Self::Unreadable {
+                reason: Some(reason),
+                ..
+            } => crate::t!("models.secrets.unreadableReason", reason = reason),
+            Self::Unreadable { reason: None, .. } => crate::t!("models.secrets.unreadable"),
             Self::Corrupt => crate::t!("models.secrets.corrupt"),
             Self::TooNew(_) => crate::t!("models.secrets.tooNew"),
             Self::InvalidShape => crate::t!("models.secrets.invalidShape"),
             Self::WriteFailed(Some(reason)) => {
-                crate::t!("models.secrets.writeFailed", error = reason)
+                crate::t!("models.secrets.writeFailed", reason = reason)
             }
             Self::WriteFailed(None) => crate::t!("models.secrets.writeFailedPlain"),
         };
         f.write_str(&text)
+    }
+}
+
+impl KeyStoreError {
+    /// 说得出的人话原因（当前语言，不含主句）；分不出的为 None，只说主句
+    pub fn reason(&self) -> Option<String> {
+        match self {
+            Self::Unreadable { reason, .. } => reason.clone(),
+            Self::Corrupt => Some(crate::t!("models.secrets.corrupt")),
+            Self::TooNew(_) => Some(crate::t!("models.secrets.tooNew")),
+            Self::InvalidShape => Some(crate::t!("models.secrets.invalidShape")),
+            Self::WriteFailed(reason) => reason.clone(),
+        }
+    }
+
+    /// 系统原文（未去隐私）：只有读不出且分不出原因时有；一句话里不出现，界面放进「!」，调用方先去隐私
+    pub fn detail(&self) -> Option<&str> {
+        match self {
+            Self::Unreadable { detail, .. } => detail.as_deref(),
+            _ => None,
+        }
     }
 }
 
@@ -255,19 +284,25 @@ impl KeyStore {
     }
 }
 
-/// 读不出的原因：没有权限单独说成一句人话（AC2），其余照系统的原话
 /// 写密钥文件没写成：说得出原因的带原因，分不出的只说失败（原文进日志）
 fn write_failed(path: &Path, e: &io::Error) -> KeyStoreError {
     KeyStoreError::WriteFailed(atomicfile::write_failure_reason(path, e))
 }
 
+/// 读不出：没有权限单独说成一句人话原因（AC2）；其余分不出原因，只说主句，系统原文进 `detail`
 fn unreadable(error: ReadError) -> KeyStoreError {
-    KeyStoreError::Unreadable(match error {
+    match error {
         ReadError::Io(e) if e.kind() == io::ErrorKind::PermissionDenied => {
-            crate::t!("models.secrets.noPermission")
+            KeyStoreError::Unreadable {
+                reason: Some(crate::t!("models.secrets.noPermission")),
+                detail: None,
+            }
         }
-        other => other.to_string(),
-    })
+        other => KeyStoreError::Unreadable {
+            reason: None,
+            detail: Some(other.to_string()),
+        },
+    }
 }
 
 #[cfg(test)]
@@ -429,11 +464,15 @@ mod tests {
         let error = store.get(CODEX, "a").unwrap_err();
         assert_eq!(
             error,
-            KeyStoreError::Unreadable(crate::t!("models.secrets.noPermission"))
+            KeyStoreError::Unreadable {
+                reason: Some(crate::t!("models.secrets.noPermission")),
+                detail: None,
+            }
         );
         assert!(error
             .to_string()
             .contains(&crate::t!("models.secrets.noPermission")));
+        assert_eq!(error.detail(), None);
         assert!(store.router_token().is_err());
         // 读不出时也不写：不能拿一份空的盖掉读不出的内容
         assert!(store.set(CODEX, "b", "sk-other-1234567").is_err());
@@ -444,6 +483,26 @@ mod tests {
             Some("sk-first-1234567")
         );
         assert_eq!(store.get(CODEX, "b").unwrap(), None);
+    }
+
+    /// 读不出又分不出原因（这里是 secrets.json 位置上放着一个目录）：一句话只有主句，系统原文在 `detail()`，
+    /// 不在一句话里
+    #[test]
+    fn unreadable_without_a_known_reason_keeps_the_raw_text_out_of_the_sentence() {
+        let tree = TempTree::new();
+        let data = tree.dir("data");
+        let store = KeyStore::new(&data);
+        std::fs::create_dir(store.path()).unwrap();
+        let error = store.get(CODEX, "a").unwrap_err();
+        let KeyStoreError::Unreadable { reason, detail } = &error else {
+            panic!("{error:?}");
+        };
+        assert_eq!(*reason, None);
+        let raw = detail.as_deref().expect("原文在 detail 里");
+        assert!(!raw.is_empty());
+        assert_eq!(error.to_string(), crate::t!("models.secrets.unreadable"));
+        assert!(!error.to_string().contains(raw));
+        assert_eq!(error.detail(), Some(raw));
     }
 
     /// R5 / AC3：截断的文件读出来是「损坏」；写入拒绝（不静默覆盖）；界面进程另存后当空文件继续，原内容一字不差
@@ -556,7 +615,14 @@ mod tests {
     fn errors_say_something_without_the_key() {
         let secret = "sk-super-secret-value-123456";
         for error in [
-            KeyStoreError::Unreadable("Permission denied".into()),
+            KeyStoreError::Unreadable {
+                reason: Some("Permission denied".into()),
+                detail: None,
+            },
+            KeyStoreError::Unreadable {
+                reason: None,
+                detail: Some("Input/output error (os error 5)".into()),
+            },
             KeyStoreError::Corrupt,
             KeyStoreError::TooNew(2),
             KeyStoreError::InvalidShape,

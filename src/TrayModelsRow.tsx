@@ -10,30 +10,32 @@ import {
   switchGateway,
 } from "./modelsView.ts";
 import { parseBackendError } from "./backendError.ts";
+import { copyDetails } from "./diagnostics.ts";
 import type { TrayRowProps } from "./shell/agentRegistry.ts";
 import { codexAppName } from "./modelsView.ts";
-import { launchTimeout, restartConsequence, trayRow } from "./trayView.ts";
+import { launchTimeout, restartConsequence, sayNotice, trayRow } from "./trayView.ts";
 import { codexGateway } from "./types.ts";
 import type { GatewayState } from "./types.ts";
-import { Confirm, NoticePanel, TruncTip } from "./ui/index.ts";
+import { AgentIcon, Confirm, NoticePanel } from "./ui/index.ts";
 import { CodexKeySlot, CodexSwitch } from "./codexControls.tsx";
 import type { CodexPhase } from "./codexControls.tsx";
 
-/// 托盘面板里「第三方模型」一行（DESIGN「托盘面板」）：agent 注册表里这一节的 `trayRow` 画法，
-/// 面板（TrayPanel）按注册表把它排进 Codex 那一块，面板自己不认得这一节。样式在 TrayPanel.css。
+/// 托盘面板 `第三方模型` 段里 Codex 那一行（DESIGN「托盘面板」）：agent 注册表里这一节的 `trayRow` 画法，
+/// 面板（TrayPanel）按注册表把它排进 `第三方模型` 段，面板自己不认得这一节。样式在 TrayPanel.css。
 ///
-/// 一行高 32：名字（13 `ink`）+ 右端开关（标准 34 × 20，不点指示点）；键位在同一行里、开关左边 12
-/// （与 Codex 页节头同一个位置关系），不另起一行。不列在用的模型（2026-09-25：在 Codex 页的模型片上看）。
+/// 一行高 24（#618）：16px 图标 + 8 + 名字（13 `ink`，全称不截断）…… 右端 [键位 12 开关]（不点指示点，各行的开关对成一列）。
+/// 键上只写短名 `启动` / `重启`，读屏名与提示框用全称（2026-10-09 产品负责人：短键名让名字全称放得下）
+/// 不列在用的模型（2026-09-25：在 Codex 页的模型片上看）。
 /// 重启确认、做不成的灰面板都在这一行下当场展开。
 ///
 /// 与 Codex 页同一段逻辑（modelsView 的判断 + codexControls 的开关与键位）：
 /// - 开关＝配置里开没开：拨了就写、不确认，乐观翻转（滑块当即过去，写超过 0.3 秒原位转圈 +「正在添加 / 正在移除」）；
-///   写成了要重启才生效时键位出 `重启生效`（Codex 没在跑出 `启动 Codex`）；没写成连配置一起撤回、滑块滑回，
-///   键位原位灰面板 + `再试一次`。打断对话的是重启，确认只在 `重启生效` 上
-/// - 键位 `重启生效` / `启动 Codex` 占同一位（默认键紧凑），规则同 Codex 页
+///   写成了要重启才生效时键位出 `重启`（Codex 没在跑出 `启动`）；没写成连配置一起撤回、滑块滑回，
+///   键位原位灰面板 + `再试一次`。打断对话的是重启，确认只在 `重启` 上
+/// - 键位 `重启` / `启动`（模型页上是 `重启生效` / `启动 Codex`）占同一位（默认键紧凑），规则同 Codex 页
 /// - Esc：重启确认开着先收回那一问（在捕获阶段接住，面板自己的 Esc 收起就不再收到）；面板每次弹出，上次没答的确认作废
 
-/// `✓ 已生效 / 已启动` 的锚：能力行右端那一组（键位 + 开关）
+/// `✓ 已生效 / 已启动` 的锚：那一家右端那一组（键位 + 开关）
 const endOf = (probe: HTMLElement) => probe.closest(".tray__end");
 
 /// 键位那一处在做什么：重启生效的确认 / 重启中 / 已生效；启动中 / 已启动；拨了开关、正在写配置
@@ -43,11 +45,13 @@ type Phase = CodexPhase;
 interface TrayNotice {
   message: string;
   reason: string;
+  /// 技术原文（去隐私后），进「!」
+  detail?: string;
   retry: () => void;
   for: "restart" | "launch" | "switch";
 }
 
-export function TrayThirdPartyModels({ title, state, tray }: TrayRowProps) {
+export function TrayThirdPartyModels({ agent, name, title, state, tray, announce }: TrayRowProps) {
   const gateway = state.gateway;
   const [busy, setBusy] = useState(false);
   const [phase, setPhase] = useState<Phase>({ kind: "idle" });
@@ -80,6 +84,12 @@ export function TrayThirdPartyModels({ title, state, tray }: TrayRowProps) {
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
   }, [phase.kind]);
+
+  // 没做成的那一句交给这一家的读屏区（灰面板连内容一起插进来，读屏可能漏念）；
+  // 做成了的 `✓ 已启动` 那一窗自己是 role=status，不再在这里念一遍
+  useEffect(() => {
+    if (notice) announce(sayNotice(notice.message, notice.reason));
+  }, [notice, announce]);
 
   // ✓ 已生效 / 已启动那一窗到点（停留、悬停停表、淡出都在 Toast 里）
   const dismissDone = useCallback(() => setPhase({ kind: "idle" }), []);
@@ -119,6 +129,7 @@ export function TrayThirdPartyModels({ title, state, tray }: TrayRowProps) {
     setPhase({ kind: "restarting" });
     setBusy(true);
     let reason: string | null = null;
+    let detail: string | undefined;
     try {
       await tray.idle();
       await api.gatewayRestartCodex();
@@ -127,7 +138,7 @@ export function TrayThirdPartyModels({ title, state, tray }: TrayRowProps) {
       if (settled === undefined) return;
       reason = settled;
     } catch (error) {
-      reason = parseBackendError(String(error)).message;
+      ({ message: reason, detail } = parseBackendError(String(error)));
     } finally {
       if (tray.alive()) setBusy(false);
     }
@@ -138,6 +149,7 @@ export function TrayThirdPartyModels({ title, state, tray }: TrayRowProps) {
         : {
             message: t("models.notice.notRestarted", { app: codexAppName(shown.current) }),
             reason,
+            detail,
             retry: () => void restartCodex(),
             for: "restart",
           },
@@ -145,13 +157,14 @@ export function TrayThirdPartyModels({ title, state, tray }: TrayRowProps) {
     setPhase(reason === null ? { kind: "done" } : { kind: "idle" });
   };
 
-  /// 启动 Codex（同 Codex 页）：不打断任何东西，不确认。键位原地忙碌 +「正在启动 Codex」，
+  /// 启动 Codex（同 Codex 页）：不打断任何东西，不确认。键位原地平贴 + 刻度（提示框与读屏「正在启动 Codex」），
   /// 轮询到它在跑（上限 15 秒）才算成；超时或打不开，键位原位灰面板说原因 + `再试一次`
   const launchCodex = async () => {
     setNotice(null);
     setPhase({ kind: "launching" });
     setBusy(true);
     let reason: string | null = null;
+    let detail: string | undefined;
     try {
       await tray.idle();
       await api.gatewayLaunchCodex();
@@ -169,7 +182,7 @@ export function TrayThirdPartyModels({ title, state, tray }: TrayRowProps) {
         if (!tray.alive()) return;
       }
     } catch (error) {
-      reason = parseBackendError(String(error)).message;
+      ({ message: reason, detail } = parseBackendError(String(error)));
     } finally {
       if (tray.alive()) setBusy(false);
     }
@@ -180,6 +193,7 @@ export function TrayThirdPartyModels({ title, state, tray }: TrayRowProps) {
         : {
             message: t("models.notice.notLaunched", { app: codexAppName(shown.current) }),
             reason,
+            detail,
             retry: () => void launchCodex(),
             for: "launch",
           },
@@ -187,7 +201,7 @@ export function TrayThirdPartyModels({ title, state, tray }: TrayRowProps) {
     setPhase(reason === null ? { kind: "launched" } : { kind: "idle" });
   };
 
-  /// `第三方模型` 一行：名字 + 右端 [键位 12 开关] → 行下当场展开的确认 / 灰面板
+  /// `第三方模型` 那一家：图标 + 名字 …… [键位 12 开关] → 行下当场展开的确认 / 灰面板（Codex 没有第二行的灰字）
   const draw = (current: GatewayState) => {
     const row = trayRow(current);
     // 灰面板跟着它那颗键：键消失（问题解决了）就一起走
@@ -200,12 +214,11 @@ export function TrayThirdPartyModels({ title, state, tray }: TrayRowProps) {
     return (
       <>
         <div className="tray__cap">
-          {/* 名字一行：English 的节名加上键和开关放不下时省略，悬停出全名（截断才提示，第三批画板 4A） */}
-          <TruncTip content={title} fit="grow">
-            <span className="tray__cap-title">{title}</span>
-          </TruncTip>
+          {/* 行首图标 + 这一家在模型页里的名字（全称，不截断） */}
+          <AgentIcon id={agent} name={name} size={16} />
+          <span className="tray__cap-title">{name}</span>
           <span className="tray__end">
-            {/* 键位：`重启生效` / `启动 Codex` 占同一位；失败的灰面板出来时让给它 */}
+            {/* 键位：`重启` / `启动` 占同一位，在开关左边 12；失败的灰面板出来时让给它 */}
             {noticeLive ? null : (
               <CodexKeySlot
                 state={current}
@@ -255,6 +268,8 @@ export function TrayThirdPartyModels({ title, state, tray }: TrayRowProps) {
               scope="section"
               message={notice.message}
               reason={notice.reason}
+              technical={notice.detail}
+              onCopy={(text) => copyDetails(text)}
               action={{ label: t("models.notice.retry"), onClick: notice.retry }}
               onClose={() => setNotice(null)}
             />
@@ -267,6 +282,6 @@ export function TrayThirdPartyModels({ title, state, tray }: TrayRowProps) {
   return gateway ? draw(gateway) : null;
 }
 
-/// 托盘面板里 Claude 那一块的「第三方模型」一行（注册表 Claude 那一项的 `trayRow`；spec R44）：同一骨架，
+/// 托盘面板 `第三方模型` 段里 Claude 桌面应用那一行（注册表 Claude 那一项的 `trayRow`；spec R44）：同一骨架，
 /// 画法在 TrayClaudeRow.tsx
 export { TrayClaudeModels } from "./TrayClaudeRow.tsx";

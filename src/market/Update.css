@@ -1,17 +1,8 @@
-/* 有更新（DESIGN「发现与安装 › 有更新」）：行上的灰字、抽屉末行、确认框里改过的文件。
+/* 有更新（DESIGN「发现与安装 › 有更新」）：行上的 `更新` 键、抽屉末行、确认框里改过的文件。
    色值、字号、间距一律 var(--…)，唯一来源是 tokens.css；组件内部类 ss-* 不在这里写。 */
 
-/* 行上名字后的灰字 `有更新`：12 ink-mute，不是键（没有键面、不换光标） */
-.update-mark {
-  font-family: var(--font-ui);
-  font-size: var(--size-label);
-  line-height: var(--leading-label);
-  color: var(--ink-mute);
-  white-space: nowrap;
-}
-
-/* 抽屉末行：`来自 anthropics/skills · 有新版本` + 8 + `更新`（默认键紧凑）+ 8 + `看改动 ↗`（浅键）。
-   字随抽屉（13 ink-mute）；与上面几行隔开一点，自成一行 */
+/* 抽屉末行：`来自 anthropics/skills · 有新版本 · 看改动 ↗`，外链是句后浅键（inline，#673）、在句子的流式文字里。
+   字随抽屉（14 ink-faint）；与上面几行隔开一点，自成一行。gap 只管下面 `上次没更新成` 那一行的行距 */
 .update-line {
   position: relative;
   display: flex;
@@ -22,13 +13,45 @@
   margin-top: 2px;
 }
 
-/* `更新` 键的包层：更新不成的那一句锚在它下面，不改排版 */
-.update-line__key {
+/* 行上 `更新` 键的包层：更新不成的那一句锚在它下面，不改排版 */
+.update-key {
+  position: relative;
   display: inline-flex;
+}
+
+.update-key__key {
+  display: inline-flex;
+}
+
+/* 排队中、别处在更新（#619）：同 BusySlot dim 的淡，提示框挂在 body 上不跟着淡 */
+.update-key__key.is-dim {
+  opacity: var(--busy-dim);
 }
 
 .update-line__text {
   min-width: 0;
+}
+
+/* `· 看改动 ↗` 不拆开：放不下时一起折到下一行 */
+.update-line__leave {
+  white-space: nowrap;
+}
+
+/* 抽屉末尾 `上次没更新成：原因`（#605）：随抽屉的灰字，原因写全、可折行 */
+.update-line__failed {
+  flex-basis: 100%;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* 提示条句子里的名字（#605）：最宽 200，放不下末尾截「…」，「等 N 个」保持完整；完整名字在提示框里 */
+.update-strip__name {
+  display: inline-block;
+  max-width: 200px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: bottom;
 }
 
 .update-line__sep {
@@ -41,7 +64,7 @@
   margin: 0;
 }
 
-/* 改过的文件：recess 底、mono 12 ink、控件圆角；多了框内滚（限高约 6 行），路径不截断、太长折行 */
+/* 改过的文件：recess 底、mono 13 ink、控件圆角；多了框内滚（限高约 6 行），路径不截断、太长折行 */
 .update-confirm__files {
   max-height: 120px;
   margin: var(--space-sm) 0 0;

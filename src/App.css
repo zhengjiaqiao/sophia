@@ -22,11 +22,10 @@ button {
   color: inherit;
 }
 
-/* 键盘焦点：系统默认的聚焦环是强调色（macOS 上是蓝的），
-   那是零色彩界面里唯一闯进来的彩色。统一换成一圈 ink，偏移 2px 和控件自己的描边分开。
-   只认 :focus-visible——鼠标点一下不该留下框 */
+/* 键盘焦点：不要系统默认的聚焦环（macOS 上是蓝的），统一换成一圈 1px accent（橙＝激活态，焦点是其中一种，
+   2026-10-08 #313 R8），偏移 2px 和控件自己的描边分开。只认 :focus-visible——鼠标点一下不该留下框 */
 :focus-visible {
-  outline: 1px solid var(--ink);
+  outline: 1px solid var(--accent);
   outline-offset: 2px;
 }
 
@@ -168,7 +167,8 @@ input:focus-visible {
   background: none;
   color: var(--ink-mute);
   font-family: var(--font-ui);
-  font-size: var(--size-body);
+  font-size: var(--size-nav);
+  font-weight: var(--weight-nav);
   line-height: var(--leading-caption);
   text-align: left;
 }
@@ -179,7 +179,7 @@ input:focus-visible {
 }
 
 .side-item.is-on .side-item__main {
-  font-weight: 600;
+  font-weight: 500;
 }
 
 .side-item__icon {
@@ -246,6 +246,14 @@ input:focus-visible {
   overflow: auto;
 }
 
+/* 底部居中那一叠不挡表格：ToastStack 量出自己的高写进 --toast-stack-h（没有提示时 0），滚动区底部多留这么高，
+   滚到底时最后一行能完全露出来、点得到；提示收起后留白随之收回（有过渡，页面不跳）。
+   只加下内边距：sticky 的落点只看上内边距 */
+.face__scroll {
+  padding-bottom: var(--toast-stack-h, 0px);
+  transition: padding-bottom var(--dur-drawer) var(--ease-mech);
+}
+
 /* 应用级故障：机面顶上、页面头之上的灰面板，满内容宽 */
 .face__banner {
   padding-top: 15px;
@@ -306,23 +314,31 @@ input:focus-visible {
   }
 }
 
-/* 右下提示（后台自动规则、后台 MCP）：右沿对齐机面右沿向内 16、底 16。
-   两个同时在时竖着排，右沿对齐；层同其他浮起小窗（token 梯子 --z-toast） */
+/* 底部居中提示（失去锚点的：后台自动规则、后台 MCP、提供商页、反馈发送成功、MCP 信任提示）：
+   挂在机面里，在机面水平正中、离机面底 24；几条同时在时统一宽度（容器取最宽那条，其余拉到同宽，左右齐），
+   贴底往上长、新的在下。层同其他浮起小窗（token 梯子 --z-toast）。
+   只让提示条本身接点击：条与条之间的缝、容器本身不挡下面的内容 */
 .app__toast {
-  position: fixed;
-  right: calc(10px + var(--space-md));
-  bottom: calc(10px + var(--space-md));
+  position: absolute;
+  right: 0;
+  bottom: var(--space-xl);
+  left: 0;
+  /* 与锚点提示条（FloatingToast）同层：锚点那条挂在 body 末尾，后挂的在上面，重叠时锚点那条在上 */
   z-index: var(--z-toast);
   display: flex;
   flex-direction: column;
-  align-items: flex-end;
+  align-items: stretch;
   gap: var(--space-xs);
+  width: max-content;
+  max-width: calc(100% - 2 * var(--space-xl));
+  margin: 0 auto;
+  pointer-events: none;
 }
 
-/* 推入页有贴底一行（PushedPage 的 footer，高 60：添加来源页）时，右下那一叠抬到它上面：
+/* 推入页有贴底一行（PushedPage 的 footer，高 60：添加来源页）时，这一叠抬到它上面：
    提示不盖住这一页的主动作（② 就近不遮挡）。认推入页的公开钩子 data-footer */
 .app:has([data-footer]) .app__toast {
-  bottom: calc(10px + 60px + var(--space-md));
+  bottom: calc(60px + var(--space-xl));
 }
 
 @media (prefers-reduced-motion: reduce) {

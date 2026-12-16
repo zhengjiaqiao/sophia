@@ -1,7 +1,8 @@
 name: Pages
 
-# 官网发到 GitHub Pages（issue #286，方案见 #181）：备案下来之前，国内访客用 https://zhengjiaqiao.github.io/sophia/ 打开官网
-# （github.io 国内直连能打开，Cloudflare 上的站点打不开）。sophiakit.com 先不指过来，备案下来后按 #181 的分线路方案做。
+# 官网发到 GitHub Pages（issue #286，方案见 #181）：备案下来之前的地址 https://zhengjiaqiao.github.io/sophia/。
+# 2026-10-17 起正式地址是 https://www.sophiakit.com/（#187，阿里云服务器 + Cloudflare Pages，由 make deploy-site 发布，
+# 见 docs/website-hosting.md）；README 等处的地址换完之前（#189）这份照旧发，免得旧链接失效。
 # 公开仓库每次推送（scripts/publish-public.sh 同步过来）就重新发布；下载键直链 COS 上固定文件名的最新版，发版不用重新发布。
 # 公开仓库的 Settings → Pages → Source 要设成「GitHub Actions」。
 on:

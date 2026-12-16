@@ -4,6 +4,11 @@ resolver = "2"
 
 # 发布档配置必须放在 workspace 根，放在成员包里会被 cargo 忽略。
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
+# 调试档默认不优化，内容指纹（`market::treehash`）里的 SHA-1 要慢几十倍，成了扫描里最大的一块（#574 后续）；
+# 只给这一个小包开优化，编译时间几乎不变
+[profile.dev.package.sha1]
+opt-level = 3
+
 [profile.release]
 codegen-units = 1
 lto = true

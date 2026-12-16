@@ -31,7 +31,7 @@ fn ap_provider() -> Provider {
                     display_name: (id == "kimi-k3").then(|| "Kimi K3".to_owned()),
                     ..Default::default()
                 },
-                enabled: None,
+                ..ProviderModel::default()
             })
             .collect(),
         ..Provider::default()
@@ -79,6 +79,7 @@ fn claude_fixture() -> Fixture {
                 ModelRef::new("ap", "glm-lite"),
             ],
             official_seen: Vec::new(),
+            extra: Default::default(),
         },
     );
     put(&f, DesktopFile::ClaudeConfig, ACCOUNT_1P);
@@ -215,6 +216,27 @@ fn clear_hook(f: &Fixture) {
 /// 本进程里的路由停下了（两家都关了，R8）
 fn router_stopped(f: &Fixture) -> bool {
     f.router().is_none()
+}
+
+/// Claude 清单不替用户选路（#569 撤回 #264）：从国内预设建的提供商也不写 `direct`，跟随系统代理
+#[test]
+fn claude_routing_has_no_route_choice_for_domestic_presets() {
+    let f = claude_fixture();
+    {
+        let mut w = f.world.lock().unwrap();
+        let ap = w
+            .models
+            .providers
+            .iter_mut()
+            .find(|p| p.id == "ap")
+            .unwrap();
+        ap.preset = Some("kimi".into());
+        ap.base_url = "https://api.moonshot.cn".into();
+        ap.api_base = Some("https://api.moonshot.cn/v1".into());
+    }
+    f.app.enable_claude().unwrap();
+    let routing = claude_routing(&f).unwrap();
+    assert!(routing["providers"][0].get("direct").is_none(), "{routing}");
 }
 
 // ---------- 打开与令牌（R5、R29） ----------
@@ -699,19 +721,19 @@ fn ac35_state_fields() {
     assert!(text(&f, DesktopFile::Profile).is_none());
 }
 
-/// 浮层的官方组：只在开着第三方模型时说「用不了，关掉开关就回来」；关着时官方模型就是 Claude 自己在用的，
-/// 说它自己管、在这里改不了（spec #247：开着第三方时官方模型用不了，置灰）
+/// 浮层的官方组：开着第三方模型时说「用不了，关掉开关就回来」；关着时官方模型就是 Claude 自己在用的，
+/// 说官方模型要登录账号才能用、和第三方二选一（`AccountOnly`，2026-10-08）；两种都置灰、不勾
 #[test]
 fn the_official_group_is_unavailable_only_while_third_party_is_on() {
     use sophia_core::model_providers::picks::Blocked;
     let f = claude_fixture();
     let official =
         |f: &Fixture| f.app.state().agent(Agent::Claude).unwrap().models.groups[0].blocked;
-    assert_eq!(official(&f), Some(Blocked::ReadOnly));
+    assert_eq!(official(&f), Some(Blocked::AccountOnly));
     f.app.enable_claude().unwrap();
     assert_eq!(official(&f), Some(Blocked::OfficialUnavailable));
     f.app.restore_claude().unwrap();
-    assert_eq!(official(&f), Some(Blocked::ReadOnly));
+    assert_eq!(official(&f), Some(Blocked::AccountOnly));
 }
 
 // ---------- 接管与重新写入（R35、R36） ----------
@@ -942,6 +964,7 @@ fn every_selected_model_is_written_in_order() {
                 ModelRef::new("or", "moonshot/kimi-k3"),
             ],
             official_seen: Vec::new(),
+            extra: Default::default(),
         },
     );
     f.app.enable_claude().unwrap();
@@ -1079,11 +1102,8 @@ fn ac50_launch_writes_before_opening() {
     f.app.enable_claude().unwrap();
     f.world.lock().unwrap().open_error = Some("LSOpenURLsWithRole() failed".into());
     let error = f.app.launch_claude(|| ()).unwrap_err();
-    assert!(
-        error.message.contains("LSOpenURLsWithRole() failed"),
-        "{}",
-        error.message
-    );
+    assert_eq!(error.message, "Claude 启动失败");
+    assert_eq!(error.detail.as_deref(), Some("LSOpenURLsWithRole() failed"));
 
     let f = claude_fixture();
     f.world.lock().unwrap().running = true;
@@ -1147,7 +1167,7 @@ fn ac51_restart_quits_writes_then_opens() {
     assert_eq!(tree(&f), before);
     assert_eq!(f.world.lock().unwrap().events, ["quit"]);
 
-    // 写失败：仍打开，报「没写成」
+    // 写失败：仍打开，报「配置写入失败」
     let f = claude_fixture();
     f.world.lock().unwrap().running = true;
     f.app.enable_claude().unwrap();
@@ -1157,12 +1177,12 @@ fn ac51_restart_quits_writes_then_opens() {
     assert!(
         error
             .message
-            .starts_with("配置没写成，Claude 按原来的样子打开了"),
+            .starts_with("配置写入失败，Claude 已按原来的设置打开"),
         "{}",
         error.message
     );
     assert!(f.world.lock().unwrap().running, "仍然打开了");
-    assert_eq!(no_backups_beside(tree(&f)), before, "新打开没写成：撤回");
+    assert_eq!(no_backups_beside(tree(&f)), before, "新打开写入失败：撤回");
 
     // 不在运行 → 等同打开 Claude
     let f = claude_fixture();
@@ -1249,11 +1269,13 @@ fn restoring_claude_keeps_the_service_while_codex_still_points_at_it() {
 fn enabling_claude_with_an_unreadable_key_names_the_reason() {
     let f = claude_fixture();
     let reason = sophia_core::t!("models.secrets.corrupt");
-    f.world
-        .lock()
-        .unwrap()
-        .key_errors
-        .insert("ap".into(), reason.clone());
+    f.world.lock().unwrap().key_errors.insert(
+        "ap".into(),
+        KeyReadError {
+            reason: Some(reason.clone()),
+            detail: None,
+        },
+    );
     let error = f.app.enable_claude().unwrap_err();
     assert_eq!(error.code, "invalid");
     assert!(error.message.contains(&reason), "{}", error.message);
@@ -1386,6 +1408,29 @@ fn attach_after_a_crash_leaves_claude_files_alone() {
     assert_eq!(tree(&f), files);
 }
 
+/// 上次没收尾、Claude 还在第三方模式：再打开时把 Claude 清单里各家的上游信息换成现在的；
+/// 旧版本写的清单（上游带 `direct`，#264）照常读，换写后不再有 `direct`；桌面应用的文件照样不动
+#[test]
+fn attach_after_a_crash_brings_the_claude_routing_up_to_date() {
+    let f = claude_fixture();
+    f.app.enable_claude().unwrap();
+    let current = claude_routing(&f).unwrap()["providers"][0]["base_url"].clone();
+    // 旧版本写的清单：上游标了直连，地址还是旧的
+    let routing_path = f.root.join("data/gateway/claude-routing.json");
+    let mut old = claude_routing(&f).unwrap();
+    let upstream = old["providers"][0].as_object_mut().unwrap();
+    upstream.insert("direct".into(), true.into());
+    upstream.insert("base_url".into(), "https://old.example/v1".into());
+    std::fs::write(&routing_path, serde_json::to_vec_pretty(&old).unwrap()).unwrap();
+    let files = tree(&f);
+    relaunch(&f);
+    f.app.attach();
+    let routing = claude_routing(&f).unwrap();
+    assert_eq!(routing["providers"][0]["base_url"], current);
+    assert!(routing["providers"][0].get("direct").is_none(), "{routing}");
+    assert_eq!(tree(&f), files);
+}
+
 /// R13：换了端口：Claude 没在运行就按新端口重写；在运行就待生效
 #[test]
 fn a_port_move_rewrites_claude_for_the_new_port() {
@@ -1431,4 +1476,16 @@ fn exit_sync_leaves_claude_alone() {
     f.app.exit_sync();
     assert_eq!(tree(&f), files);
     assert!(settings_of(&f).applied.is_some());
+}
+
+/// #447 U07-10：Claude 路由清单所在的文件夹建不出来：主句「写入 <清单> 失败」，系统原文不进主句
+#[test]
+fn a_routing_folder_that_cannot_be_made_keeps_the_raw_text_in_the_detail() {
+    let f = claude_fixture();
+    let data = f.root.join("data");
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(data.join("gateway"), "not a folder").unwrap();
+    let error = f.app.enable_claude().unwrap_err();
+    assert!(!error.message.contains("os error"), "{error:?}");
+    assert!(!error.message.contains("File exists"), "{error:?}");
 }

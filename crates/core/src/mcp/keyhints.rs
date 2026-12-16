@@ -1,7 +1,6 @@
 //! 密钥提醒接到移动 / 复制、点格子写入与自动同步规则（spec 2026-10-05-skill-mcp-batch2「密钥提醒（S19）」，issue #113）：
 //! 来源是计划里每条写入的来源文件（移动 / 复制与格子的原位置、规则的来源），目标是写进的项目文件，判断照 `keyhint::decide`。
-//! 「保留这份」（issue #147）的来源是选中那一份所在的文件，目标是要改写的其他几处（`keep.rs` 用这里的
-//! `hint_for` 与 `ignore_written`）。安装页（来源＝市场）在 `define.rs`（`ProjectRepo`）
+//! 安装页（来源＝市场）在 `define.rs`（`ProjectRepo`）
 use super::{
     execute, has_key_values, keyed_names, Canonical, McpLocation, McpReport, Pending, PreparedPlan,
 };
@@ -10,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-/// 一个写进项目文件的目标这次的密钥提醒（确认框据此出不出「同时加进 .gitignore」与提示框写什么）
+/// 一个写进项目文件的目标这次的密钥提醒（确认框据此出不出「不随仓库提交」与提示框写什么）
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct McpKeyHint {
@@ -20,6 +19,9 @@ pub struct McpKeyHint {
     pub project: PathBuf,
     /// 目标文件在项目根 `.gitignore` 里写成的那一行（`.cursor/mcp.json`）
     pub gitignore_line: String,
+    /// 目标是 Claude Code 的 `.mcp.json`：「不随仓库提交」改存到本地配置，不加 `.gitignore`（#492）
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub local: bool,
 }
 
 /// 计划里写进项目文件的每个目标一条（按位置 id，先后照计划）。这次要写进它的每条定义各判一次，取最要紧的：
@@ -36,7 +38,7 @@ pub fn key_hints(plan: &PreparedPlan) -> Vec<McpKeyHint> {
 }
 
 /// 执行计划，再按密钥提醒处理写成了的项目文件：`AutoIgnore` 总是加进项目根的 `.gitignore`（`auto_ignored`），
-/// `Remind` 看 `add_to_gitignore`——确认框里勾了「同时加进 .gitignore」；自动同步规则与点格子写入上没有勾选，传 false，
+/// `Remind` 看 `add_to_gitignore`——确认框里勾了「不随仓库提交」（Claude Code 的 `.mcp.json` 不加，记进 `uncommit_local`）；自动同步规则与点格子写入上没有勾选，传 false，
 /// 照常写、不加，报告里记 `key_exposed` 与可以补加的目标（`ignorable`）。`Tracked`（目标已被跟踪）从不追加，
 /// 报告里记 `key_tracked`。追加记进 `gitignore_undo`（`take_gitignore_undo`）；没写成的记进
 /// `gitignore_failed`，配置照样算写成。判断用执行前的 git 事实：移动时来源随后才删，目标此刻还没写
@@ -109,7 +111,7 @@ pub fn execute_minding_keys(
 /// 写成了的几个目标（文件与这次的提醒，每个目标一条）按提醒处理：`AutoIgnore` 总是加进项目根的 `.gitignore`
 /// （`auto_ignored`），`Remind` 看 `add_to_gitignore`，没加的记 `key_exposed` 与可补加的目标（`ignorable`）；
 /// `Tracked` 从不追加，记 `key_tracked` 与是哪几个（`tracked_targets`）。追加成了交给 `record`（记进哪一条撤销由入口定），没写成的记进 `gitignore_failed`
-pub(super) fn ignore_written(
+fn ignore_written(
     report: &mut McpReport,
     written: Vec<(PathBuf, McpKeyHint)>,
     add_to_gitignore: bool,
@@ -119,8 +121,20 @@ pub(super) fn ignore_written(
     for (path, hint) in written {
         match hint.hint {
             KeyHint::AutoIgnore => {}
+            // 勾了「不随仓库提交」的 Claude Code：不加 .gitignore，命令层随后挪到本地配置（`move_written_to_local`）。
+            // .mcp.json 已被跟踪也一样——挪到本地配置挡得住（#495 审查 D5）
+            KeyHint::Remind | KeyHint::Tracked if add_to_gitignore && hint.local => {
+                report.uncommit_local.push(hint.target_id.clone());
+                continue;
+            }
             KeyHint::Remind if add_to_gitignore => {}
+            // 没勾：照常写、说一声，提示条给「改为不提交」（Claude Code 的 .mcp.json 被跟踪也能改：挪到本地配置）
             KeyHint::Remind => {
+                report.key_exposed = true;
+                report.ignorable.push(hint.target_id.clone());
+                continue;
+            }
+            KeyHint::Tracked if hint.local => {
                 report.key_exposed = true;
                 report.ignorable.push(hint.target_id.clone());
                 continue;
@@ -157,56 +171,7 @@ pub(super) fn gitignore_failed(gitignore: &Path, error: &std::io::Error) -> Stri
     }
 }
 
-/// 点格子写入写成之后，提示条上的「加进 .gitignore」（产品负责人 2026-10-06）：把这几个位置（`McpReport::ignorable`）
-/// 的文件加进各自项目根的 `.gitignore`。此刻再问一次 git：已被忽略的不必加；写成之后又被跟踪了的加了也挡不住，
-/// 不加、报告里记 `key_tracked`（提示条照实说，不说「已加进」）；
-/// 不认识的位置、不是项目文件的什么都不做。追加记进 `gitignore_undo`（`take_gitignore_undo`，和那次写入同一次撤销：
-/// 先撤配置再撤它），撤之前核对配置里没有此刻之后才写进的带密钥服务（`guard_keys`）；没写成的记进 `gitignore_failed`
-pub fn ignore_targets(
-    locations: &[McpLocation],
-    target_ids: &[String],
-    backups: &Path,
-) -> McpReport {
-    let mut report = McpReport::default();
-    for id in target_ids {
-        let Some(location) = locations
-            .iter()
-            .find(|l| &l.id == id && l.selector.is_none())
-        else {
-            continue;
-        };
-        let Some((project, _)) = location
-            .domain
-            .strip_prefix("project:")
-            .and_then(|root| keyhint::project_line(Path::new(root), &location.path))
-        else {
-            continue;
-        };
-        let facts = keyhint::probe(&location.path);
-        if facts.tracked && !facts.ignored {
-            report.key_tracked = true;
-        }
-        if !facts.in_repo || facts.ignored || facts.tracked {
-            continue;
-        }
-        match keyhint::add_to_gitignore(&project, &location.path, backups) {
-            Ok(Some(edit)) => {
-                report.gitignore_undo.record_edit(edit);
-                report
-                    .gitignore_undo
-                    .guard_keys(location.clone(), keyed_names(location));
-            }
-            Ok(None) => {}
-            Err(error) => {
-                let gitignore = project.join(".gitignore");
-                report.gitignore_failed = Some(gitignore_failed(&gitignore, &error));
-            }
-        }
-    }
-    report
-}
-
-/// 一条写入的提醒：只对写进项目文件的（不是用户级、不是 Claude Code 仅自己的 `~/.claude.json`、不是第三方模式的
+/// 一条写入的提醒：只对写进项目文件的（不是用户级、不是 Claude Code 本地配置的 `~/.claude.json`、不是第三方模式的
 /// 镜像）给
 fn hint_of(pending: &Pending, git: &mut Probes) -> Option<McpKeyHint> {
     if pending.mirror {
@@ -225,9 +190,9 @@ fn hint_of(pending: &Pending, git: &mut Probes) -> Option<McpKeyHint> {
 }
 
 /// 把 `definition` 写进 `location`（位置 id `target_id`）这一次的提醒，来源是 `sources` 里的几个文件（合并进来的是
-/// 同一份定义）。不是项目文件（用户级、Claude Code 仅自己）的为 None。没有像密钥的值就不必问 git；目标不在仓库里
+/// 同一份定义）。不是项目文件（用户级、Claude Code 本地配置）的为 None。没有像密钥的值就不必问 git；目标不在仓库里
 /// 或已被忽略，也不必再问来源
-pub(super) fn hint_for(
+fn hint_for(
     location: &McpLocation,
     definition: &Canonical,
     target_id: &str,
@@ -267,6 +232,7 @@ pub(super) fn hint_for(
         hint,
         project,
         gitignore_line: line,
+        local: location.harness_id == "claude-code",
     })
 }
 

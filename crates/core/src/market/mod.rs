@@ -8,17 +8,21 @@
 //! 这里的公共类型由 T0 定下，前端 `src/types.ts` 的「发现与安装」一段与之一一对应；
 //! 要改字段先改这里，再同步 `types.ts`。
 //!
-//! 随包数据 `data/market/skills-popular.json`（热门快照）与 `mcp-curated.json`（MCP 精选）
-//! 现在是 T0 放的样例（各 3 条，文件顶层 `note` 写明），T10 用脚本与精选清单替换。
+//! 随包数据 `data/market/skills-popular.json`（热门快照）；MCP 的随包榜单快照与修正表见 `mcp_board`（#695）。
 
 // T0 只预留签名，T1–T4 填实现；填完后各子模块里用不上的桩就没了，届时删掉这一行
 #![allow(dead_code)]
 
 pub mod archive;
+pub mod collection;
+pub mod discover;
+pub mod git_remote;
 pub mod install;
 pub mod installs;
 pub mod link;
 pub mod lock;
+pub mod mcp_board;
+pub mod provenance;
 pub mod treehash;
 
 use serde::{Deserialize, Serialize};
@@ -217,6 +221,9 @@ pub struct InstallPlan {
     pub location: String,
     /// 这个位置的通用仓库：用户级 `~/.agents/skills`，项目 `<项目>/.agents/skills`
     pub store_dir: PathBuf,
+    /// 通用仓库在句子里的叫法（`用户级的通用仓库` / `CardBox 的通用仓库`）：安装页的同名提醒拼句用
+    #[serde(default)]
+    pub store_phrase: String,
     /// 通用仓库还不存在，装的时候会创建，并成为这个位置的「通用仓库」来源
     pub creates_store: bool,
     pub items: Vec<InstallItem>,
@@ -237,8 +244,20 @@ pub struct AgentDir {
     pub dir: PathBuf,
     /// 这次勾了它（要给它建链接）
     pub chosen: bool,
-    /// 要装的 skill 里，这个目录已经有同名东西的（文件夹、别的链接）：不覆盖、不建链接
+    /// 要装的 skill 里，这个目录已经有同名东西、又不能替换的（别的链接、断链、文件、它读的别处已有同名的）：
+    /// 不动、不建链接
     pub taken: Vec<String>,
+    /// 要装的 skill 里，这个目录里是一份内容不同的同名文件夹（#511）：勾了就把它挪进暂存、原处换成指向落点的链接
+    #[serde(default)]
+    pub replaces: Vec<String>,
+    /// 要装的 skill 里，这个目录已经读得到同一份的：内容相同的文件夹、已指向落点的链接；还有指向别家 `replaces`
+    /// 那份的链接（#552：那一家换成链接后跟着用上新版，那一家没换成就算没链上）。不动、不建
+    #[serde(default)]
+    pub has: Vec<String>,
+    /// `replaces` 里那份有别的 agent 的软链接指向它（skill 名 → harness id，#552）：换成链接后它们也都用上新版，
+    /// 安装页在这一行的风险提醒里点名
+    #[serde(default)]
+    pub linked_by: BTreeMap<String, Vec<String>>,
 }
 
 /// 装上了、但没给某个勾了的 agent 链上（M14）：那里已有同名的，或建链接失败
@@ -261,8 +280,17 @@ pub struct InstallItem {
     pub path: String,
     /// 落点：`<store_dir>/<name>`
     pub dest: PathBuf,
-    /// 不能装的原因（落点已有同名的：`用户级的通用仓库里已经有 pdf`）；能装为 None
+    /// 不能装的原因（名字不能用、落点是一条链接或一个文件：`用户级的通用仓库里已经有 pdf`）；能装为 None
     pub blocked: Option<String>,
+    /// 落点已有一份内容不同的同名文件夹（#511）：装时挪进暂存、换成新版（撤销放回）
+    #[serde(default)]
+    pub overwrites: bool,
+    /// 落点已有一份内容相同的同名文件夹：不再放，只补安装记录与链接
+    #[serde(default)]
+    pub same: bool,
+    /// 有软链接指向落点的 agent（harness id）：覆盖之后它们都用上新版，安装页据此说一句
+    #[serde(default)]
+    pub linked_by: Vec<String>,
 }
 
 /// 装 / 更新的结果。撤销记录不出进程：命令层 `take_undo` 取走后只把 id 交给前端
@@ -279,11 +307,20 @@ pub struct InstallOutcome {
     /// 已有同名的那一格根本不出动作
     #[serde(default)]
     pub unlinked: Vec<Unlinked>,
+    /// 替换掉的原有同名文件夹有几份（落点上的、agent 目录里的，#511）：提示条说一句，撤销放回
+    #[serde(default)]
+    pub replaced: usize,
     /// 这次装下 / 更新后的安装记录；调用方合进 `installs.json`（`installs::upsert`）
     pub records: Vec<InstallRecord>,
     /// 命令层登记撤销记录后填的 id；core 从不填
     #[serde(default)]
     pub undo_id: Option<String>,
+    /// 更新：更新成了的，按位置 + 名字（`installed` / `failed` 只认名字，两个位置里同名的分不开，#605）
+    #[serde(default)]
+    pub updated: Vec<UpdateTarget>,
+    /// 更新：没更新成的，按位置 + 名字，带原因与能不能重试
+    #[serde(default)]
+    pub failures: Vec<UpdateFailure>,
     #[serde(skip)]
     pub(crate) undo: install::InstallUndo,
 }
@@ -294,6 +331,41 @@ impl InstallOutcome {
         let undo = std::mem::take(&mut self.undo);
         (!undo.is_empty()).then_some(undo)
     }
+
+    /// 把另一次的结果并进来（逐个更新、最后一次登记撤销，#605）
+    pub fn absorb(&mut self, other: InstallOutcome) {
+        self.installed.extend(other.installed);
+        self.failed.extend(other.failed);
+        self.links.entries.extend(other.links.entries);
+        self.unlinked.extend(other.unlinked);
+        self.replaced += other.replaced;
+        self.records.extend(other.records);
+        self.updated.extend(other.updated);
+        self.failures.extend(other.failures);
+        self.undo.absorb(other.undo);
+    }
+
+    /// 记一个没更新成的：`failed`（按名字，旧接口）与 `failures` 各记一条
+    pub fn fail_update(&mut self, target: &UpdateTarget, reason: String, retryable: bool) {
+        self.failed.insert(target.name.clone(), reason.clone());
+        self.failures.push(UpdateFailure {
+            location: target.location.clone(),
+            name: target.name.clone(),
+            reason,
+            retryable,
+        });
+    }
+}
+
+/// 一个没更新成的 skill（#605）：`retryable` 为真＝原因多半会自己消失（网络、下载），提示条给 `再试一次`；
+/// 包里有不收的东西、本地改过这类再试也一样，不给
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateFailure {
+    pub location: String,
+    pub name: String,
+    pub reason: String,
+    pub retryable: bool,
 }
 
 /// 要更新的一个 skill：按位置 + 名字认（与 `UpdateInfo` 的这两项相同）
@@ -430,12 +502,12 @@ pub struct McpInstallRequest {
     /// 只经过内存写进目标配置文件，不进 Sophia 的设置、日志与诊断
     #[serde(default)]
     pub values: BTreeMap<String, String>,
-    /// 项目位置里 Claude Code 写哪一格：`self`（本地配置，缺省）/ `team`（项目的 `.mcp.json`）。
-    /// 只对项目位置的 Claude Code 生效，用户级与其它 agent 忽略
+    /// 项目位置里 Claude Code 写哪一处：`team`（项目的 `.mcp.json`，缺省，#492）/ `self`（本地配置：安装页勾了
+    /// 「不随仓库提交」）。只对项目位置的 Claude Code 生效，用户级与其它 agent 忽略
     #[serde(default)]
     pub claude_code_scope: Option<String>,
-    /// 安装页勾了「同时加进 .gitignore」（密钥提醒 S19）：写成之后，提醒为 `KeyHint::Remind` 的项目文件
-    /// 追加进项目根的 `.gitignore`
+    /// 安装页勾了「不随仓库提交」（密钥提醒 S19、#492）：写成之后，提醒为 `KeyHint::Remind` 的项目文件
+    /// 追加进项目根的 `.gitignore`（Claude Code 由 `claude_code_scope = self` 写进本地配置，不加）
     #[serde(default)]
     pub add_to_gitignore: bool,
 }
@@ -476,7 +548,7 @@ pub struct McpTargetCheck {
     pub detail: Option<String>,
     /// 生效时机等附注：`重启 Claude Desktop 后生效`
     pub note: Option<String>,
-    /// 密钥提醒（S19）：往项目里的 git 仓库写像密钥的值时为 `Remind`（安装页出「同时加进 .gitignore」）；
+    /// 密钥提醒（S19）：往项目里的 git 仓库写像密钥的值时为 `Remind`（安装页出「不随仓库提交」）；
     /// 目标文件已被跟踪时为 `Tracked`（不出勾选，换成一句说明）
     #[serde(default)]
     pub key_hint: crate::keyhint::KeyHint,
@@ -486,14 +558,14 @@ pub struct McpTargetCheck {
     pub gitignore_line: Option<String>,
 }
 
-/// 发现 · MCP 列表里的一条（精选或官方目录）
+/// 发现 · MCP 列表里的一条（榜单或搜索结果，由 `mcp_board::translate` 从目录条目翻出）
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct McpCatalogEntry {
     pub name: String,
     /// 发布方（小灰字）
     pub publisher: String,
-    /// 一句说明：精选按界面语言写三种，官方目录是上游原文
+    /// 一句说明：目录里的上游原文
     pub description: LocalText,
     /// 定义模板，值里用 `${KEY}` 标出要填的
     pub definition: McpDefinitionInput,
@@ -502,7 +574,7 @@ pub struct McpCatalogEntry {
     /// 离开键指向的说明页（npm / 仓库 / 官网）
     #[serde(default)]
     pub homepage: Option<String>,
-    /// 这条从哪来：精选写 `curated`，官方目录写 `registry`
+    /// 这条从哪来（介绍页署名）：GitHub MCP Registry 收录的写 `github`，只在官方 Registry 里的写 `official`
     pub source: String,
     /// 要在浏览器里登录才能用（远程 OAuth）：列表的「要填」写 `需要登录`
     #[serde(default)]
@@ -524,29 +596,44 @@ pub struct SkillListing {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct PopularFile {
-    skills: Vec<SkillListing>,
-}
-
-#[derive(Deserialize)]
-struct CuratedFile {
-    servers: Vec<McpCatalogEntry>,
+    skills: Vec<discover::BoardEntry>,
+    /// 仓库摘要（stars、简介、skill 目录）；旧快照没有
+    #[serde(default)]
+    repos: BTreeMap<String, discover::RepoInfo>,
+    /// 官方仓库名单（R39）；旧快照没有
+    #[serde(default)]
+    official_repos: Vec<String>,
 }
 
 const POPULAR_JSON: &str = include_str!("../../data/market/skills-popular.json");
-const CURATED_JSON: &str = include_str!("../../data/market/mcp-curated.json");
 
 /// 随包的热门快照（R5），按文件里的先后
 pub fn popular_snapshot() -> Vec<SkillListing> {
     serde_json::from_str::<PopularFile>(POPULAR_JSON)
-        .map(|f| f.skills)
+        .map(|f| {
+            f.skills
+                .into_iter()
+                .map(|e| SkillListing {
+                    name: e.name,
+                    repo: e.repo,
+                    path: e.path,
+                    installs: e.installs,
+                })
+                .collect()
+        })
         .unwrap_or_default()
 }
 
-/// 随包的 MCP 精选（R7），按文件里的先后
-pub fn curated_mcp() -> Vec<McpCatalogEntry> {
-    serde_json::from_str::<CuratedFile>(CURATED_JSON)
-        .map(|f| f.servers)
+/// 随包快照的完整条目、仓库摘要与官方名单（发现页榜单离线时用）
+pub fn popular_board() -> (
+    Vec<discover::BoardEntry>,
+    BTreeMap<String, discover::RepoInfo>,
+    Vec<String>,
+) {
+    serde_json::from_str::<PopularFile>(POPULAR_JSON)
+        .map(|f| (f.skills, f.repos, f.official_repos))
         .unwrap_or_default()
 }
 
@@ -586,21 +673,23 @@ mod tests {
     #[test]
     fn bundled_catalogs_parse() {
         serde_json::from_str::<PopularFile>(POPULAR_JSON).expect("skills-popular.json");
-        serde_json::from_str::<CuratedFile>(CURATED_JSON).expect("mcp-curated.json");
         assert!(!popular_snapshot().is_empty());
-        let curated = curated_mcp();
-        assert!(!curated.is_empty());
-        // 每个要填的项都在定义里有对应的 `${KEY}` 占位
-        for entry in &curated {
-            let text = serde_json::to_string(&entry.definition).unwrap();
-            for field in &entry.fields {
-                assert!(
-                    text.contains(&format!("${{{}}}", field.key)),
-                    "{} 缺占位 {}",
-                    entry.name,
-                    field.key
-                );
-            }
+        // 发现页用的仓库摘要、官方名单与说明（由 scripts/market-snapshot.mjs 生成）
+        let (skills, repos, official) = popular_board();
+        assert!(
+            official.len() >= 20,
+            "officialRepos 只有 {}",
+            official.len()
+        );
+        assert!(!repos.is_empty());
+        let described = skills
+            .iter()
+            .take(200)
+            .filter(|s| s.description.as_deref().is_some_and(|d| !d.is_empty()))
+            .count();
+        assert!(described >= 150, "前 200 条只有 {described} 条有说明");
+        for s in &skills {
+            assert!(repos.contains_key(&s.repo), "repos 缺 {}", s.repo);
         }
     }
 

@@ -9,11 +9,5 @@
   },
   "time.relative.days": {
     "other": "{count} 天前"
-  },
-  "time.lastAutoSkill": {
-    "other": "{when} · 加到 {count} 個"
-  },
-  "time.lastAutoMcp": {
-    "other": "{when} · 加上 {count} 個"
   }
 }

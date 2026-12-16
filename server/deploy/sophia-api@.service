@@ -1,0 +1,37 @@
+# Sophia 接收服务（ADR 0006）。实例名 prod / test：代码在 /opt/sophia-api/<实例>/，数据在 /var/lib/sophia-api/<实例>/，
+# 端口与管理口令在 /etc/sophia-api/<实例>.env（600，不进仓库）
+[Unit]
+Description=Sophia receiver (%i)
+After=network.target
+# 起不来时一直重试（间隔从 2 秒逐步拉长到 1 分钟），不因「10 秒内重启 5 次」就永久停下
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=/opt/node/bin/node --max-old-space-size=160 /opt/sophia-api/%i/server.mjs
+Environment=NODE_ENV=production SOPHIA_API_DATA=/var/lib/sophia-api/%i
+EnvironmentFile=/etc/sophia-api/%i.env
+DynamicUser=yes
+User=sophia-api-%i
+StateDirectory=sophia-api/%i
+StateDirectoryMode=0700
+UMask=0077
+Restart=always
+RestartSec=2
+RestartSteps=5
+RestartMaxDelaySec=60
+MemoryMax=300M
+TasksMax=64
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+LockPersonality=yes
+
+[Install]
+WantedBy=multi-user.target

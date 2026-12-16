@@ -171,6 +171,7 @@ export function HoverCard({
           onClose={dismiss}
           label={label}
           role="dialog"
+          closeOnScroll
           autoFocus={focusCard}
           onHover={(inside) => (inside ? clear() : later("leave", HOVER_CARD_LEAVE_MS))}
           className={cardClassName}

@@ -48,11 +48,11 @@ gh secret set TAURI_SIGNING_PRIVATE_KEY_PASSWORD -R zhengjiaqiao/sophia   # 按�
 名字必须逐字一致——这两个名字是 Tauri 认的环境变量名，不能改。
 
 另有一个**仓库变量**（不是 Secret，同一页的 Variables 标签）：`SOPHIA_REPORT_URL`，接收服务的地址（如
-`https://api.sophiakit.workers.dev`，部署见 `server/README.md`；guard 会检查它，空着就在编译前失败）。发版时编进公开版，用于自动上报
-（spec 2026-10-04-reporting-feedback）；内部版不编。没设或为空，打出来的包就不上报、设置里也没有那一行：
+`https://api.sophiakit.com`，部署见 `server/README.md`「部署：服务器」；2026-10-16 之前发的版本编进的是 `https://api.sophiakit.workers.dev`，那个 Worker 保留；guard 会检查它，空着就在编译前失败）。发版时编进安装包，用于自动上报
+（spec 2026-10-04-reporting-feedback）。没设或为空，打出来的包就不上报、设置里也没有那一行：
 
 ```sh
-gh variable set SOPHIA_REPORT_URL -R zhengjiaqiao/sophia --body 'https://api.sophiakit.workers.dev'
+gh variable set SOPHIA_REPORT_URL -R zhengjiaqiao/sophia --body 'https://api.sophiakit.com'
 ```
 
 ### 3. Apple 签名与公证
@@ -118,8 +118,10 @@ packaging/setup-tap-token.sh
 
 应用更新有两条线路（`src-tauri/tauri.conf.json` 的 `plugins.updater.endpoints`，按先后试）：GitHub 在前，
 腾讯云 COS 在后（`https://sophia-releases-1258113621.cos.ap-shanghai.myqcloud.com/latest.json`）。
-官网的下载键直链 COS 上固定文件名的最新版 `latest/Sophia_aarch64.dmg`、`latest/Sophia_x64.dmg`：每次同步时由
-`packaging/cos-manifest.mjs`（`LATEST_DMG`）列出、`.github/workflows/cos-sync.yml` 覆盖，页面不写版本号（#286）。
+官网的下载键指向本站路径 `/download/mac-arm64`、`/download/mac-x64`，两份官网各自跳转（#548）：境内那份（阿里云服务器）
+跳 COS 上固定文件名的最新版 `latest/Sophia_aarch64.dmg`、`latest/Sophia_x64.dmg`，每次同步时由 `packaging/cos-manifest.mjs`
+（`LATEST_DMG`）列出、`.github/workflows/cos-sync.yml` 覆盖；境外那份（Cloudflare Pages）跳 GitHub 的
+`releases/latest/download/Sophia_<aarch64|x64>.dmg`，是发版转正后传到 Release 上的同名副本。页面不写版本号（#286）。
 桶建在上海地域、公有读，设了流量告警与每月预算。建桶、建只能上传的子账号、把密钥写进公开仓库，跑向导：
 
 ```sh
@@ -151,7 +153,7 @@ git tag v0.2.0 && git push origin v0.2.0
 
 tag 推到公开仓库之后，那边的 `.github/workflows/release.yml` 会：建草稿 Release → 依次构建
 `aarch64-apple-darwin` 和 `x86_64-apple-darwin` → 挂上 dmg、`.app.tar.gz` 和签名 →
-合并出 `latest.json` → 把草稿转正 → 同步到腾讯云 COS（见下面「腾讯云 COS（自动）」）、把 cask 推进 Homebrew tap（见下面「Homebrew cask」）。
+合并出 `latest.json` → 把草稿转正、传两个固定文件名的 dmg 副本（`Sophia_aarch64.dmg`、`Sophia_x64.dmg`，#548）→ 同步到腾讯云 COS（见下面「腾讯云 COS（自动）」）、把 cask 推进 Homebrew tap（见下面「Homebrew cask」）。
 
 更新包的签名要写着这一版的版本号：应用开了 `requireSignedVersion`（`tauri.conf.json`），签名里没有版本号或对不上，
 已装的客户端会拒绝这次更新。版本号由 Tauri CLI 2.12 起在 `tauri build` 时写进签名的可信注释，所以 `package.json`

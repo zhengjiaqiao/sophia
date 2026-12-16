@@ -1,12 +1,14 @@
 /// 右键菜单（DESIGN「右键菜单」，裁决 D18）：原生菜单（`@tauri-apps/api/menu` 的 `Menu.popup`），
 /// 不画网页浮层。**只作加速器**：每一项在界面上都另有入口，点了走与那个入口同一条命令、
-/// 同样的确认与反馈，不新增能力。
+/// 同样的确认与反馈，不新增能力。（有意的例外见 DESIGN「右键菜单」：MCP 行的两项路径，#598）
 ///
 /// - 不适用的项不出（与菜单栏相反）：调用方只把此刻能做的项放进来；一项都没有就不弹、也不拦默认行为。
 /// - 要确认的项名字后带 `…`，点了走界面上同一个锚定确认，锚在被右键的那一行 / 那一片上。
 /// - 右键不改变勾选；菜单开着时被右键的那一行出 `surface` 行带（`onOpen` / `onClose` 里自己加减），
 ///   菜单关掉即消失。
 /// - 不在 Tauri 里（vite 预览、node:test）时安全降级为无操作：不弹、不报错。
+/// - 同一件事要按几处分别做时（MCP 几处各有一份的「在访达中显示配置文件」）用子菜单（`items`）：菜单长度不随份数变，
+///   与只有一处时同一个位置；子菜单只有一项时摊平成一项（名字用子菜单名）。
 ///
 /// 用法：
 ///
@@ -23,6 +25,11 @@ export type ContextMenuItem =
       /// 给了就灰着（右键菜单通常直接不放这一项，只在确有必要时灰）
       disabled?: boolean;
     }
+  | {
+      /// 子菜单：名字后系统画 ›，里面一处一项
+      label: string;
+      items: ReadonlyArray<ContextMenuItem>;
+    }
   | "separator";
 
 export interface ContextMenuHooks {
@@ -37,10 +44,21 @@ export function canPopup(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 }
 
-/// 前后的分隔线、连着的两条分隔线都去掉：条件项被拿掉之后不会留下空段
+/// 前后的分隔线、连着的两条分隔线都去掉：条件项被拿掉之后不会留下空段。
+/// 子菜单同样收拾；收拾完是空的拿掉，只剩一项的摊平成一项（名字用子菜单名）
 export function tidyItems(items: ReadonlyArray<ContextMenuItem>): ContextMenuItem[] {
   const out: ContextMenuItem[] = [];
-  for (const item of items) {
+  for (const raw of items) {
+    let item = raw;
+    if (item !== "separator" && "items" in item) {
+      const inner = tidyItems(item.items);
+      if (inner.length === 0) continue;
+      const only = inner[0];
+      item =
+        inner.length === 1 && only !== "separator" && !("items" in only)
+          ? { ...only, label: item.label }
+          : { label: item.label, items: inner };
+    }
     if (item === "separator" && (out.length === 0 || out[out.length - 1] === "separator")) continue;
     out.push(item);
   }
@@ -56,22 +74,28 @@ export async function popupContextMenu(
 ): Promise<boolean> {
   const list = tidyItems(items);
   if (list.length === 0 || !canPopup()) return false;
-  const { Menu, MenuItem, PredefinedMenuItem } = await import("@tauri-apps/api/menu");
+  const { Menu, MenuItem, PredefinedMenuItem, Submenu } = await import("@tauri-apps/api/menu");
   let chosen: (() => void) | null = null;
-  const built = await Promise.all(
-    list.map((item) =>
-      item === "separator"
-        ? PredefinedMenuItem.new({ item: "Separator" })
-        : MenuItem.new({
-            text: item.label,
-            enabled: !item.disabled,
-            action: () => {
-              chosen = item.run;
-            },
-          }),
-    ),
-  );
-  const menu = await Menu.new({ items: built });
+  type Built =
+    | Awaited<ReturnType<typeof MenuItem.new>>
+    | Awaited<ReturnType<typeof PredefinedMenuItem.new>>
+    | Awaited<ReturnType<typeof Submenu.new>>;
+  const build = (entries: ReadonlyArray<ContextMenuItem>): Promise<Built[]> =>
+    Promise.all(
+      entries.map(async (item): Promise<Built> => {
+        if (item === "separator") return PredefinedMenuItem.new({ item: "Separator" });
+        if ("items" in item)
+          return Submenu.new({ text: item.label, items: await build(item.items) });
+        return MenuItem.new({
+          text: item.label,
+          enabled: !item.disabled,
+          action: () => {
+            chosen = item.run;
+          },
+        });
+      }),
+    );
+  const menu = await Menu.new({ items: await build(list) });
   hooks.onOpen?.();
   try {
     // macOS 上 popup 是模态的：菜单关掉才返回

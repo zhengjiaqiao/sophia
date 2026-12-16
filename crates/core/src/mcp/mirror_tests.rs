@@ -8,6 +8,8 @@ use serde_json::json;
 
 fn harness(id: &str, name: &str) -> Harness {
     Harness {
+        reads: Vec::new(),
+        project_reads: Vec::new(),
         id: id.into(),
         display_name: name.into(),
         brand: id.into(),
@@ -15,9 +17,6 @@ fn harness(id: &str, name: &str) -> Harness {
         project_dir: None,
         global_dir: None,
         universal: false,
-        agent_dirs: Vec::new(),
-        managed_global_dir: false,
-        agent_labels: None,
     }
 }
 

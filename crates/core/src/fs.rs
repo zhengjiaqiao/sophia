@@ -1,5 +1,7 @@
 //! 文件系统原语：lstat 语义的条目判定、realpath、路径标准化、建链/删链
 use crate::models::LinkStyle;
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
@@ -32,7 +34,98 @@ pub fn entry_kind(path: &Path) -> EntryKind {
 
 /// canonicalize；目标不存在（坏链）时为 None
 pub fn real_path(path: &Path) -> Option<PathBuf> {
-    std::fs::canonicalize(path).ok()
+    let hit = REAL_PATHS.with(|memo| memo.borrow().as_ref().map(|m| m.get(path).cloned()));
+    match hit {
+        Some(Some(real)) => real,
+        Some(None) => {
+            let real = std::fs::canonicalize(path).ok();
+            REAL_PATHS.with(|memo| {
+                if let Some(m) = memo.borrow_mut().as_mut() {
+                    m.insert(path.to_path_buf(), real.clone());
+                }
+            });
+            real
+        }
+        None => std::fs::canonicalize(path).ok(),
+    }
+}
+
+thread_local! {
+    /// `remember_real_paths` 期间 `real_path` 解析过的路径
+    static REAL_PATHS: RefCell<Option<HashMap<PathBuf, Option<PathBuf>>>> = const { RefCell::new(None) };
+}
+
+/// 在 `f` 里 `real_path` 记住解析过的路径：一轮扫描里同一批文件夹每一格都要解析好几次，系统调用占了大头。
+/// 只给只读的一段用（段内建链、删链会让记住的过时）；嵌套时沿用外层的，最外层结束即清空，不跨扫描
+pub fn remember_real_paths<T>(f: impl FnOnce() -> T) -> T {
+    struct Forget(bool);
+    impl Drop for Forget {
+        fn drop(&mut self) {
+            if self.0 {
+                REAL_PATHS.with(|memo| *memo.borrow_mut() = None);
+            }
+        }
+    }
+    let outermost = REAL_PATHS.with(|memo| {
+        let mut memo = memo.borrow_mut();
+        memo.is_none() && {
+            *memo = Some(HashMap::new());
+            true
+        }
+    });
+    let _forget = Forget(outermost);
+    f()
+}
+
+/// 一个文件夹此刻在不在（#583：订阅的文件夹不在了要取消订阅，暂时不在的不能误删）
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Presence {
+    /// 在（跟随软链）
+    Here,
+    /// 确实不在了：系统说「不存在」，而且它所在的磁盘接着
+    Gone,
+    /// 所在的磁盘没接上（`/Volumes/<盘>` 不在），带盘名
+    VolumeAbsent(String),
+    /// 读不到（权限不够、macOS 没授权等）：不知道在不在
+    Unknown,
+}
+
+/// 判断文件夹在不在：跟随软链。只有系统明确说「不存在」才算不在；路径（或软链指向的地方）在
+/// `/Volumes/<盘>` 下而那块盘没接上时算暂时不在
+pub fn presence(path: &Path) -> Presence {
+    match std::fs::metadata(path) {
+        Ok(_) => Presence::Here,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            let pointed = match entry_kind(path) {
+                EntryKind::Symlink(to) => Some(to),
+                _ => None,
+            };
+            match std::iter::once(path)
+                .chain(pointed.as_deref())
+                .find_map(absent_volume)
+            {
+                Some(volume) => Presence::VolumeAbsent(volume),
+                None => Presence::Gone,
+            }
+        }
+        Err(_) => Presence::Unknown,
+    }
+}
+
+/// 路径在 `/Volumes/<盘>` 下、而那块盘没接上时给盘名
+fn absent_volume(path: &Path) -> Option<String> {
+    let mut parts = path.components();
+    if parts.next() != Some(Component::RootDir) {
+        return None;
+    }
+    match (parts.next(), parts.next()) {
+        (Some(Component::Normal(v)), Some(Component::Normal(name))) if v == "Volumes" => {
+            let mount = Path::new("/Volumes").join(name);
+            matches!(std::fs::symlink_metadata(&mount), Err(e) if e.kind() == io::ErrorKind::NotFound)
+                .then(|| name.to_string_lossy().into_owned())
+        }
+        _ => None,
+    }
 }
 
 /// 两个路径解析后是否同一处
@@ -161,6 +254,25 @@ mod tests {
         assert_eq!(entry_kind(&f), EntryKind::File);
         assert_eq!(entry_kind(&d), EntryKind::Dir);
         assert_eq!(entry_kind(&l), EntryKind::Symlink(f.clone()));
+    }
+
+    /// 记住解析结果只在那一段里：段内链接改指别处仍给记下的，嵌套的一段结束不清空外层，出了最外层重新解析
+    #[test]
+    fn remembered_real_paths_last_one_scope() {
+        let t = TempTree::new();
+        let a = t.dir("a");
+        let b = t.dir("b");
+        let l = t.root().join("l");
+        t.link(&l, &a);
+        let a_real = real_path(&a);
+        remember_real_paths(|| {
+            assert_eq!(real_path(&l), a_real);
+            std::fs::remove_file(&l).unwrap();
+            t.link(&l, &b);
+            remember_real_paths(|| assert_eq!(real_path(&l), a_real));
+            assert_eq!(real_path(&l), a_real, "内层结束不清空外层");
+        });
+        assert_eq!(real_path(&l), real_path(&b));
     }
 
     #[test]

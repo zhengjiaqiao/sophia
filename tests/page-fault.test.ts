@@ -144,7 +144,7 @@ test("faultHeadline：只取错误名与那一句（不带调用栈、路径行�
 
 // 应用内反馈（spec 2026-10-04-reporting-feedback R11、AC10）：上报关着（或 DO_NOT_TRACK）且有接收服务时，
 // 出错页换一句说法、`重新加载` 之后多一颗 `报告这个问题`；上报开着时照旧（上面那条）
-test("FaultView 外壳形态（spec S18）：标题换成「Sophia 出了问题」，只有 `重新加载`，标题前没有 `!`、没有 `报告这个问题`", () => {
+test("FaultView 外壳形态（spec S18）：标题换成「Sophia 出了问题」，只有 `重新加载`，标题前的 `!` 只是记号（不是键，#513）、没有 `报告这个问题`", () => {
   const html = render(FaultView, {
     details: "boom",
     onReload: noop,
@@ -156,6 +156,10 @@ test("FaultView 外壳形态（spec S18）：标题换成「Sophia 出了问题�
   assert.match(html, /重新加载后一般就好了/);
   assert.match(html, /<button[^>]*class="ss-btn ss-btn--primary"[^>]*>重新加载<\/button>/);
   assert.doesNotMatch(html, /ss-markbtn/);
+  assert.match(
+    html,
+    /<span class="ss-pagefault__mark" aria-hidden="true"><svg[^>]*viewBox="0 0 24 24"/,
+  );
   assert.doesNotMatch(html, />详情</);
   assert.doesNotMatch(html, /报告这个问题/);
   assert.doesNotMatch(html, /boom/);
@@ -302,7 +306,7 @@ test("logPageFault：写日志并记一次 pageFault", async () => {
   assert.match(lines[0], /^page render failed: Error: boom/);
 });
 
-test("reportCount：计数通道抛错或拒绝都吞掉（内部版没有这个命令、不在应用里跑）", async () => {
+test("reportCount：计数通道抛错或拒绝都吞掉（不在应用里跑）", async () => {
   diagnostics.reportCount("uncaught", undefined, () => {
     throw new Error("no ipc");
   });
@@ -435,13 +439,16 @@ test("faultDetails 与全局日志的第一行都带真正的错误信息，即�
 
 // ===== 版面（M10 画板）：整块在页面区里上下左右居中，块内文字靠左 =====
 
-test("出错页版面：外层铺满页面区并居中；块限宽 460、文字靠左；标题 15/600，说明 13 ink-mute", () => {
+test("出错页版面：外层铺满页面区并居中；块限宽 460、文字靠左；标题 15/600，说明 14 ink-faint", () => {
   const outer = rule(".ss-pagefault");
   assert.match(outer, /min-height:\s*100%/);
   assert.match(outer, /align-items:\s*center/);
   assert.match(outer, /justify-content:\s*center/);
   const block = rule(".ss-pagefault__block");
   assert.match(block, /max-width:\s*460px/);
+  // 块随内容宽：看得见的那一块相对机面居中（#472：定宽 460、字只占左半时看上去是相对窗口居中）；窄面板里占满
+  assert.match(block, /width:\s*fit-content/);
+  assert.match(rule(".ss-pagefault--narrow .ss-pagefault__block"), /width:\s*100%/);
   assert.match(block, /align-items:\s*flex-start/);
   assert.match(block, /text-align:\s*left/);
   const title = rule(".ss-pagefault__title");
@@ -449,7 +456,7 @@ test("出错页版面：外层铺满页面区并居中；块限宽 460、文字�
   assert.match(title, /font-weight:\s*600/);
   const sentence = rule(".ss-pagefault__sentence");
   assert.match(sentence, /font-size:\s*var\(--size-caption\)/);
-  assert.match(sentence, /color:\s*var\(--ink-mute\)/);
+  assert.match(sentence, /color:\s*var\(--ink-faint\)/);
   const html = render(FaultView, { details: "x", onReload: noop, onCopy: noop });
   assert.match(html, /<div class="ss-pagefault__block">/);
 });

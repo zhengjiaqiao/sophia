@@ -7,6 +7,9 @@ import {
   type McpDotState,
 } from "./mcpCellState.ts";
 import { shortPath } from "./pathText.ts";
+import { asSentence, placeInSentence } from "./scopeDialogView.ts";
+import { productBadge } from "./brandsView.ts";
+import type { ColumnBadge } from "./ui/icons.tsx";
 import type { AppFault } from "./backendError.ts";
 import type {
   McpCell,
@@ -47,9 +50,9 @@ export const ownCellReason = (cell: McpCell): string | undefined =>
 /**
  * 一行在一列上的圆点。同名服务合并成一行后，这一列上每个来源各有一个格，要合成一个圆点：
  * - 这一列自己有一份定义（它是本行的来源 `mcpGroupOf`，或它自己的条目带 `own`，或别的来源看它是
- *   `equal` / `sameEndpoint` / `conflict`）：⦿、可点（点＝确认后从这个 agent 的配置里删掉）。
- *   是不是来源、和来源那份一不一样都不影响（DESIGN「MCP 格子只有两种：⦿ 有、○ 没有」）——
- *   差异是行级事实，交给 `differingSourceIds` 做成 `2 份不一样`
+ *   `equal` / `sameEndpoint` / `conflict`）：●、可点（点＝确认后从这个 agent 的配置里删掉）。
+ *   是不是来源、和来源那份一不一样都不影响（DESIGN「MCP 格子只有两种：● 有、○ 没有」）——
+ *   差异是行级事实，交给 `differingSourceIds`，抽屉里那段话说各份是什么（#591 起行上不标）
  * - 再看「这儿还没有」，最后才是两种不可点的异常
  */
 export function cellViewOf(
@@ -121,38 +124,11 @@ export function differingSourceIds(row: McpDomainRow, targetIds: Set<string>): s
   return ids;
 }
 
-/**
- * 行上 `N 份不一样` 的 N：卷进差异的那几处里有几种不一样的定义（评审 2026-10-07，#261）。一样的几处
- * （彼此的格是 equal / sameEndpoint）算一份：三处一样、只有一处不同是 2 份，不是 4 处
- */
-export function differingCopies(row: McpDomainRow, targetIds: Set<string>): number {
-  const ids = differingSourceIds(row, targetIds);
-  const group = new Map(ids.map((id) => [id, id]));
-  const root = (id: string): string => {
-    const up = group.get(id) ?? id;
-    return up === id ? id : root(up);
-  };
-  for (const entry of row.entries) {
-    if (!group.has(entry.sourceId)) continue;
-    for (const cell of entry.cells) {
-      if (!group.has(cell.targetId)) continue;
-      if (cell.state !== "equal" && cell.state !== "sameEndpoint") continue;
-      group.set(root(entry.sourceId), root(cell.targetId));
-    }
-  }
-  return new Set(ids.map(root)).size;
-}
-
 /// 域名：用户级 / 项目 · <目录名>。侧栏、导入页、跨域说明共用这一份
 export const mcpDomainLabel = (key: string): string => {
   if (key === "global") return t("mcp.domain.user");
   const path = key.startsWith("project:") ? key.slice("project:".length) : key;
   return t("mcp.domain.project", { name: path.split(/[\\/]/).filter(Boolean).pop() ?? path });
-};
-
-const weiboAgentLabel = (key: string): string => {
-  const path = key.startsWith("project:") ? key.slice("project:".length) : key;
-  return `WeiboAP · ${path.split(/[\\/]/).filter(Boolean).pop() ?? path}`;
 };
 
 const hasMissingTarget = (entry: McpEntry, targetIds: Set<string>) =>
@@ -280,9 +256,7 @@ export function mcpDomains(overview: McpOverview): McpDomain[] {
     const foreign = overview.entries.filter((entry) => subscribed.has(entry.sourceId));
     return {
       key,
-      label: targets.some((target) => target.harnessId === "weiboap")
-        ? weiboAgentLabel(key)
-        : mcpDomainLabel(key),
+      label: mcpDomainLabel(key),
       targets,
       rows: domainRows(
         [...own, ...foreign].map((entry) => ({
@@ -294,60 +268,44 @@ export function mcpDomains(overview: McpOverview): McpDomain[] {
   });
 }
 
-/**
- * 本行几份副本在**哪些字段**上不一样，给主视图 `2 份不一样` 的提示框用（DESIGN「材料与工艺」
- * MCP 两份不一样：提示框给差异字段名，`url 不同`）。
- *
- * 数据只来自现有扫描：core 在 conflict 格上给的 `reasonKind` 只分两种——`urlDiffers`（能确定是 url）
- * 和 `configDiffers`（不知道是哪个字段）。后者返回空数组，调用方写「配置不一样」。
- * TODO(T3b)：core 给出字段级差异后，这里换成真实字段名列表。
- */
-export function differingFields(row: McpDomainRow, targetIds: Set<string>): string[] {
-  const fields = new Set<string>();
-  let unknown = false;
-  for (const entry of row.entries) {
-    for (const cell of entry.cells) {
-      if (cell.state !== "conflict" || !targetIds.has(cell.targetId)) continue;
-      if (cell.reasonKind === "urlDiffers") fields.add("url");
-      else unknown = true;
-    }
-  }
-  // 有一处说不清是哪个字段，就不能只报 url——那等于说其余都一样
-  return unknown ? [] : [...fields];
-}
-
 /// 行的来源位置（「来源」列写它）：第一份定义所在的位置（扫描按位置顺序产出条目，第一份就是「原件」那一格）
 export const mcpGroupOf = (row: McpDomainRow): string => row.entries[0]?.sourceId ?? "";
 
 // ===== 多位置（spec 2026-09-26-object-first-navigation R6 R7）=====
 // 范围里可能不止一个位置（`全部` = 用户级 + 选中的项目）。每个位置一页（`McpDomain`），这里把几页并成一张表：
 // 行带上自己的位置（同一个服务在两处就是两行），列按 agent 归并。
-// 位置 id 与 core 同一写法：用户级 `<harness>`，项目 `project:<路径>::<harness>`（Claude Code 的 Local 是
-// `::claude-code:local`），id 的末段就是列——只有 Claude Code 例外（spec 2026-09-30-mcp-claude-self-team R1）：
-// 用户级的 User 与项目的 Local 都是「仅自己」（`claude-code`），项目的 `.mcp.json` 是「团队共享」（`claude-code:team`）
+// 位置 id 与 core 同一写法：用户级 `<harness>`，项目 `project:<路径>::<harness>`（Claude Code 的本地配置是
+// `::claude-code:local`），id 的末段就是列。Claude Code 只占一列（#495，取代 spec 2026-09-30-mcp-claude-self-team R1 的
+// 「仅自己 / 团队共享」两列）：用户级配置、项目的 `.mcp.json` 与项目的本地配置都归到 `claude-code`，项目里那一格
+// 本地配置与 `.mcp.json` 有一处有就是 ●（`McpColumn.alt`）
 
-/// Claude Code 的「仅自己」列：用户级配置、项目的本地配置
-export const CLAUDE_SELF = "claude-code";
-/// Claude Code 的「团队共享」列：项目的 `.mcp.json`
-export const CLAUDE_TEAM = "claude-code:team";
+/// Claude Code 那一列
+export const CLAUDE_CODE = "claude-code";
 
 /// 位置 id → 它归到哪一列
 export function mcpColumnOf(locationId: string): string {
   const at = locationId.lastIndexOf("::");
   const tail = at < 0 ? locationId : locationId.slice(at + 2);
-  if (tail === "claude-code:local") return CLAUDE_SELF;
-  if (tail === "claude-code" && at >= 0) return CLAUDE_TEAM;
-  return tail;
+  return tail === "claude-code:local" ? CLAUDE_CODE : tail;
 }
 
-/// 一个配置位置在句子里的名字（改生效范围的菜单与提示条、自动同步页）：Claude Code 分仅自己 / 团队共享
-/// （同表格列头），别家写 agent 名（Claude Desktop 照界面语言说，见 `mcpAgentName`）
-export function mcpLocationSentence(l: { id: string; label: string; harnessId: string }): string {
-  if (l.harnessId === "claude-code") {
-    const column = mcpColumnOf(l.id);
-    if (column === CLAUDE_SELF) return t("mcp.claude.selfSentence", { agent: "Claude Code" });
-    if (column === CLAUDE_TEAM) return t("mcp.claude.teamSentence", { agent: "Claude Code" });
-  }
+/// Claude Code 在项目里的本地配置（`~/.claude.json` 里这个项目那一段）：不随仓库提交，与 `.mcp.json` 同一列
+export const isClaudeLocal = (l: { id: string; harnessId: string; selector?: string }): boolean =>
+  l.harnessId === "claude-code" &&
+  ((l.selector !== undefined && l.selector !== null) || l.id.endsWith("::claude-code:local"));
+
+/// 一个配置位置在句子里的名字（改生效范围的菜单与提示条、配置文件页）：Claude Code 的本地配置说
+/// `Claude Code 本地配置`（与 .mcp.json 那一处分得开），别家写 agent 名（Claude Desktop 照界面语言说，见 `mcpAgentName`）
+export function mcpLocationSentence(l: {
+  id: string;
+  label: string;
+  harnessId: string;
+  selector?: string;
+}): string {
+  if (l.harnessId === "claude-code")
+    return isClaudeLocal(l)
+      ? t("mcp.claude.localSentence", { agent: "Claude Code" })
+      : "Claude Code";
   return mcpAgentName(l);
 }
 
@@ -410,6 +368,14 @@ export function mcpUndoFailure(
   return { reason: why === undefined ? sentence : `${sentence} · ${why}`, paths: paths(left) };
 }
 
+/// 撤销没撤成时「在访达中显示备份」打开哪一份（#429）：没还原的那份（`failed` / `changed`）的备份；它没有备份
+/// （新建文件的写入）时退回第一份有备份的
+export const mcpUndoBackup = (files: readonly McpUndoFileResult[]): string | null =>
+  files.find((f) => (f.outcome === "failed" || f.outcome === "changed") && f.backupPath !== null)
+    ?.backupPath ??
+  files.find((f) => f.backupPath !== null)?.backupPath ??
+  null;
+
 /// 撤销结果里的一个文件在句子里叫什么（`mcpUndoFailure`）：与表格同一套位置名（`copyName`，`用户级 · Codex`、
 /// `sophia · Codex`），项目、用户级分得开；Claude 桌面应用第三方模式那一份（`mirrors`）写
 /// `用户级 · Claude 桌面应用（第三方模型）`。不是哪个位置的（`.gitignore`）为 undefined
@@ -464,10 +430,6 @@ export function mcpBlockedTip(
   return view.reason ? { tip, detail: view.reason } : { tip };
 }
 
-/// Claude Code 两格互斥（R4）：这一列在同一个位置里的另一格；别的列没有
-export const claudeSibling = (columnId: string): string | null =>
-  columnId === CLAUDE_SELF ? CLAUDE_TEAM : columnId === CLAUDE_TEAM ? CLAUDE_SELF : null;
-
 /// 行键：位置 + 服务名（同名服务在一个位置里合成一行）
 export const mcpRowKey = (domainKey: string, name: string) => `${domainKey}|${name}`;
 
@@ -481,19 +443,20 @@ export interface McpColumn {
   harnessId: string;
   /// 列头：一个品牌只有这一列时是品牌名（`Claude`），合组时是这一格自己的产品名（`Claude Code`，读屏与图标用）
   name: string;
-  /// 列头第二行：合组时组里这一格的小标——产品名去掉品牌名（`Code` / `Desktop`），同一产品占两格时是
-  /// Claude Code 的 `仅自己` / `团队共享`；别的列一般不写
+  /// 品牌名单还没读回来、两列同名时区分它们的那一段（位置名 ` · ` 后的 `Local`），只进句子里的名字（`sentence`）
   scope?: string;
-  /// 合组列头（`groupBrandColumns`）：同一品牌的几列共用一个图标 + 品牌名，线下每格一个小标（`scope`）
+  /// 合组时组里这一格标志右下角的角标（#494 列头 B′）：`Code` 终端、`Desktop` 显示器（`productBadge`）
+  badge?: ColumnBadge;
+  /// 合组列头（`groupBrandColumns`）：同一品牌的几列各画自己的标志，靠角标区分
   group?: McpColumnGroup;
-  /// 这一格的产品在这里占不止一格（Claude Code 的仅自己 / 团队共享）
-  split?: boolean;
-  /// 列在句子里的名字（提示框、提示条、读屏）：`Claude Code 团队共享` / `Codex`
+  /// 列在句子里的名字（提示框、提示条、读屏）：`Claude Code` / `Codex`
   sentence: string;
   /// 列头提示框与选择行用的名字：只有一个位置时是那个位置名（`Claude Code · Local MCPs`），否则同 `sentence`
   label: string;
-  /// 位置 key → 这一列在那个位置的配置位置
+  /// 位置 key → 这一列在那个位置的配置位置（写进去的那一处；Claude Code 在项目里是 `.mcp.json`）
   targets: Map<string, McpLocation>;
+  /// 位置 key → 同一格里另一处（Claude Code 在项目里的本地配置，#495）：有它的也画 ●，点 ● 一起删
+  alt?: Map<string, McpLocation>;
 }
 
 export interface McpTable {
@@ -505,24 +468,18 @@ export interface McpTable {
   rows: McpPlacedRow[];
 }
 
-/// 位置名：用户级 / 项目文件夹名（`添加 MCP 来源到 CardBox`）；WeiboAP agent 沿用侧栏的名字
+/// 位置名：用户级 / 项目文件夹名（`添加 MCP 来源到 CardBox`）
 export const mcpPlaceName = (page: McpDomain): string =>
   page.key === "global"
     ? t("mcp.domain.user")
-    : page.targets.some((target) => target.harnessId === "weiboap")
-      ? page.label
-      : (page.key
-          .replace(/^project:/, "")
-          .split(/[/\\]+/)
-          .filter(Boolean)
-          .pop() ?? page.label);
+    : (page.key
+        .replace(/^project:/, "")
+        .split(/[/\\]+/)
+        .filter(Boolean)
+        .pop() ?? page.label);
 
 const headOf = (l: McpLocation) => l.label.split(" · ")[0];
-const scopeOf = (l: McpLocation) =>
-  l.label
-    .split(" · ")[1]
-    ?.replace(/ MCPs$/, "")
-    .toLowerCase();
+const scopeOf = (l: McpLocation) => l.label.split(" · ")[1]?.replace(/ MCPs$/, "");
 
 /// 一个产品属于哪个品牌（core `list_harnesses`）：MCP 页按品牌合组
 export interface McpProduct {
@@ -532,7 +489,22 @@ export interface McpProduct {
   brandName: string;
 }
 
-/// `products`：已安装产品的品牌（#251）。还没读回来时为空，各列各自成列（Claude Code 两格照旧合组）
+/// 位置 key → 位置列里写的名字（位置列一直在，R7 2026-09-30）；同名项目按短路径区分。给全部位置时就是生效范围列
+/// 要放得下的那些名字（#494：列宽不随当前选中的范围变）
+export function mcpPlaces(pages: ReadonlyArray<McpDomain>): Map<string, string> {
+  const places = new Map<string, string>();
+  const names = pages.map(mcpPlaceName);
+  pages.forEach((page, i) => {
+    const dup = names.filter((n) => n === names[i]).length > 1 && page.key !== "global";
+    places.set(
+      page.key,
+      dup ? `${names[i]} · ${shortPath(page.key.replace(/^project:/, ""))}` : names[i],
+    );
+  });
+  return places;
+}
+
+/// `products`：已安装产品的品牌（#251）。还没读回来时为空，各列各自成列
 export function mergeMcpDomains(
   pages: ReadonlyArray<McpDomain>,
   products: ReadonlyArray<McpProduct> = [],
@@ -547,7 +519,11 @@ export function mergeMcpDomains(
         name: headOf(target),
         targets: new Map<string, McpLocation>(),
       };
-      col.targets.set(page.key, target);
+      // Claude Code 的本地配置与 .mcp.json 同一格：写进去的是 .mcp.json，本地配置是同一格里另一处
+      if (isClaudeLocal(target)) {
+        col.alt ??= new Map<string, McpLocation>();
+        col.alt.set(page.key, target);
+      } else col.targets.set(page.key, target);
       byId.set(id, col);
     }
   }
@@ -555,52 +531,38 @@ export function mergeMcpDomains(
   const columns = raw.map((col): McpColumn => {
     const clash = raw.filter((other) => other.name === col.name).length > 1;
     const scopes = new Set([...col.targets.values()].map(scopeOf));
+    // Claude Code 一列（#495）：位置名里的 `User MCPs` / `Project MCPs` 不进名字
+    if (col.harnessId === "claude-code") scopes.clear();
     const scope = clash && scopes.size === 1 ? [...scopes][0] : undefined;
     const sentence = scope
-      ? `${col.name} ${scope}`
+      ? `${col.name} ${scope.toLowerCase()}`
       : mcpAgentName({ label: col.name, harnessId: col.harnessId });
     const only = col.targets.size === 1 ? [...col.targets.values()][0] : undefined;
     return { ...col, scope, sentence, label: only?.label ?? sentence };
   });
-  // 位置名每个位置都有（位置列一直在，R7 2026-09-30）；同名项目按短路径区分
-  const places = new Map<string, string>();
-  const names = pages.map(mcpPlaceName);
-  pages.forEach((page, i) => {
-    const dup = names.filter((n) => n === names[i]).length > 1 && page.key !== "global";
-    places.set(
-      page.key,
-      dup ? `${names[i]} · ${shortPath(page.key.replace(/^project:/, ""))}` : names[i],
-    );
-  });
   return {
     pages: [...pages],
-    places,
+    places: mcpPlaces(pages),
     columns: groupBrandColumns(columns, products),
     rows: pages.flatMap((page) => page.rows.map((row) => ({ ...row, domainKey: page.key }))),
   };
 }
 
-// ===== 按品牌合组的列头（#251；Claude Code 两格见 spec 2026-09-30-mcp-claude-self-team R1；
-// DESIGN「MCP 支持哪些 agent › 列头」）=====
+// ===== 按品牌合组的列头（#251；DESIGN「MCP 支持哪些 agent › 列头」）=====
 
 export interface McpColumnGroup {
   id: string;
-  /// 组头的图标：组里第一格的产品
+  /// 这一组的代表图标：组里第一格的产品（选择行「所有 agent」键上一组只画一枚）
   agentId: string;
-  /// 组头的名字：品牌名（经 `Cap` 显示为大写）
+  /// 品牌名（原样）
   name: string;
 }
 
-/// 合组里一格的小标：产品名去掉开头的品牌名（`Claude Desktop` → `Desktop`）；不以品牌名开头的写全名
-const productTag = (name: string, brand: string) =>
-  name.startsWith(`${brand} `) ? name.slice(brand.length + 1) : name;
-
 /**
- * 列按品牌排在一起，位置在这个品牌第一列原来的位置；组里按产品先后，同一产品的仅自己在团队共享前。
- * - 一个品牌只有一列：列头写品牌名，不画组（只装了 Claude Code：`CLAUDE`）
- * - 一个品牌有几列：合组——品牌图标 + 品牌名，线下每格小标是去掉品牌名的产品名（`CODE` / `DESKTOP`）；
- *   Claude Code 在范围里有项目时占两格，这两格的小标是 `仅自己` / `团队共享`
- * 品牌名单还没读回来时每个产品自成一个品牌、名字取位置名（Claude Code 两格照旧合成 `CLAUDE CODE` 一组）
+ * 列按品牌排在一起，位置在这个品牌第一列原来的位置；组里按产品先后。
+ * - 一个品牌只有一列：列头写品牌名，不画组（只装了 Claude Code：`Claude`）
+ * - 一个品牌有几列：合组——每格画品牌标志，右下角挂产品的角标（`Code` 终端、`Desktop` 显示器，#494）
+ * 品牌名单还没读回来时每个产品自成一个品牌、名字取位置名
  */
 export function groupBrandColumns(
   columns: McpColumn[],
@@ -611,56 +573,32 @@ export function groupBrandColumns(
     return p ?? { id: c.harnessId, name: c.name, brand: c.harnessId, brandName: c.name };
   };
   const harnessOrder = [...new Set(columns.map((c) => c.harnessId))];
-  const rank = (c: McpColumn) =>
-    harnessOrder.indexOf(c.harnessId) * 2 + (c.id === CLAUDE_TEAM ? 1 : 0);
+  const rank = (c: McpColumn) => harnessOrder.indexOf(c.harnessId);
   const brands = [...new Set(columns.map((c) => brandOf(c).brand))];
   return brands.flatMap((brand) => {
     const run = columns.filter((c) => brandOf(c).brand === brand).sort((x, y) => rank(x) - rank(y));
     const info = brandOf(run[0]);
-    const split = (c: McpColumn) => run.filter((o) => o.harnessId === c.harnessId).length > 1;
     const group: McpColumnGroup | undefined =
       run.length > 1 ? { id: brand, agentId: run[0].harnessId, name: info.brandName } : undefined;
     return run.map((col): McpColumn => {
       const product = brandOf(col);
-      if (!split(col)) {
-        return group
-          ? { ...col, name: product.name, scope: productTag(product.name, info.brandName), group }
-          : { ...col, name: info.brandName, group: undefined };
-      }
-      const self = col.id === CLAUDE_SELF;
-      return {
-        ...col,
-        name: product.name,
-        scope: t(self ? "mcp.claude.selfScope" : "mcp.claude.teamScope"),
-        group,
-        split: true,
-        sentence: t(self ? "mcp.claude.selfSentence" : "mcp.claude.teamSentence", {
-          agent: product.name,
-        }),
-        label: t(self ? "mcp.claude.selfLabel" : "mcp.claude.teamLabel", { agent: product.name }),
-      };
+      return group
+        ? { ...col, name: product.name, badge: productBadge(col.harnessId), group }
+        : { ...col, name: info.brandName, group: undefined };
     });
   });
 }
 
-/// Claude Code 两格在项目行上的第二行说明（R6）：写在哪、给谁用；用户级的行不写
-export function claudeWhereText(columnId: string, place: string, domainKey: string): string | null {
-  if (domainKey === "global") return null;
-  if (columnId === CLAUDE_SELF) return t("mcp.claude.whereSelf", { place });
-  if (columnId === CLAUDE_TEAM) return t("mcp.claude.whereTeam", { place, file: ".mcp.json" });
-  return null;
-}
-
-/// 项目里 Claude Code 团队共享格点了会写进（写进 / 挑一份写进 / 挪过来）时，提示框第二行末尾接的一句（#115）：
+/// 项目里 Claude Code 那一格点了会写进 `.mcp.json`（写进 / 挑一份写进）时，提示框第二行末尾接的一句（#115）：
 /// Claude Code 对项目 `.mcp.json` 里的服务第一次会问要不要用，写进去之后还要在那边启用才生效。
-/// 仅自己（本地配置、用户级）与别的 agent 写进去就生效、点了是删的格子，原样返回
+/// 用户级、别的 agent 写进去就生效、点了是删的格子，原样返回
 export function withEnableNote(
   detail: string | null,
   columnId: string,
   domainKey: string,
   writes: boolean,
 ): string | null {
-  if (!writes || columnId !== CLAUDE_TEAM || domainKey === "global") return detail;
+  if (!writes || columnId !== CLAUDE_CODE || domainKey === "global") return detail;
   const note = t("mcp.claude.enableNote");
   return detail === null ? note : `${detail} · ${note}`;
 }
@@ -669,52 +607,21 @@ export function withEnableNote(
 export const openCodeNoticeWanted = (shown: readonly string[]): boolean =>
   shown.includes("opencode");
 
-/// 挪到另一格时提示框的两行（R4）：`挪到团队共享` + 会动哪两处
-export function claudeMoveTip(
-  columnId: string,
-  place: string,
-): { verb: string; detail: string } | null {
-  if (columnId === CLAUDE_TEAM)
-    return {
-      verb: t("mcp.claude.moveToTeam"),
-      detail: t("mcp.claude.moveToTeamDetail", { place, file: ".mcp.json" }),
-    };
-  if (columnId === CLAUDE_SELF)
-    return {
-      verb: t("mcp.claude.moveToSelf"),
-      detail: t("mcp.claude.moveToSelfDetail", { place, file: ".mcp.json" }),
-    };
-  return null;
-}
-
-/// 挪完、删掉团队共享那份之后纸窗接的一句（R4 R7）：改的是本机的 `.mcp.json`，提交之后队友那边才变
 /// 成了的几条里第一条「第三方模式那一份没写成」的整句（`McpReportEntry.mirrorFailed`，spec 2026-10-05-mcp-claude-3p）：
 /// 成功的提示条借 `reason` 的位置接它。没有就是 undefined
 export const mirrorFailedNote = (
   entries: ReadonlyArray<{ outcome: string; mirrorFailed?: string }>,
 ): string | undefined =>
-  entries.find(
-    (e) =>
-      (e.outcome === "created" || e.outcome === "removed" || e.outcome === "updated") &&
-      e.mirrorFailed,
-  )?.mirrorFailed;
-
-export const teamGained = () => t("mcp.claude.teamGained");
-export const teamLost = () => t("mcp.claude.teamLost");
+  entries.find((e) => (e.outcome === "created" || e.outcome === "removed") && e.mirrorFailed)
+    ?.mirrorFailed;
 
 // ===== 第一批新加的三家（DESIGN「MCP 支持哪些 agent」，spec 2026-09-27-mcp-batch1 R5 R6）=====
 
 /// 列头提示框另起的一行：项目位置下的 Copilot 列说一句它也读 Claude Code 的 `.mcp.json`——
 /// Copilot 的项目格只反映 `.github/mcp.json`，一个服务可能在 Copilot 里能用、格子却是 ○
 export function mcpColumnNote(
-  column: Pick<McpColumn, "harnessId" | "targets"> & Partial<Pick<McpColumn, "id" | "split">>,
+  column: Pick<McpColumn, "harnessId" | "targets"> & Partial<Pick<McpColumn, "id">>,
 ): string | undefined {
-  // Claude Code 两格（合组时）：说存在哪、所以谁能用（2026-09-30 产品负责人：「悬浮提示里是不是可以告诉用户是存在哪里的，
-  // 就是能够简单的解释为什么仅自己用」）。只看用户级时只有一格，没有要区分的，不写
-  if (column.split && column.id === CLAUDE_SELF)
-    return t("mcp.column.selfNote", { file: "~/.claude.json" });
-  if (column.split && column.id === CLAUDE_TEAM)
-    return t("mcp.column.teamNote", { file: ".mcp.json" });
   if (column.harnessId !== "github-copilot") return undefined;
   return [...column.targets.keys()].some((key) => key !== "global")
     ? t("mcp.column.copilotNote", { copilot: "Copilot", claude: "Claude Code" })
@@ -731,28 +638,17 @@ export function mcpBlankTip(
   const userOnly =
     column.targets !== undefined && [...column.targets.keys()].every((key) => key === "global");
   if (userOnly) return { tip: t("mcp.blank.noProjectLevel", { agent: column.sentence }) };
-  // 用户级本来就只给自己：团队共享只在项目里；写在哪个文件是第二行（spec #239 第 44 条）
-  if (column.id === CLAUDE_TEAM)
-    return {
-      tip: t("mcp.blank.teamProjectOnly"),
-      detail: t("mcp.blank.teamProjectFile", { file: ".mcp.json" }),
-    };
   return { tip: t("mcp.blank.noLocation", { place, column: column.sentence }) };
 }
 
-// ===== 修改生效范围：移动或复制整行（spec 2026-09-30-mcp-config-scope R3 R4）=====
+// ===== 修改生效范围：移过去整行（spec 2026-09-30-mcp-config-scope R3 R4；2026-10-11 起只有移过去，#498）=====
 
-export type ScopeMode = "move" | "copy";
-/// Claude Code 在项目里写到哪一格：仅自己（本地配置）/ 团队共享（.mcp.json）
-export type ClaudeCell = "self" | "team";
-
-/// 移动 / 加一份到另一个生效范围的计划：每个亮着的 agent 一项（源是它自己在这边的那份，写进目标那一级同一个
-/// agent 的配置）；移动时写成之后从这边删掉。目标那一级没有它的配置位置的、确认框里没勾的留在原处（加一份时就是不加过去）。
-/// 确认框里多勾的（这一行在这边没有的 agent）从这一行现有的一份转写过去，是新加的一份：`keep`，移动时不牵连原处
+/// 移过去的计划：每个亮着的 agent 一项（源是它自己在这边的那份，写进目标那一级同一个 agent 的配置），写成之后从这边删掉。
+/// 目标那一级没有它的配置位置的留在原处（#498 第二版起不问给谁用）
 export interface ScopeMove {
-  /// 要写进目标的几项（移动时不带 `keep` 的 `sourceId` 就是写成之后要从这边删掉的那一份）
-  selections: Array<{ sourceId: string; name: string; targetId: string; keep?: true }>;
-  /// 留在原处 / 不加过去的：列在句子里的名字（`Claude Desktop`）——目标那一级没有它的配置位置，或确认框里没勾
+  /// 要写进目标的几项（`sourceId` 就是写成之后要从这边删掉的那一份）
+  selections: Array<{ sourceId: string; name: string; targetId: string }>;
+  /// 留在原处的：列在句子里的名字（`Claude Desktop`）——目标那一级没有它的配置位置
   stays: string[];
   /// 有位置、但这份配置写不过去的（扫描时就知道：`Codex 不支持迁移字段 cwd`）：也留在原处，原因照实说
   cant: Array<{ agent: string; reason: string }>;
@@ -765,15 +661,11 @@ export type ScopeCellAt = (
   targetId: string,
 ) => { cell: McpCell; unsupportedField?: string | null } | undefined;
 
-/// 这一格写到目标那一级时落到哪一列：Claude Code 到用户级一律仅自己（用户级只有这一种）；到项目时按确认框里选的
-/// `仅自己 ｜ 团队共享`（不给就跟着原来那一格）；其余同列
-const destColumn = (column: string, toKey: string, claude?: ClaudeCell) => {
-  if (column !== CLAUDE_SELF && column !== CLAUDE_TEAM) return column;
-  if (toKey === "global") return CLAUDE_SELF;
-  return claude === undefined ? column : claude === "team" ? CLAUDE_TEAM : CLAUDE_SELF;
-};
-
-const writable = (location: McpLocation) => location.harnessId !== "weiboap";
+/// 去处里这一列写进去的那一处：Claude Code 在项目里写 `.mcp.json`（同各 agent 默认放项目文件，#492），
+/// 不写本地配置（勾了「不随仓库提交」时由调用方换成本地配置）
+const columnTarget = (targets: ReadonlyArray<McpLocation>, column: string) =>
+  targets.find((t) => mcpColumnOf(t.id) === column && !isClaudeLocal(t)) ??
+  targets.find((t) => mcpColumnOf(t.id) === column);
 
 /// 这一行在这边亮着的几份
 const litSources = (row: McpDomainRow, from: McpDomain, labelOf: (id: string) => string) =>
@@ -792,29 +684,21 @@ const cantReason = (
   return ownCellReason(at.cell) ?? unportableText(row.name, nameOf(source), at.unsupportedField);
 };
 
-/// `columns`：确认框「写进哪些 agent」里勾着的列（不给＝默认：这一行在用的，按 `destColumn` 落到目标那一级）
 export function scopeMovePlan(
   row: McpDomainRow,
   from: McpDomain,
   to: McpDomain,
   labelOf: (locationId: string) => string,
   nameOf: (location: McpLocation) => string,
-  claude?: ClaudeCell,
   cellAt?: ScopeCellAt,
-  columns?: ReadonlySet<string>,
 ): ScopeMove {
   const selections: ScopeMove["selections"] = [];
   const stays: string[] = [];
   const cant: ScopeMove["cant"] = [];
-  const lit = litSources(row, from, labelOf);
-  const destOf = (column: string) =>
-    to.targets.find((t) => writable(t) && mcpColumnOf(t.id) === column);
-  const own = (source: McpLocation) => destColumn(mcpColumnOf(source.id), to.key, claude);
-  const want = columns ?? new Set(lit.filter(writable).map(own));
-  for (const source of lit) {
-    // WeiboAP 的配置要到 WeiboAP 里改：写不进也删不掉，留在原处
-    const dest = writable(source) && want.has(own(source)) ? destOf(own(source)) : undefined;
-    // 没勾的、目标那一级没有的、两份落到同一处（项目里仅自己、团队共享都有）：只动第一份，另一份留着，不替用户丢掉
+  const destOf = (column: string) => columnTarget(to.targets, column);
+  for (const source of litSources(row, from, labelOf)) {
+    const dest = destOf(mcpColumnOf(source.id));
+    // 目标那一级没有的、两份落到同一处（项目里本地配置与 .mcp.json 都有）：只动第一份，另一份留着，不替用户丢掉
     if (dest === undefined || selections.some((sel) => sel.targetId === dest.id)) {
       stays.push(nameOf(source));
       continue;
@@ -827,115 +711,10 @@ export function scopeMovePlan(
     }
     selections.push({ sourceId: source.id, name: row.name, targetId: dest.id });
   }
-  // 多勾的：这一行在这边没有那一列，从现有的、能写过去的一份转写（新加的一份，移动时不删那一份）
-  for (const column of want) {
-    const dest = destOf(column);
-    if (dest === undefined || selections.some((sel) => sel.targetId === dest.id)) continue;
-    if (lit.some((source) => writable(source) && own(source) === column)) continue;
-    const base = lit.find(
-      (source) => writable(source) && cantReason(row, source, dest, nameOf, cellAt) === null,
-    );
-    if (base !== undefined)
-      selections.push({ sourceId: base.id, name: row.name, targetId: dest.id, keep: true });
-    else {
-      const first = lit.find(writable);
-      if (first !== undefined)
-        cant.push({
-          agent: nameOf(dest),
-          reason: cantReason(row, first, dest, nameOf, cellAt) ?? t("mcp.scope.cantWrite"),
-        });
-    }
-  }
   return { selections, stays, cant };
 }
 
-/// 确认框「写进哪些 agent」的一项：去处能写的一个配置位置（同自动同步页的目标菜单；spec 2026-09-30-mcp-config-scope R4）
-export interface ScopeAgentOption {
-  /// 列（`claude-code` / `claude-code:team` / `codex` …）：几个去处同一列算一项
-  id: string;
-  iconId: string;
-  label: string;
-  /// 去不了选中的生效范围：灰着、说原因（没选去处时都能勾）
-  blocked: string | null;
-}
-
-/// 「写进哪些 agent」：选中的去处里能写 MCP 的每个位置一项（顺序同表格列），这一行在用、却去不了的也列上灰着；
-/// `defaults` 是默认勾着的——和现在一致（这一行在用、去得了的）。没选去处时按现在所在的生效范围列
-export function scopeAgentOptions(
-  row: McpDomainRow,
-  from: McpDomain,
-  tos: ReadonlyArray<McpDomain>,
-  labelOf: (locationId: string) => string,
-  nameOf: (location: McpLocation) => string,
-  cellAt?: ScopeCellAt,
-): { options: ScopeAgentOption[]; defaults: string[] } {
-  const lit = litSources(row, from, labelOf);
-  // 还没选去处（或没改）：按这一行现在所在的生效范围列出能写的每个位置，勾着的是在用的——菜单不随去处跳
-  if (tos.length === 0) {
-    const here = new Map<string, McpLocation>();
-    for (const location of [...from.targets.filter(writable), ...lit])
-      if (!here.has(mcpColumnOf(location.id))) here.set(mcpColumnOf(location.id), location);
-    const options = [...here].map(([column, location]) => ({
-      id: column,
-      iconId: location.harnessId,
-      label: mcpLocationSentence(location),
-      blocked: writable(location) ? null : t("mcp.scope.weiboapOnly", { agent: "WeiboAP" }),
-    }));
-    const mine = new Set(lit.filter(writable).map((s) => mcpColumnOf(s.id)));
-    return {
-      options,
-      defaults: options.filter((o) => o.blocked === null && mine.has(o.id)).map((o) => o.id),
-    };
-  }
-  const toGlobal = tos.some((to) => to.key === "global");
-  const places = new Map<string, McpLocation>();
-  for (const location of [...tos.flatMap((to) => to.targets.filter(writable)), ...lit])
-    if (!places.has(mcpColumnOf(location.id))) places.set(mcpColumnOf(location.id), location);
-  const options = [...places].map(([column, location]) => {
-    const one = new Set([column]);
-    const went = tos.some(
-      (to) =>
-        scopeMovePlan(row, from, to, labelOf, nameOf, undefined, cellAt, one).selections.length > 0,
-    );
-    let blocked: string | null = null;
-    if (!went) {
-      const reach = tos.some((to) =>
-        to.targets.some((t) => writable(t) && mcpColumnOf(t.id) === column),
-      );
-      const firstCant = tos
-        .flatMap((to) => scopeMovePlan(row, from, to, labelOf, nameOf, undefined, cellAt, one).cant)
-        .find(() => true);
-      blocked = !writable(location)
-        ? t("mcp.scope.weiboapOnly", { agent: "WeiboAP" })
-        : !reach
-          ? column === CLAUDE_TEAM
-            ? t("mcp.blank.teamProjectOnly")
-            : toGlobal
-              ? t("mcp.scope.noUserLevel")
-              : t("mcp.scope.noProjectLevel")
-          : (firstCant?.reason ?? t("mcp.scope.cantWrite"));
-    }
-    return {
-      id: column,
-      iconId: location.harnessId,
-      label: mcpLocationSentence(location),
-      blocked,
-    };
-  });
-  const mine = new Set(
-    lit.filter(writable).map((s) => destColumn(mcpColumnOf(s.id), toGlobal ? "global" : "project")),
-  );
-  return {
-    options,
-    defaults: options.filter((o) => o.blocked === null && mine.has(o.id)).map((o) => o.id),
-  };
-}
-
-/// 移动但一份都不从这边挪（只勾了这一行在这边没有的 agent）：其实是加一份，句子、墨键按加一份说
-export const effectiveScopeMode = (mode: ScopeMode, plan: ScopeMove): ScopeMode =>
-  mode === "move" && plan.selections.every((sel) => sel.keep) ? "copy" : mode;
-
-/// 确认框里这个目标为什么不能选；能选时为 null
+/// 确认框里这个去处为什么不能选：`why` 整句（悬停、按下即说），`note` 名字后的短句（`已有同名的 filesystem`）；能选时为 null
 export function scopeMoveBlocked(
   row: McpDomainRow,
   plan: ScopeMove,
@@ -943,137 +722,83 @@ export function scopeMoveBlocked(
   to: McpDomain,
   toName: string,
   labelOf: (locationId: string) => string,
-): string | null {
-  if (to.key === from.key) return t("mcp.scope.alreadyIn", { place: toName });
+): { why: string; note: string } | null {
+  if (to.key === from.key) {
+    const here = t("mcp.scope.here");
+    return { why: here, note: here };
+  }
   const taken = to.rows.some(
     (r) =>
       r.name === row.name && to.targets.some((t) => cellViewOf(r, t.id, labelOf)?.dot === "linked"),
   );
-  if (taken) return t("mcp.scope.taken", { place: toName, name: row.name });
-  if (plan.selections.length === 0 && plan.cant.length > 0) return plan.cant[0].reason;
-  if (plan.selections.length === 0)
-    return plan.stays.length > 0
-      ? t(to.key === "global" ? "mcp.scope.agentsNoUserLevel" : "mcp.scope.agentsNoProjectLevel", {
-          agents: listText(plan.stays),
-        })
-      : t("mcp.scope.nothingToMove");
+  // English 不拿 User 当主语、也不写 in User：用户级写 `the User scope`
+  if (taken)
+    return {
+      why: t("mcp.scope.taken", { place: placeInSentence(to.key, toName), name: row.name }),
+      note: t("mcp.scope.takenNote", { name: row.name }),
+    };
+  if (plan.selections.length === 0 && plan.cant.length > 0)
+    return { why: plan.cant[0].reason, note: plan.cant[0].reason };
+  if (plan.selections.length === 0) {
+    if (plan.stays.length === 0) {
+      const nothing = t("mcp.scope.nothingToMove");
+      return { why: nothing, note: nothing };
+    }
+    const user = to.key === "global";
+    return {
+      why: t(user ? "mcp.scope.agentsNoUserLevel" : "mcp.scope.agentsNoProjectLevel", {
+        agents: listText(plan.stays),
+      }),
+      note: t(user ? "mcp.scope.noUserLevel" : "mcp.scope.noProjectLevel"),
+    };
+  }
   return null;
 }
 
-/// 句子里的 agent 名：Claude Code 不分格（格在另一句里说）
-const agentWord = (l: McpLocation) =>
-  l.harnessId === "claude-code" ? "Claude Code" : mcpLocationSentence(l);
-
-/// 确认框里的后果（灰字，一句一行）：哪些 agent 写过去、原处删不删、哪些留在原处，动到团队共享时说队友那边
-export function scopeChangeText(
-  mode: ScopeMode,
-  plan: ScopeMove,
-  locationOf: (id: string) => McpLocation | undefined,
-  toName: string,
-  fromName: string,
-): string[] {
-  const agents = listText([
-    ...new Set(
-      plan.selections.flatMap((sel) => {
-        const l = locationOf(sel.targetId);
-        return l ? [agentWord(l)] : [];
-      }),
-    ),
-  ]);
-  const stays = listText(plan.stays);
-  const lines = [
-    mode === "move"
-      ? t("mcp.scope.consMove", { agents, place: toName, from: fromName })
-      : t("mcp.scope.consAdd", { agents, place: toName, from: fromName }),
-  ];
-  if (plan.stays.length > 0)
-    lines.push(
-      mode === "move"
-        ? t("mcp.scope.consStays", { agents: stays, from: fromName })
-        : t("mcp.scope.consNotAdded", { agents: stays }),
-    );
-  for (const c of plan.cant)
-    lines.push(
-      mode === "move"
-        ? t("mcp.scope.consCantMove", { agent: c.agent, reason: c.reason, from: fromName })
-        : t("mcp.scope.consCantAdd", { agent: c.agent, reason: c.reason }),
-    );
-  const team = (ids: string[]) => ids.some((id) => mcpColumnOf(id) === CLAUDE_TEAM);
-  if (team(plan.selections.map((sel) => sel.targetId)))
-    lines.push(t("mcp.scope.consTeamWrite", { place: toName, gained: teamGained() }));
-  else if (mode === "move" && team(plan.selections.map((sel) => sel.sourceId)))
-    lines.push(t("mcp.scope.consTeamDrop", { from: fromName, lost: teamLost() }));
-  return lines;
+/// 整行哪儿都去不了（第 9 节第 4 条）：确认框里每个别的去处都去不了时，生效范围格的 `修改` 禁用、悬停与按下说这一句，
+/// 不打开一个全灰的弹窗。这一行在用户级、只在没有项目级的 agent 里（Claude Desktop）时说
+/// `Claude Desktop 没有项目级的配置，github 无法移到项目`；别的情形说第一个去处的原因。
+/// `blocked` 按列表顺序给每个别的去处的原因（能去为 null）；一个能去的都没有才返回原因
+export function scopeRowBlocked(
+  row: McpDomainRow,
+  from: McpDomain,
+  blocked: ReadonlyArray<{ key: string; why: string | null; noLevel: string[] }>,
+): string | null {
+  const others = blocked.filter((b) => b.key !== from.key);
+  if (others.length === 0 || others.some((b) => b.why === null)) return null;
+  // 只在没有项目级的 agent 里（Claude Desktop）：有配置位置的项目都因此去不了（别的项目本来就没有能写 MCP 的位置）
+  const agents = others.find((b) => b.key !== "global" && b.noLevel.length > 0)?.noLevel ?? [];
+  if (from.key === "global" && agents.length > 0)
+    return tn("mcp.scope.rowNoProject", agents.length, {
+      agents: listText(agents),
+      name: row.name,
+    });
+  return others[0].why;
 }
 
-/// 做完之后提示条接的一句：移到用户级＝所有项目都能用；移到项目＝只在那里；复制＝那里也能用；留下的照实说
-export function scopeMovedTrail(
-  mode: ScopeMode,
-  toKey: string,
-  toName: string,
-  fromName: string,
-  stays: string[],
-): string[] {
-  const out = [
-    toKey === "global"
-      ? t("mcp.scope.trailAllProjects")
-      : mode === "move"
-        ? t("mcp.scope.trailOnly", { place: toName })
-        : t("mcp.scope.trailAlso", { place: toName }),
-  ];
-  const names = listText(stays);
-  if (stays.length > 0)
-    out.push(
-      mode === "move"
-        ? t("mcp.scope.trailStays", { agents: names, from: fromName })
-        : t("mcp.scope.trailNotAdded", { agents: names }),
-    );
-  return out;
+/// 确认框里选中那一项名字后「!」的一句：留在原处的那几家——目标那一级没有它的配置位置的与写不过去的（`cant`）并进
+/// 同一句 `Claude Desktop、Codex 那份留在用户级。`，写不过去的原因另见 `scopeCantNotes`；都写得过去时没有这一句
+export function scopeStaysText(plan: ScopeMove, fromName: string): string | undefined {
+  const stays = scopeStaying(plan);
+  return stays.length > 0
+    ? tn("mcp.scope.consStays", stays.length, { agents: listText(stays), from: fromName })
+    : undefined;
 }
 
-// ===== 多个去处（2026-09-30 产品负责人：「生效范围是不是应该支持多选」——只在几个项目里用、不要全局）=====
+/// 留在原处的那几家：目标那一级没有它的配置位置的，与写不过去的（确认框与做完的提示条说同一份名单）
+export const scopeStaying = (plan: ScopeMove): string[] => [
+  ...new Set([...plan.stays, ...plan.cant.map((c) => c.agent)]),
+];
 
-/// 确认框里选的是什么（2026-09-30 产品负责人：「所有项目（用户级）｜ 只在这些项目」单选 + 项目勾选）：
-/// - 所有项目：这一行在用户级＝没改；在项目＝移到用户级
-/// - 只在这些项目：勾着这一行现在所在的项目＝在别的勾上的项目**加一份**（原来的「复制」），没勾它＝**移到**勾上的项目；
-///   一个都没勾、或只勾着它自己＝没改
-export type ScopeIntent = { mode: ScopeMode; targets: string[] } | { blocked: string };
-
-export function scopeIntent(
-  fromKey: string,
-  all: boolean,
-  projects: ReadonlyArray<string>,
-): ScopeIntent {
-  if (all)
-    return fromKey === "global" ? { blocked: noChange() } : { mode: "move", targets: ["global"] };
-  if (projects.length === 0) return { blocked: t("mcp.scope.noProject") };
-  const targets = projects.filter((k) => k !== fromKey);
-  if (targets.length === 0) return { blocked: noChange() };
-  return { mode: projects.includes(fromKey) ? "copy" : "move", targets };
+/// 写不过去的原因（`Codex 不支持迁移字段 cwd` 那一类，补上句号）：跟在「!」里留在原处那一句后面，同一句只说一次
+export function scopeCantNotes(plan: ScopeMove): string[] {
+  return [...new Set(plan.cant.map((c) => asSentence(c.reason)))];
 }
 
-/// 没改的时候墨键上的字
-export const noChange = () => t("mcp.scope.noChange");
-
-/// 几个去处在句子里的写法：至多两个写名字（`CardBox、weibo_assistant`），多了写 `3 个项目`
-export function scopeTargetsLabel(names: ReadonlyArray<string>): string {
-  return names.length <= 2 ? listText(names) : tn("mcp.scope.projectsCount", names.length);
-}
-
-/// 几个去处的计划并成一份：写进每个去处的都算；留在原处 / 写不过去的，只算一个去处都没去成的那几份
-/// （移动时去成了任何一处，这边那份就删掉）
-export function mergeScopePlans(
-  plans: ReadonlyArray<ScopeMove>,
-  nameOfSource: (sourceId: string) => string,
-): ScopeMove {
-  const selections = plans.flatMap((p) => p.selections);
-  // 新加的一份（`keep`）用的底子不算「去了」：它自己那一格没勾时照样留在原处
-  const went = new Set(
-    selections.filter((sel) => !sel.keep).map((sel) => nameOfSource(sel.sourceId)),
-  );
-  const stays = [...new Set(plans.flatMap((p) => p.stays))].filter((n) => !went.has(n));
-  const cant: ScopeMove["cant"] = [];
-  for (const c of plans.flatMap((p) => p.cant))
-    if (!went.has(c.agent) && !cant.some((x) => x.agent === c.agent)) cant.push(c);
-  return { selections, stays, cant };
+/// 做完之后提示条接的一句：只接做完才确定的事——留在原处的那几家（`Claude Desktop 那份留在用户级`）。
+/// 「只在 X 里能用了」不写：弹窗里已经说过（#498 第二版画板第 3 节）
+export function scopeMovedTrail(fromName: string, stays: string[]): string[] {
+  return stays.length > 0
+    ? [tn("mcp.scope.trailStays", stays.length, { agents: listText(stays), from: fromName })]
+    : [];
 }

@@ -31,6 +31,7 @@ import {
   keyHintTip,
   keyTrackedNote,
   mcpKeyHint,
+  mcpKeyHintClaude,
   mcpTrackedFiles,
   mcpOrigin,
   mcpRowView,
@@ -43,12 +44,15 @@ import {
   parseGithubLink,
   pickAllState,
   pickHeader,
+  pickNotice,
   pickOrder,
+  placeNotice,
   placeholderFields,
   sameNote,
   skillInstallBlock,
   skillPlanPending,
   skillInstalledToast,
+  skillUndoFailure,
   skillNameOf,
   skillRowView,
   takenAgents,
@@ -237,7 +241,7 @@ const check = (
   ...extra,
 });
 
-test("MCP 勾选行后面那一句：写不过去的不能勾、就地说原因；部分的能勾、说只写哪几个；Desktop 勾上才说生效时机", () => {
+test("MCP 勾选行后面那一句：写不过去的不能勾、就地说原因；部分的能勾、名字后「!」说只写哪几个（#512）；Desktop 勾上才说生效时机", () => {
   const blocked = mcpRowView(
     check("codex", "blocked", { reason: "Codex 里已经有一个不一样的 brave-search" }),
     true,
@@ -248,8 +252,16 @@ test("MCP 勾选行后面那一句：写不过去的不能勾、就地说原因�
   const reason =
     "只写 filesystem · github 是远程服务器，要在 Claude Desktop 自己的「连接器」里添加";
   const partial = check(CLAUDE_DESKTOP, "partial", { reason, note: "重启 Claude 桌面应用后生效" });
-  assert.deepEqual(mcpRowView(partial, false), { note: reason });
-  assert.deepEqual(mcpRowView(partial, true), { note: `${reason} · 重启 Claude 桌面应用后生效` });
+  // 部分写不过去：行后不写小字，名字后一枚「!」——短词 `部分无法添加`，提示框一句一行、各带句号
+  const mark = {
+    label: "部分无法添加",
+    lines: [
+      "只写 filesystem。",
+      "github 是远程服务器，要在 Claude Desktop 自己的「连接器」里添加。",
+    ],
+  };
+  assert.deepEqual(mcpRowView(partial, false), { mark });
+  assert.deepEqual(mcpRowView(partial, true), { note: "重启 Claude 桌面应用后生效", mark });
 
   const desktop = check(CLAUDE_DESKTOP, "ok", { note: "重启 Claude 桌面应用后生效" });
   assert.deepEqual(mcpRowView(desktop, true), { note: "重启 Claude 桌面应用后生效" });
@@ -401,6 +413,20 @@ test("MCP 不可点：必填的空着、一个 agent 没勾、没名字、勾上
   );
   // 选填的空着不拦
   assert.equal(mcpInstallBlock({ ...base, fields: [{ ...field, required: false }] }), null);
+  // 填的值里自己带 `${…}`：写进去会被当成变量，同 core 的规则拦住（#428），选填的也拦
+  assert.equal(
+    mcpInstallBlock({ ...base, values: { BRAVE_API_KEY: "${MY_TOKEN}" } }),
+    "BRAVE_API_KEY 的值里有 ${…}，写入后会被当成变量",
+  );
+  assert.equal(
+    mcpInstallBlock({
+      ...base,
+      fields: [{ ...field, required: false }],
+      values: { BRAVE_API_KEY: "Bearer ${X}" },
+    }),
+    "BRAVE_API_KEY 的值里有 ${…}，写入后会被当成变量",
+  );
+  assert.equal(mcpInstallBlock({ ...base, values: { BRAVE_API_KEY: "$X {Y}" } }), null);
 });
 
 // ───────── 从链接安装 ─────────
@@ -459,8 +485,8 @@ test("从链接安装的几句：认出一行、列表表头、主动作、在 G
     skills: Array.from({ length: 17 }, (_, i) => ({ name: `s${i}`, path: `skills/s${i}` })),
   };
   assert.equal(foundLine(resolved), "anthropics/skills · main · 找到 17 个 skill");
-  assert.equal(foundLine({ ...resolved, skills: [] }), "anthropics/skills · main · 里面没有 skill");
-  assert.equal(pickHeader(17, 3), "装哪几个 · 17 个里选了 3");
+  assert.equal(foundLine({ ...resolved, skills: [] }), "anthropics/skills · main · 没有找到 skill");
+  assert.equal(pickHeader(17, 3), "17 个里选了 3");
   assert.equal(installLabel(1), "安装");
   assert.equal(installLabel(3), "安装 3 个");
   assert.equal(
@@ -495,7 +521,7 @@ test("#320 粘贴配置的错误行：后端的一句已以「第 N 行：」开
 });
 
 test("粘贴 MCP 配置的几句：表头、主动作、第几行错、连接方式", () => {
-  assert.equal(jsonHeader(2, 2), "认出 2 个 · 已选 2");
+  assert.equal(jsonHeader(2, 2), "2 个 · 已选 2");
   assert.equal(addLabel(2), "添加 2 个");
   assert.equal(parseErrorLine({ line: null, message: "认不出这段配置" }), "认不出这段配置");
   assert.equal(connectionText(github), "在线服务 · https://api.githubcopilot.com/mcp/");
@@ -505,7 +531,7 @@ test("粘贴 MCP 配置的几句：表头、主动作、第几行错、连接方
   );
 });
 
-test("要填的：只有空着的 ${…} 占位时才有；同名只列一次，像密钥的遮住", () => {
+test("要填的：只有空着的 ${…} 占位时才有；同名只列一次，像 API Key 的遮住", () => {
   assert.deepEqual(placeholderFields([{ ...filesystem, env: {} }]), []);
   const fields = placeholderFields([github, filesystem]);
   assert.deepEqual(
@@ -516,7 +542,7 @@ test("要填的：只有空着的 ${…} 占位时才有；同名只列一次，
     ],
   );
   assert.ok(fields.every((f) => f.required));
-  assert.equal(fieldTag({ required: true, secret: true }), "必填 · 密钥");
+  assert.equal(fieldTag({ required: true, secret: true }), "必填 · API Key");
   assert.equal(fieldTag({ required: true, secret: false }), "必填");
   assert.equal(fieldTag({ required: false, secret: false }), "选填");
 });
@@ -737,6 +763,129 @@ test("M14 装之前：那里已有同名 skill 的 agent 不能勾，名字后�
   assert.deepEqual(takenAgents(dirs, ["pdf", "docx"]), []);
 });
 
+test("#511 本地已有内容不同的同名：勾选行照常能勾、名字后一句风险提醒；不能替换的照旧不能勾", () => {
+  const dirs: AgentDir[] = [
+    {
+      harnessId: "claude-code",
+      dir: "/Users/you/.claude/skills",
+      chosen: true,
+      taken: [],
+      replaces: ["pdf", "docx"],
+    },
+    { harnessId: "trae", dir: "/Users/you/.trae/skills", chosen: true, taken: ["pdf"] },
+  ];
+  assert.deepEqual(skillRowView(dirs, "claude-code", ["pdf"]), {
+    warn: "已经有 pdf，内容不同，将被覆盖",
+  });
+  assert.deepEqual(skillRowView(dirs, "claude-code", ["pdf", "docx", "xlsx"]), {
+    warn: "已经有 pdf、docx，内容不同，将被覆盖",
+  });
+  assert.equal(skillRowView(dirs, "trae", ["pdf"]).disabledReason, "已有同名的 pdf，不会覆盖");
+  assert.deepEqual(takenAgents(dirs, ["pdf"]), ["trae"], "能替换的不算被占：照样交给后端");
+});
+
+test("#552 要被替换的那份有别家的软链接指向它：风险提醒里点名它们；跟着走的那一家照常能勾", () => {
+  const agents = [
+    { id: "claude-code", name: "Claude Code" },
+    { id: "trae", name: "Trae" },
+    { id: "cursor", name: "Cursor" },
+  ];
+  const dirs: AgentDir[] = [
+    {
+      harnessId: "claude-code",
+      dir: "/Users/you/.claude/skills",
+      chosen: false,
+      taken: [],
+      replaces: ["pdf", "docx"],
+      linkedBy: { pdf: ["trae"], docx: ["trae", "cursor"] },
+    },
+    { harnessId: "trae", dir: "/Users/you/.trae/skills", chosen: false, taken: [], has: ["pdf"] },
+  ];
+  assert.deepEqual(skillRowView(dirs, "claude-code", ["pdf"], agents), {
+    warn: "已经有 pdf，内容不同，将被覆盖；Trae 的软链接指向它，覆盖后都将使用新版",
+  });
+  assert.deepEqual(skillRowView(dirs, "claude-code", ["pdf", "docx"], agents), {
+    warn: "已经有 pdf、docx，内容不同，将被覆盖；Trae、Cursor 的软链接指向它，覆盖后都将使用新版",
+  });
+  assert.deepEqual(skillRowView(dirs, "trae", ["pdf"], agents), {});
+  assert.deepEqual(takenAgents(dirs, ["pdf"]), []);
+});
+
+test("#511 落点那一句：内容不同是风险提醒（有软链接指向它时另起一句后果），内容相同一句灰字，拒绝的照旧", () => {
+  const agents = [
+    { id: "claude-code", name: "Claude Code" },
+    { id: "codex", name: "Codex" },
+  ];
+  const base = { name: "pdf", dest: "/Users/you/.agents/skills/pdf", blocked: null };
+  const risk = placeNotice(
+    { ...base, overwrites: true, linkedBy: ["claude-code", "codex"] },
+    "用户级的通用仓库",
+    agents,
+  );
+  assert.equal(risk?.tone, "risk");
+  assert.equal(risk?.text, "用户级的通用仓库里已经有 pdf，内容不同，安装后将被覆盖");
+  assert.equal(risk?.consequence, "Claude Code、Codex 的软链接指向这里，覆盖后都将使用新版");
+  assert.equal(
+    placeNotice({ ...base, overwrites: true }, "用户级的通用仓库", agents)?.consequence,
+    undefined,
+  );
+  const same = placeNotice({ ...base, same: true }, "CardBox 的通用仓库", agents);
+  assert.deepEqual(same, {
+    tone: "same",
+    text: "CardBox 的通用仓库里已经有 pdf，内容相同",
+    path: base.dest,
+  });
+  assert.equal(
+    placeNotice({ ...base, blocked: "用户级的通用仓库里已经有 pdf" }, "x", agents)?.tone,
+    "blocked",
+  );
+  assert.equal(placeNotice(base, "x", agents), null);
+});
+
+test("#511 勾选列表那一句：落点与勾着的 agent 里会被覆盖的几处连成一句；只勾着的才算；同一份一句灰字", () => {
+  const agents = [{ id: "claude-code", name: "Claude Code" }];
+  const dirs: AgentDir[] = [
+    { harnessId: "claude-code", dir: "/c", chosen: true, taken: [], replaces: ["docx", "pdf"] },
+  ];
+  const store = "用户级的通用仓库";
+  assert.deepEqual(
+    pickNotice({ name: "pdf", overwrites: true }, store, dirs, ["claude-code"], agents),
+    {
+      tone: "risk",
+      text: "用户级的通用仓库、Claude Code 里已经有，内容不同，将被覆盖",
+    },
+  );
+  assert.deepEqual(pickNotice({ name: "docx" }, store, dirs, ["claude-code"], agents), {
+    tone: "risk",
+    text: "Claude Code 里已经有，内容不同，将被覆盖",
+  });
+  assert.equal(
+    pickNotice({ name: "docx" }, store, dirs, [], agents),
+    null,
+    "没勾 Claude Code：不覆盖它",
+  );
+  assert.deepEqual(pickNotice({ name: "xlsx", same: true }, store, dirs, [], agents), {
+    tone: "same",
+    text: "用户级的通用仓库里已经有，内容相同",
+  });
+  assert.equal(pickNotice(undefined, store, dirs, [], agents), null);
+});
+
+test("#511 装完那一窗：替换了原有同名文件夹时成功句后接一段", () => {
+  const one = skillInstalledToast({ ...outcome(["pdf"]), replaced: 1 });
+  assert.deepEqual(one.trail, ["替换了原来那份"]);
+  const two = skillInstalledToast({ ...outcome(["pdf", "docx"]), replaced: 2 });
+  assert.deepEqual(two.trail, ["替换了原来的 2 份"]);
+  assert.equal(skillInstalledToast(outcome(["pdf"])).trail, undefined);
+  // 部分失败、有没链上的也说：用户要知道有东西被换走、可以撤销
+  const partial = skillInstalledToast({
+    ...outcome(["pdf"], {}, [{ harnessId: "trae", name: "pdf", reason: "已有同名的 skill" }]),
+    replaced: 1,
+  });
+  assert.equal(partial.kind, "partial");
+  assert.deepEqual(partial.trail, ["替换了原来那份"]);
+});
+
 const entry = (
   name: string,
   targetId: string,
@@ -773,6 +922,15 @@ test("加 MCP 之后（#276）：✓ 已加到 [图标…] brave-search，Deskto
   assert.deepEqual(
     t.agents.map((a) => a.id),
     ["claude-code", "codex", CLAUDE_DESKTOP],
+  );
+  // Claude Code 与 Claude 桌面应用同一枚星形：各挂列头那枚角标，Codex 不挂（#500，同 MCP 页的提示条）
+  assert.deepEqual(
+    t.agents.map((a) => [a.id, a.badge]),
+    [
+      ["claude-code", "terminal"],
+      ["codex", undefined],
+      [CLAUDE_DESKTOP, "monitor"],
+    ],
   );
   assert.deepEqual(t.trail, ["重启 Claude 桌面应用后生效"]);
   assert.equal(t.reason, undefined);
@@ -823,6 +981,34 @@ test("加 MCP 之后（#276）：✓ 已加到 [图标…] brave-search，Deskto
     none.agents.map((a) => a.id),
     ["codex"],
   );
+  // 写入时被拒（core 记 failed，#428）：一处都没写成，旁边已有一样的跳过也不算成功
+  const REFUSED = "GITHUB_TOKEN 的值里有 ${…}，写入后会被当成变量";
+  const refused = mcpInstalledToast(
+    {
+      entries: [
+        entry("github", "global::claude-code", "failed", REFUSED),
+        entry("github", "global::cursor", "skipped", "已有一样的定义，跳过"),
+      ],
+      undoId: null,
+    },
+    checks,
+    [CC, CURSOR],
+    "global",
+  );
+  assert.equal(refused.kind, "cannot");
+  assert.deepEqual(refused.names, ["github"]);
+  assert.equal(refused.reason, REFUSED);
+  // 全是已有一样的跳过：照旧不算失败
+  const same = mcpInstalledToast(
+    {
+      entries: [entry("github", "global::cursor", "skipped", "已有一样的定义，跳过")],
+      undoId: null,
+    },
+    checks,
+    [CURSOR],
+    "global",
+  );
+  assert.equal(same.kind, "success");
 });
 
 test("从链接安装的列表：能装的排前面、装过的沉底，各自保持先后；全选只看能装的（空框 / 半选 / 勾）", () => {
@@ -843,7 +1029,12 @@ test("从链接安装的列表：能装的排前面、装过的沉底，各自�
 test("全选那一行：三态框、钉在顶上、个数；都装过了时灰着说原因", async () => {
   const { render } = await import("./ui-render.ts");
   const { PickRow } = await import("../src/market/InstallParts.tsx");
-  const base = { label: "全部可装的", name: "全部可装的", onChange: () => undefined, pinned: true };
+  const base = {
+    label: "全部可安装的",
+    name: "全部可安装的",
+    onChange: () => undefined,
+    pinned: true,
+  };
   const mixed = render(PickRow, { ...base, checked: "mixed" as const, detail: "12 个" });
   assert.match(mixed, /class="install-pick is-pinned"/);
   assert.match(mixed, /aria-checked="mixed"/);
@@ -893,7 +1084,7 @@ test("MCP 勾选行：主句只说结果，无法保留的字段名进第二层�
   assert.match(ok.path ?? "", /\.codex\/config\.toml$/);
 });
 
-test("密钥提醒（S19）：只有「第一次暴露进仓库」才出「同时加进 .gitignore」；没勾、写不过去的不算", async () => {
+test("API Key 提醒（S19、#492）：只有「第一次暴露进仓库」才出「不随仓库提交」；没勾、写不过去的不算", async () => {
   const remind = (id: string, line: string, extra: Partial<McpTargetCheck> = {}) =>
     check(id, "ok", { keyHint: "remind", gitignoreLine: line, ...extra });
   const cases: [McpTargetCheck["keyHint"], boolean][] = [
@@ -919,35 +1110,38 @@ test("密钥提醒（S19）：只有「第一次暴露进仓库」才出「同�
   );
   // 检查还没回来：先不出
   assert.deepEqual(mcpKeyHint(null, ["cursor"]), []);
-  // Claude Code 仅自己（quiet）不算；团队共享与 Cursor 都要提醒时按检查结果的先后列两个文件
-  assert.deepEqual(
-    mcpKeyHint(
-      [check("claude-code", "ok"), remind("cursor", ".cursor/mcp.json")],
-      ["claude-code", "cursor"],
+  // Claude Code 不在 .gitignore 的文件里（勾上改存到本地配置，#492）：另有一问
+  const checks = [remind("claude-code", "/.mcp.json"), remind("cursor", ".cursor/mcp.json")];
+  const both = mcpKeyHint(checks, ["claude-code", "cursor"]);
+  assert.deepEqual(both, [".cursor/mcp.json"]);
+  assert.equal(mcpKeyHintClaude(checks, ["claude-code", "cursor"]), true);
+  assert.equal(mcpKeyHintClaude(checks, ["cursor"]), false, "没勾 Claude Code");
+  assert.equal(mcpKeyHintClaude([check("claude-code", "ok")], ["claude-code"]), false);
+  // .mcp.json 已被跟踪的 Claude Code 也给勾选：改写本地配置挡得住（#495 审查 D5）
+  assert.equal(
+    mcpKeyHintClaude(
+      [remind("claude-code", "/.mcp.json", { keyHint: "tracked" })],
+      ["claude-code"],
     ),
-    [".cursor/mcp.json"],
+    true,
   );
-  const both = mcpKeyHint(
-    [remind("claude-code", "/.mcp.json"), remind("cursor", ".cursor/mcp.json")],
-    ["claude-code", "cursor"],
-  );
-  assert.deepEqual(both, ["/.mcp.json", ".cursor/mcp.json"]);
-  // 写进 .gitignore 的是锚在项目根的 `/.mcp.json`；提示框里列文件时去掉开头的 `/`，读着像相对路径
 
-  // 提示框：哪几个文件在仓库里、不加会怎样、勾上在哪个项目的 .gitignore 里加几行
+  // 提示框：不勾会怎样、勾上各家怎么处理（Claude Code 改存本地配置，别的文件加进项目的 .gitignore）
+  const HEAD = "不勾的话，API Key 等敏感信息会随下一次提交进仓库。";
   assert.equal(
-    keyHintTip(both, "sophia"),
-    ".mcp.json、.cursor/mcp.json 在 git 仓库里，不加的话，密钥会随下一次提交进仓库。勾上就在 sophia 的 .gitignore 里加这几行，只留在你这台电脑上",
+    keyHintTip(both, "sophia", true),
+    `${HEAD}勾上就只留在这台电脑上：Claude Code 改存到本地配置，.cursor/mcp.json 加进 sophia 的 .gitignore`,
   );
   assert.equal(
-    keyHintTip(["/.mcp.json"], "我的项目"),
-    ".mcp.json 在 git 仓库里，不加的话，密钥会随下一次提交进仓库。勾上就在我的项目的 .gitignore 里加这一行，只留在你这台电脑上",
+    keyHintTip(both, "我的项目"),
+    `${HEAD}勾上就把 .cursor/mcp.json 加进我的项目的 .gitignore，只留在这台电脑上`,
   );
+  assert.equal(keyHintTip([], "sophia", true), `${HEAD}勾上就改存到本地配置，只留在这台电脑上`);
 
   // 没有灰字句；勾选行默认不勾，解释在提示框里
   const { render } = await import("./ui-render.ts");
   const { KeyHintBlock } = await import("../src/market/InstallParts.tsx");
-  const tip = keyHintTip(both, "sophia");
+  const tip = keyHintTip(both, "sophia", true);
   const html = render(KeyHintBlock, {
     checked: false,
     onChange: () => undefined,
@@ -959,9 +1153,9 @@ test("密钥提醒（S19）：只有「第一次暴露进仓库」才出「同�
   assert.match(html, /role="checkbox" aria-checked="false"/);
   // 表单里附加的一个选项：勾选行小档（名字 13，跟着「要填的」的小字走）
   assert.match(html, /class="ss-checkrow ss-checkrow--small"/);
-  assert.match(html, /同时加进 \.gitignore/);
+  assert.match(html, /不随仓库提交/);
   assert.match(html, /role="tooltip"/);
-  assert.ok(html.includes("勾上就在 sophia 的 .gitignore 里加这几行"));
+  assert.ok(html.includes("Claude Code 改存到本地配置"));
   assert.match(
     render(KeyHintBlock, { checked: true, onChange: () => undefined, tip, tracked: null }),
     /aria-checked="true"/,
@@ -976,12 +1170,12 @@ test("密钥提醒（S19）：只有「第一次暴露进仓库」才出「同�
     footer: "＠勾选",
   });
   assert.ok(
-    fields.indexOf("密钥只保存在所选 agent 中，Sophia 不保留") < fields.indexOf("＠勾选"),
+    fields.indexOf("API Key 只保存在所选 agent 中，Sophia 不保留") < fields.indexOf("＠勾选"),
     "勾选在说明句下面",
   );
 });
 
-test("勾了「同时加进 .gitignore」却没写成：仍是成功一行，原因接在后面", () => {
+test("勾了「不随仓库提交」却没加进 .gitignore：仍是成功一行，原因接在后面", () => {
   const FAIL = "没能加进 .gitignore：没有写入权限，没动";
   const t = mcpInstalledToast(
     {
@@ -1025,19 +1219,21 @@ test("勾了「同时加进 .gitignore」却没写成：仍是成功一行，原
   assert.equal(both.reason, `${NOTE} · ${FAIL}`);
 });
 
-test("密钥提醒：目标文件已被 git 跟踪（加进 .gitignore 也挡不住）——不出勾选，换成一句说明", async () => {
+test("API Key 提醒：目标文件已被 git 跟踪（加进 .gitignore 也挡不住）——不出勾选，换成一句说明", async () => {
   const tracked = (id: string, line: string, extra: Partial<McpTargetCheck> = {}) =>
     check(id, "ok", { keyHint: "tracked", gitignoreLine: line, ...extra });
-  assert.deepEqual(mcpTrackedFiles([tracked("claude-code", "/.mcp.json")], ["claude-code"]), [
-    "/.mcp.json",
+  assert.deepEqual(mcpTrackedFiles([tracked("cursor", ".cursor/mcp.json")], ["cursor"]), [
+    ".cursor/mcp.json",
   ]);
+  // Claude Code 的 .mcp.json 被跟踪：不在这一句里，给的是勾选（改写本地配置，#495 审查 D5）
+  assert.deepEqual(mcpTrackedFiles([tracked("claude-code", "/.mcp.json")], ["claude-code"]), []);
   // 没勾、写不过去、检查没回来、不是 tracked 的：不算
-  assert.deepEqual(mcpTrackedFiles([tracked("claude-code", "/.mcp.json")], []), []);
+  assert.deepEqual(mcpTrackedFiles([tracked("cursor", ".cursor/mcp.json")], []), []);
   assert.deepEqual(
-    mcpTrackedFiles([tracked("claude-code", "/.mcp.json", { status: "blocked" })], ["claude-code"]),
+    mcpTrackedFiles([tracked("cursor", ".cursor/mcp.json", { status: "blocked" })], ["cursor"]),
     [],
   );
-  assert.deepEqual(mcpTrackedFiles(null, ["claude-code"]), []);
+  assert.deepEqual(mcpTrackedFiles(null, ["cursor"]), []);
   assert.deepEqual(
     mcpTrackedFiles(
       [check("cursor", "ok", { keyHint: "remind", gitignoreLine: ".cursor/mcp.json" })],
@@ -1045,22 +1241,16 @@ test("密钥提醒：目标文件已被 git 跟踪（加进 .gitignore 也挡不
     ),
     [],
   );
-  // 一个文件不点名；多个写出是哪几个（去掉开头的 `/`）
-  assert.equal(keyTrackedNote(["/.mcp.json"]), "这个文件已在仓库里，密钥会随下一次提交上去");
+  // 一律写出是哪几个文件（去掉开头的 `/`）：这一句在「!」的提示框里，「这个文件」指不清（#512）；句子的单复数跟着文件数
+  assert.equal(
+    keyTrackedNote(["/.mcp.json"]),
+    ".mcp.json 已在仓库里，API Key 等敏感信息会随下一次提交上去",
+  );
   assert.equal(
     keyTrackedNote(["/.mcp.json", ".cursor/mcp.json"]),
-    ".mcp.json、.cursor/mcp.json 已在仓库里，密钥会随下一次提交上去",
+    ".mcp.json、.cursor/mcp.json 已在仓库里，API Key 等敏感信息会随下一次提交上去",
   );
-  // 和勾选同时出现：一个文件也点名（不然「这个文件」读着像在说全部）；句子的单复数跟着文件数
-  assert.equal(
-    keyTrackedNote(["/.mcp.json"], true),
-    ".mcp.json 已在仓库里，密钥会随下一次提交上去",
-  );
-  assert.equal(
-    keyTrackedNote(["/.mcp.json", ".cursor/mcp.json"], true),
-    ".mcp.json、.cursor/mcp.json 已在仓库里，密钥会随下一次提交上去",
-  );
-  // 在原来勾选的位置：现成的灰字一句，没有勾选框
+  // 在原来勾选的位置：一枚「!」说明记号键（#512 对齐 #498），短词 `含 API Key`，那一句（补上句号）进提示框与读屏名
   const { render } = await import("./ui-render.ts");
   const { KeyHintBlock } = await import("../src/market/InstallParts.tsx");
   const note = keyTrackedNote(["/.mcp.json"]);
@@ -1070,17 +1260,27 @@ test("密钥提醒：目标文件已被 git 跟踪（加进 .gitignore 也挡不
     tip: null,
     tracked: note,
   });
-  assert.match(only, /class="ss-note"/);
-  assert.ok(only.includes("这个文件已在仓库里，密钥会随下一次提交上去"));
+  const sentence = ".mcp.json 已在仓库里，API Key 等敏感信息会随下一次提交上去。";
+  assert.doesNotMatch(only, /class="ss-note"/);
+  assert.match(only, /class="install-keyhint-mark"><span class="ss-tipwrap is-explain"><button type="button" class="ss-hintmark ss-hintmark--warn has-label"/);
+  assert.ok(only.includes(`aria-label="${sentence}"`));
+  assert.match(only, /class="ss-hintmark__label">含 API Key</);
   assert.doesNotMatch(only, /role="checkbox"/);
-  // 有要提醒的另一个文件时：勾选照出，说明在它下面
+  // 有要提醒的另一个文件时：勾选照出，记号跟在勾选行名字后、在行这颗键外面（不套按钮），勾选行一并念出那一句
   const both = render(KeyHintBlock, {
     checked: false,
     onChange: () => undefined,
     tip: keyHintTip([".cursor/mcp.json"], "sophia"),
     tracked: note,
   });
-  assert.ok(both.indexOf('role="checkbox"') < both.indexOf('class="ss-note"'));
+  assert.doesNotMatch(both, /class="ss-note"/);
+  const row = both.slice(both.indexOf('role="checkbox"'), both.indexOf("</button>"));
+  assert.doesNotMatch(row, /ss-hintmark/);
+  assert.match(both, /<span class="ss-checkrow__after"><span class="ss-tipwrap is-explain"><button[^>]*class="ss-hintmark ss-hintmark--warn/);
+  const described = /role="checkbox" aria-checked="false" aria-describedby="([^"]+)"/.exec(both);
+  assert.ok(described, both);
+  const ids = described[1].split(" ");
+  assert.ok(ids.some((id) => both.includes(`id="${id}" hidden="">${sentence}<`)), both);
 });
 
 test("没链上：分不出原因（原因为空）只写主句，不带冒号", () => {
@@ -1089,4 +1289,64 @@ test("没链上：分不出原因（原因为空）只写主句，不带冒号",
     notLinkedReason([{ harnessId: "codex", name: "pdf", reason: "" }], agents),
     "加到 Codex 失败",
   );
+});
+
+// ---- 撤销 skill 的报告（#561）：后端撤不成也返回 Ok(SyncReport)，失败在条目里 ----
+
+const undoEntry = (
+  kind: "create" | "deleteSource" | "unlink",
+  name: string,
+  outcome: { status: "created" | "removed" | "skipped" } | { status: "failed"; reason: string },
+) => ({
+  action: { kind, itemName: name, sourcePath: `/held/${name}`, targetPath: `/s/${name}`, target: "/s" },
+  outcome,
+});
+
+test("撤销 skill：报告里都成了（或跳过）时不算失败", () => {
+  assert.equal(skillUndoFailure({ entries: [] }), null);
+  assert.equal(
+    skillUndoFailure({
+      entries: [
+        undoEntry("unlink", "pdf", { status: "removed" }),
+        undoEntry("deleteSource", "pdf", { status: "removed" }),
+        undoEntry("create", "pdf", { status: "created" }),
+        undoEntry("unlink", "pdf", { status: "skipped" }),
+      ],
+    }),
+    null,
+  );
+});
+
+test("撤销 skill：有失败条目时说原因；放回旧版那一条先于新版挪不走那一条（说清旧版没放回）", () => {
+  const occupied = say("market.undo.origOccupied");
+  assert.equal(
+    skillUndoFailure({
+      entries: [
+        undoEntry("deleteSource", "pdf", { status: "failed", reason: say("market.undo.placedGone") }),
+        undoEntry("create", "pdf", { status: "failed", reason: occupied }),
+      ],
+    }),
+    occupied,
+  );
+  // 没有放回那一步（新装的）：第一条失败的原因
+  assert.equal(
+    skillUndoFailure({
+      entries: [
+        undoEntry("unlink", "pdf", { status: "removed" }),
+        undoEntry("deleteSource", "pdf", { status: "failed", reason: "移走已安装的文件夹失败" }),
+      ],
+    }),
+    "移走已安装的文件夹失败",
+  );
+});
+
+test("撤销 skill：一部分撤成了时说清哪几份没撤成", () => {
+  const reason = skillUndoFailure({
+    entries: [
+      undoEntry("deleteSource", "pdf", { status: "removed" }),
+      undoEntry("deleteSource", "docx", { status: "removed" }),
+      undoEntry("deleteSource", "xlsx", { status: "failed", reason: "移走已安装的文件夹失败" }),
+    ],
+  });
+  assert.equal(reason, "已撤销 pdf 和 docx，xlsx 未撤销 · 移走已安装的文件夹失败");
 });

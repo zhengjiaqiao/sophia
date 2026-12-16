@@ -3,6 +3,7 @@ import test from "node:test";
 import { readFileSync } from "node:fs";
 import {
   canSupplement,
+  mcpDomainLabel,
   mcpDomains,
   pickChoices,
   pickDiffText,
@@ -12,7 +13,15 @@ import {
   sourceForMissingTarget,
   supplementSourcesForTarget,
 } from "../src/mcpView.ts";
-import type { McpCellState, McpDiff, McpEntry, McpLocation, McpOverview } from "../src/types.ts";
+import type {
+  McpCellState,
+  McpDiff,
+  McpEntry,
+  McpLocation,
+  McpOverview,
+  McpUndoFileResult,
+} from "../src/types.ts";
+import { placeCount, rowsByPlace } from "../src/scopeView.ts";
 
 const location = (id: string, domain = "global"): McpLocation => ({
   id,
@@ -236,21 +245,21 @@ test("部分已引入的来源仍可向选中的缺失目标补齐", () => {
   assert.equal(canSupplement(source, new Set(["claude", "codex"])), false);
 });
 
-test("共享 agents.db 的 WeiboAP agent 仍是独立域", () => {
-  const agentsDb = "/Users/me/Library/Application Support/WeiboAP/Data/agents.db";
+test("共用同一份配置文件的两个项目位置仍是独立域", () => {
+  const sharedDb = "/Users/me/shared/agents.db";
   const agentOne = {
-    id: "project:/Users/me/Library/Application Support/WeiboAP/Data/agents/agent-1::weiboap",
-    label: "WeiboAP",
-    harnessId: "weiboap",
-    domain: "project:/Users/me/Library/Application Support/WeiboAP/Data/agents/agent-1",
-    path: agentsDb,
+    id: "project:/Users/me/work/agent-1::claude-code",
+    label: "Claude Code",
+    harnessId: "claude-code",
+    domain: "project:/Users/me/work/agent-1",
+    path: sharedDb,
   };
   const agentTwo = {
-    id: "project:/Users/me/Library/Application Support/WeiboAP/Data/agents/agent-2::weiboap",
-    label: "WeiboAP",
-    harnessId: "weiboap",
-    domain: "project:/Users/me/Library/Application Support/WeiboAP/Data/agents/agent-2",
-    path: agentsDb,
+    id: "project:/Users/me/work/agent-2::claude-code",
+    label: "Claude Code",
+    harnessId: "claude-code",
+    domain: "project:/Users/me/work/agent-2",
+    path: sharedDb,
   };
   const [first, second] = mcpDomains(
     overview(
@@ -264,7 +273,10 @@ test("共享 agents.db 的 WeiboAP agent 仍是独立域", () => {
 
   assert.equal(agentOne.path, agentTwo.path);
   assert.deepEqual([first.key, second.key], [agentOne.domain, agentTwo.domain]);
-  assert.deepEqual([first.label, second.label], ["WeiboAP · agent-1", "WeiboAP · agent-2"]);
+  assert.deepEqual(
+    [first.label, second.label],
+    [mcpDomainLabel(agentOne.domain), mcpDomainLabel(agentTwo.domain)],
+  );
   assert.deepEqual(
     [first.rows[0].entries[0].sourceId, second.rows[0].entries[0].sourceId],
     [agentOne.id, agentTwo.id],
@@ -430,35 +442,29 @@ const both = mcpDomains(
   ),
 );
 
-test("位置 id → 列：用户级的 User 与项目的 Local 是仅自己，项目的 .mcp.json 是团队共享（spec 2026-09-30-mcp-claude-self-team R1）", () => {
+test("位置 id → 列：Claude Code 的用户级、项目的本地配置与 .mcp.json 是一列（#495，取代 spec 2026-09-30-mcp-claude-self-team R1）", () => {
   assert.equal(mcpColumnOf("claude-code"), "claude-code");
   assert.equal(mcpColumnOf(cbLocal.id), "claude-code");
-  assert.equal(mcpColumnOf(cbProject.id), "claude-code:team");
+  assert.equal(mcpColumnOf(cbProject.id), "claude-code");
   assert.equal(mcpColumnOf(cbCX.id), "codex");
 });
 
-test("AC16 全部：Claude Code 仅自己（用户级行是 User、项目行是 Local）+ 只有项目才有的团队共享", () => {
+test("AC16 全部：Claude Code 一列——用户级行写用户级配置，项目行写 .mcp.json、本地配置是同一格里另一处", () => {
   const table = mergeMcpDomains(both);
   assert.deepEqual(
-    table.columns.map((c) => [c.id, c.name, c.scope ?? null, [...c.targets.keys()]]),
+    table.columns.map((c) => [c.id, c.name, c.badge ?? null, [...c.targets.keys()]]),
     [
-      ["claude-code", "Claude Code", "仅自己", ["global", CB]],
-      ["claude-code:team", "Claude Code", "团队共享", [CB]],
+      ["claude-code", "Claude Code", null, ["global", CB]],
       ["codex", "Codex", null, ["global", CB]],
     ],
   );
-  const self = table.columns.find((c) => c.id === "claude-code")!;
-  const team = table.columns.find((c) => c.id === "claude-code:team")!;
+  const code = table.columns.find((c) => c.id === "claude-code")!;
   const userRow = table.rows.find((r) => r.domainKey === "global")!;
   const cbRow = table.rows.find((r) => r.domainKey === CB)!;
-  assert.equal(
-    team.targets.get(userRow.domainKey),
-    undefined,
-    "用户级行在团队共享列上没有位置：画 ⊘ 说原因",
-  );
-  assert.equal(self.targets.get(userRow.domainKey)?.id, userCC.id);
-  assert.equal(self.targets.get(cbRow.domainKey)?.id, cbLocal.id);
-  assert.equal(team.targets.get(cbRow.domainKey)?.id, cbProject.id);
+  assert.equal(code.targets.get(userRow.domainKey)?.id, userCC.id);
+  assert.equal(code.targets.get(cbRow.domainKey)?.id, cbProject.id);
+  assert.equal(code.alt?.get(cbRow.domainKey)?.id, cbLocal.id);
+  assert.equal(code.alt?.get(userRow.domainKey), undefined, "用户级没有本地配置");
 });
 
 test("AC13 同一个服务在用户级与 CardBox：两行，行键带位置、不重复；位置名写在每行上", () => {
@@ -471,21 +477,30 @@ test("AC13 同一个服务在用户级与 CardBox：两行，行键带位置、�
   );
 });
 
-test("AC17 只有一个项目：Claude Code 两格与 全部 一模一样（仅自己 / 团队共享），照样有位置名（位置列一直在，2026-09-30）", () => {
+test("#665「更多」浮层的个数与这一页在那个位置列出的行数一致：同名服务在用户级与项目里各算一行，`全部` 是各位置之和", () => {
+  const rows = rowsByPlace(both);
+  const listed = (keys: string[]) =>
+    mergeMcpDomains(both.filter((d) => keys.includes(d.key))).rows.length;
+  assert.equal(placeCount("all", rows), listed(["global", CB]));
+  assert.equal(placeCount("all", rows), 2);
+  assert.equal(placeCount("user", rows), listed(["global"]));
+  assert.equal(placeCount(CB, rows), listed([CB]));
+  assert.equal(placeCount("project:/w/none", rows), 0, "这一页没有这个位置是 0");
+});
+
+test("AC17 只有一个项目：Claude Code 一列，同 全部；照样有位置名（位置列一直在，2026-09-30）", () => {
   const table = mergeMcpDomains(both.filter((d) => d.key === CB));
   assert.deepEqual([...table.places], [[CB, "CardBox"]]);
   assert.deepEqual(
-    table.columns.map((c) => [c.name, c.scope ?? null, c.label]),
+    table.columns.map((c) => [c.name, c.badge ?? null, c.sentence]),
     [
-      ["Claude Code", "仅自己", "Claude Code · 仅自己"],
-      ["Claude Code", "团队共享", "Claude Code · 团队共享"],
+      ["Claude Code", null, "Claude Code"],
       ["Codex", null, "Codex"],
     ],
   );
-  // 只有用户级：一行一列，没有第二行
   const user = mergeMcpDomains(both.filter((d) => d.key === "global"));
   assert.deepEqual(
-    user.columns.map((c) => [c.name, c.scope ?? null]),
+    user.columns.map((c) => [c.name, c.badge ?? null]),
     [
       ["Claude Code", null],
       ["Codex", null],
@@ -493,15 +508,15 @@ test("AC17 只有一个项目：Claude Code 两格与 全部 一模一样（仅�
   );
 });
 
-test("修改生效范围：每个亮着的 agent 放到目标同一列；没有那一级的留下；Claude Code 到项目按选的一格、到用户级落到仅自己", async () => {
+test("修改生效范围：每个亮着的 agent 放到目标同一列；没有那一级的留下；Claude Code 到项目写 .mcp.json（#495、#492）", async () => {
   const {
     scopeMovePlan,
     scopeMoveBlocked,
     scopeMovedTrail,
-    scopeChangeText,
-    scopeAgentOptions,
-    effectiveScopeMode,
-    mergeScopePlans,
+    scopeStaysText,
+    scopeRowBlocked,
+    scopeStaying,
+    scopeCantNotes,
   } = await import("../src/mcpView.ts");
   const loc = (id: string, domain: string, harnessId: string, label = id): McpLocation => ({
     id,
@@ -523,7 +538,6 @@ test("修改生效范围：每个亮着的 agent 放到目标同一列；没有�
     loc(`${d}::codex`, d, "codex", "Codex"),
   ];
   const all = [...user, ...proj(P), ...proj(Q)];
-  const locationOf = (id: string) => all.find((l) => l.id === id);
   const states = (own: string[]) =>
     Object.fromEntries(all.map((l) => [l.id, own.includes(l.id) ? "own" : "missing"])) as Record<
       string,
@@ -542,67 +556,65 @@ test("修改生效范围：每个亮着的 agent 放到目标同一列；没有�
   const labelOf = (id: string) => id;
   const nameOf = (l: McpLocation) => (l.harnessId === "claude-desktop" ? "Claude Desktop" : l.id);
   const fs = g.rows.find((r) => r.name === "filesystem")!;
+  // 到项目：Claude Code 写进项目的 .mcp.json（各 agent 统一默认放项目文件，#492）
   const toP = scopeMovePlan(fs, g, p, labelOf, nameOf);
   assert.deepEqual(toP.selections, [
-    { sourceId: "claude-code", name: "filesystem", targetId: `${P}::claude-code:local` },
+    { sourceId: "claude-code", name: "filesystem", targetId: `${P}::claude-code` },
     { sourceId: "codex", name: "filesystem", targetId: `${P}::codex` },
   ]);
   assert.deepEqual(toP.stays, ["Claude Desktop"]);
   assert.equal(scopeMoveBlocked(fs, toP, g, p, "CardBox", labelOf), null);
-  // 确认框里选了团队共享：Claude Code 写进项目的 .mcp.json
-  const toTeam = scopeMovePlan(fs, g, p, labelOf, nameOf, "team");
-  assert.equal(toTeam.selections[0].targetId, `${P}::claude-code`);
-  // 后果：移动 / 复制各一句，留下的一句，写进团队共享说队友
-  assert.deepEqual(scopeChangeText("move", toP, locationOf, "CardBox", "用户级"), [
-    "Claude Code、Codex 加到 CardBox，并从用户级中删除。",
-    "Claude Desktop 那份留在用户级。",
-  ]);
-  assert.deepEqual(scopeChangeText("copy", toTeam, locationOf, "CardBox", "用户级"), [
-    "Claude Code、Codex 各加一份到 CardBox，用户级的那份保留。",
-    "Claude Desktop 那份不添加。",
-    "加到 CardBox 的 Claude Code 团队共享，提交后队友也能用。",
-  ]);
+  // 选中那一项的「!」：留下的那几家一句（移过去的动作句 2026-10-12 起不说）
+  assert.equal(scopeStaysText(toP, "用户级"), "Claude Desktop 那份留在用户级。");
   // 目标已有同名、就是当前所在：选不了
-  assert.equal(
+  assert.deepEqual(
     scopeMoveBlocked(fs, scopeMovePlan(fs, g, q, labelOf, nameOf), g, q, "weibo", labelOf),
-    "weibo 里已有同名的 filesystem",
+    { why: "weibo 里已有同名的 filesystem", note: "已有同名的 filesystem" },
   );
-  assert.equal(scopeMoveBlocked(fs, toP, g, g, "用户级", labelOf), "已经在用户级了");
-  // 项目里仅自己、团队共享都有，改到用户级：两份都落到仅自己——只动仅自己那份，团队共享那份留着
+  assert.deepEqual(scopeMoveBlocked(fs, toP, g, g, "用户级", labelOf), {
+    why: "现在在这里",
+    note: "现在在这里",
+  });
+  // 项目里本地配置与 .mcp.json 都有，改到用户级：两份落到同一处——只动第一份，另一份留着
   const both = p.rows.find((r) => r.name === "both")!;
   const toG = scopeMovePlan(both, p, g, labelOf, nameOf);
   assert.deepEqual(toG.selections, [
     { sourceId: `${P}::claude-code:local`, name: "both", targetId: "claude-code" },
   ]);
   assert.deepEqual(toG.stays, [`${P}::claude-code`]);
-  // 团队共享挪到另一个项目：不选就跟着原来那一格；从团队共享移走说队友那边
+  // .mcp.json 那份挪到另一个项目：写进那边的 .mcp.json
   const teamRow = {
     name: "t",
     entries: [entry(`${P}::claude-code`, "t", states([`${P}::claude-code`]))],
   };
-  const onlyTeam = scopeMovePlan(teamRow, p, q, labelOf, nameOf);
   assert.deepEqual(
-    onlyTeam.selections.map((sel) => sel.targetId),
+    scopeMovePlan(teamRow, p, q, labelOf, nameOf).selections.map((sel) => sel.targetId),
     [`${Q}::claude-code`],
   );
-  assert.deepEqual(
-    scopeChangeText(
-      "move",
-      scopeMovePlan(teamRow, p, g, labelOf, nameOf),
-      locationOf,
-      "用户级",
-      "CardBox",
-    ),
-    [
-      "Claude Code 加到用户级，并从 CardBox 中删除。",
-      "从 CardBox 的 Claude Code 团队共享中删除，提交后队友将无法使用。",
-    ],
-  );
+  // 都写得过去：没有留在原处那一句
+  assert.equal(scopeStaysText(scopeMovePlan(teamRow, p, g, labelOf, nameOf), "CardBox"), undefined);
   // 只有没有那一级的 agent 亮着：说清为什么
   const desk = { name: "d", entries: [entry("claude-desktop", "d", states(["claude-desktop"]))] };
-  assert.equal(
+  assert.deepEqual(
     scopeMoveBlocked(desk, scopeMovePlan(desk, g, p, labelOf, nameOf), g, p, "CardBox", labelOf),
-    "Claude Desktop 没有项目级的配置",
+    { why: "Claude Desktop 没有项目级的配置", note: "没有项目级的配置" },
+  );
+  // 整行哪儿都去不了（只在 Claude Desktop 里，每个项目都因此去不了）：`修改` 禁用、说这一句；有一处去得了就不拦
+  const deskPlan = scopeMovePlan(desk, g, p, labelOf, nameOf);
+  assert.equal(
+    scopeRowBlocked(desk, g, [
+      { key: "global", why: "现在在这里", noLevel: [] },
+      { key: P, why: "Claude Desktop 没有项目级的配置", noLevel: deskPlan.stays },
+      { key: Q, why: "Claude Desktop 没有项目级的配置", noLevel: deskPlan.stays },
+    ]),
+    "Claude Desktop 没有项目级的配置，d 无法移到项目",
+  );
+  assert.equal(
+    scopeRowBlocked(fs, g, [
+      { key: P, why: null, noLevel: [] },
+      { key: Q, why: "weibo 里已有同名的 filesystem", noLevel: [] },
+    ]),
+    null,
   );
   // 扫描已经知道写不过去的（Codex 不支持迁移字段 cwd）：不进写入，确认框先说；一份都写不过去时选不了
   // core 在条目上给出搬不了的字段名（`unsupportedField`），界面那一句按它说，不从原因句里抠
@@ -618,123 +630,30 @@ test("修改生效范围：每个亮着的 agent 放到目标同一列；没有�
           unsupportedField: "cwd",
         }
       : { cell: { targetId, state: "missing" as const, reason: null }, unsupportedField: null };
-  const withCant = scopeMovePlan(fs, g, p, labelOf, nameOf, undefined, cellAt);
+  const withCant = scopeMovePlan(fs, g, p, labelOf, nameOf, cellAt);
   assert.deepEqual(
     withCant.selections.map((sel) => sel.targetId),
-    [`${P}::claude-code:local`],
+    [`${P}::claude-code`],
   );
   // 与表格里那一格同一句（「里外提示对不上」）：说是哪个字段、是 Sophia 还搬不了
   const why = "filesystem 带有 Sophia 暂不支持的 cwd 字段，无法原样加到其他 agent";
   assert.deepEqual(withCant.cant, [{ agent: "codex", reason: why }]);
-  assert.deepEqual(scopeChangeText("move", withCant, locationOf, "CardBox", "用户级"), [
-    "Claude Code 加到 CardBox，并从用户级中删除。",
-    "Claude Desktop 那份留在用户级。",
-    `codex 无法移动：${why}；那份留在用户级。`,
-  ]);
+  // 写不过去的并进「留在原处」那一句；原因跟在它后面（同在「!」里），补上句号
+  assert.equal(scopeStaysText(withCant, "用户级"), "Claude Desktop、codex 那份留在用户级。");
+  assert.deepEqual(scopeCantNotes(withCant), [`${why}。`]);
+  // 做完的提示条说同一份名单
+  assert.deepEqual(scopeStaying(withCant), ["Claude Desktop", "codex"]);
   const onlyCodex = { name: "c", entries: [entry("codex", "c", states(["codex"]))] };
-  const codexPlan = scopeMovePlan(onlyCodex, g, p, labelOf, nameOf, undefined, cellAt);
+  const codexPlan = scopeMovePlan(onlyCodex, g, p, labelOf, nameOf, cellAt);
   assert.equal(
-    scopeMoveBlocked(onlyCodex, codexPlan, g, p, "CardBox", labelOf),
+    scopeMoveBlocked(onlyCodex, codexPlan, g, p, "CardBox", labelOf)?.why,
     "c 带有 Sophia 暂不支持的 cwd 字段，无法原样加到其他 agent",
   );
-  // 写进哪些 agent：勾着的列；去掉的留在原处
-  const onlyCodex2 = scopeMovePlan(
-    fs,
-    g,
-    p,
-    labelOf,
-    nameOf,
-    undefined,
-    undefined,
-    new Set(["codex"]),
-  );
-  assert.deepEqual(
-    onlyCodex2.selections.map((sel) => sel.targetId),
-    [`${P}::codex`],
-  );
-  assert.deepEqual(scopeChangeText("move", onlyCodex2, locationOf, "CardBox", "用户级"), [
-    "Codex 加到 CardBox，并从用户级中删除。",
-    "claude-code、Claude Desktop 那份留在用户级。",
-  ]);
-  // 多勾一个这一行在这边没有的（团队共享）：从现有的一份转写，是新加的一份（keep），移动时不删那一份
-  const plusTeam = scopeMovePlan(
-    fs,
-    g,
-    p,
-    labelOf,
-    nameOf,
-    undefined,
-    undefined,
-    new Set(["codex", "claude-code:team"]),
-  );
-  assert.deepEqual(plusTeam.selections, [
-    { sourceId: "codex", name: "filesystem", targetId: `${P}::codex` },
-    { sourceId: "claude-code", name: "filesystem", targetId: `${P}::claude-code`, keep: true },
-  ]);
-  assert.deepEqual(plusTeam.stays, ["claude-code", "Claude Desktop"]);
-  // 只勾了这一行在这边没有的：一份都不从这边挪，按加一份说
-  const onlyNew = scopeMovePlan(
-    fs,
-    g,
-    p,
-    labelOf,
-    nameOf,
-    undefined,
-    undefined,
-    new Set(["claude-code:team"]),
-  );
-  assert.equal(effectiveScopeMode("move", onlyNew), "copy");
-  assert.equal(effectiveScopeMode("move", plusTeam), "move");
-  // 菜单：去处能写的每个位置一项（同自动同步页），这一行在用却去不了的也列上灰着；默认勾着和现在一致的
-  const menu = scopeAgentOptions(fs, g, [p], labelOf, nameOf, cellAt);
-  assert.deepEqual(
-    menu.options.map((o) => [o.id, o.blocked]),
-    [
-      ["claude-code", null],
-      ["claude-code:team", null],
-      ["codex", why],
-      ["claude-desktop", "没有项目级的配置"],
-    ],
-  );
-  assert.deepEqual(menu.defaults, ["claude-code"]);
-  assert.deepEqual(
-    menu.options.map((o) => o.iconId),
-    ["claude-code", "claude-code", "codex", "claude-desktop"],
-  );
-  // 还没选去处：按现在所在的生效范围列出能写的每个位置，勾着的是在用的
-  const none = scopeAgentOptions(both, p, [], labelOf, nameOf);
-  assert.deepEqual(
-    none.options.map((o) => [o.id, o.blocked]),
-    [
-      ["claude-code", null],
-      ["claude-code:team", null],
-      ["codex", null],
-    ],
-  );
-  assert.deepEqual(none.defaults, ["claude-code", "claude-code:team"]);
-  // 项目改到用户级：团队共享只在项目里；两份都落到仅自己
-  const toUser = scopeAgentOptions(both, p, [g], labelOf, nameOf);
-  assert.deepEqual(
-    toUser.options.map((o) => [o.id, o.blocked]),
-    [
-      ["claude-code", null],
-      ["claude-desktop", null],
-      ["codex", null],
-      ["claude-code:team", "团队共享只在项目中可用"],
-    ],
-  );
-  assert.deepEqual(toUser.defaults, ["claude-code"]);
-  // 合并几个去处时，新加的一份用的底子不算「去了」：它自己那一格没勾时照样留在原处
-  const merged2 = mergeScopePlans([plusTeam], (id) => id);
-  assert.ok(merged2.stays.includes("claude-code"));
-  assert.deepEqual(scopeMovedTrail("move", P, "CardBox", "用户级", ["Claude Desktop"]), [
-    "只在 CardBox 里能用了",
+  // 提示条只接留在原处的那几家（「只在 CardBox 里能用了」不写，弹窗里已说）
+  assert.deepEqual(scopeMovedTrail("用户级", ["Claude Desktop"]), [
     "Claude Desktop 那份留在用户级",
   ]);
-  assert.deepEqual(scopeMovedTrail("copy", P, "CardBox", "用户级", []), ["CardBox 里也能用了"]);
-  assert.deepEqual(scopeMovedTrail("move", "global", "用户级", "CardBox", []), [
-    "所有项目都能用了",
-  ]);
+  assert.deepEqual(scopeMovedTrail("CardBox", []), []);
 });
 
 test("搬不过去的那一句：认得出字段说字段；认不出说只有来源支持的写法", async () => {
@@ -759,47 +678,6 @@ test("搬不过去的那一句：认得出字段说字段；认不出说只有�
   );
 });
 
-test("生效范围：所有项目 ｜ 只在这些项目 + 勾选；几个去处的写法；计划并成一份（去成任何一处就不算留下）", async () => {
-  const { scopeIntent, scopeTargetsLabel, mergeScopePlans } = await import("../src/mcpView.ts");
-  // 所有项目：用户级的行没改；项目的行移到用户级
-  assert.deepEqual(scopeIntent("global", true, []), { blocked: "没有改动" });
-  assert.deepEqual(scopeIntent("p:a", true, ["p:a"]), { mode: "move", targets: ["global"] });
-  // 只在这些项目：没勾它自己＝移过去；勾着它自己＝在别处加一份；只勾它自己＝没改；一个都没勾＝不能确认
-  assert.deepEqual(scopeIntent("global", false, ["p:a", "p:b"]), {
-    mode: "move",
-    targets: ["p:a", "p:b"],
-  });
-  assert.deepEqual(scopeIntent("p:a", false, ["p:b"]), { mode: "move", targets: ["p:b"] });
-  assert.deepEqual(scopeIntent("p:a", false, ["p:a", "p:b"]), { mode: "copy", targets: ["p:b"] });
-  assert.deepEqual(scopeIntent("p:a", false, ["p:a"]), { blocked: "没有改动" });
-  assert.deepEqual(scopeIntent("global", false, []), { blocked: "勾上至少一个项目" });
-  assert.equal(scopeTargetsLabel(["CardBox"]), "CardBox");
-  assert.equal(scopeTargetsLabel(["CardBox", "weibo"]), "CardBox、weibo");
-  assert.equal(scopeTargetsLabel(["a", "b", "c"]), "3 个项目");
-  const nameOf = (id: string) => (id === "codex" ? "Codex" : id === "cc" ? "Claude Code" : id);
-  const merged = mergeScopePlans(
-    [
-      {
-        selections: [{ sourceId: "cc", name: "x", targetId: "A::cc" }],
-        stays: ["Claude Desktop"],
-        cant: [{ agent: "Codex", reason: "r" }],
-      },
-      {
-        selections: [
-          { sourceId: "cc", name: "x", targetId: "B::cc" },
-          { sourceId: "codex", name: "x", targetId: "B::codex" },
-        ],
-        stays: ["Claude Desktop"],
-        cant: [],
-      },
-    ],
-    nameOf,
-  );
-  assert.equal(merged.selections.length, 3);
-  assert.deepEqual(merged.stays, ["Claude Desktop"]);
-  // Codex 去 A 不行、去 B 行：不算留下
-  assert.deepEqual(merged.cant, []);
-});
 // ===== 界面说人话（spec #239 第 41–44 条，#277）=====
 
 /// core 给的位置（`discover_locations`）：Claude Code 的 label 带英文作用域
@@ -844,8 +722,8 @@ test("「配置文件」列写位置名、不写路径：用户级只写 agent�
   ];
   assert.deepEqual(names, [
     "Claude Code",
-    "CardBox · Claude Code 仅自己",
-    "CardBox · Claude Code 团队共享",
+    "CardBox · Claude Code 本地配置",
+    "CardBox · Claude Code",
     "CardBox · Codex",
   ]);
   for (const name of names) {
@@ -861,8 +739,8 @@ test("确认框清单与挑选浮层：中文位置名，不出现 `Claude Code 
   );
   assert.deepEqual(names, [
     "用户级 · Claude Code",
-    "CardBox · Claude Code 仅自己",
-    "CardBox · Claude Code 团队共享",
+    "CardBox · Claude Code 本地配置",
+    "CardBox · Claude Code",
     "CardBox · Codex",
   ]);
   for (const name of names) assert.doesNotMatch(name, /MCPs/);
@@ -1050,6 +928,44 @@ test("#320 MCP 撤销只还原了一部分：说清哪几份已还原、哪份�
     reason: undefined,
     paths: [],
   });
+});
+test("撤销没撤成时「在访达中显示备份」打开没还原的那份（#429）：优先 failed / changed，没有再退回第一份", async () => {
+  const { mcpUndoBackup } = await import("../src/mcpView.ts");
+  const file = (
+    targetPath: string,
+    outcome: McpUndoFileResult["outcome"],
+    backupPath: string | null,
+  ): McpUndoFileResult => ({ targetPath, backupPath, outcome, message: "" });
+  // 部分失败：Codex 已还原、Gemini 没还原，打开 Gemini 的备份
+  assert.equal(
+    mcpUndoBackup([
+      file("~/.codex/config.toml", "restored", "/b/codex"),
+      file("~/.gemini/settings.json", "failed", "/b/gemini"),
+    ]),
+    "/b/gemini",
+  );
+  // 整体拒绝：打开写后又被改过的那份
+  assert.equal(
+    mcpUndoBackup([
+      file("~/.codex/config.toml", "unchanged", "/b/codex"),
+      file("~/.claude.json", "changed", "/b/claude"),
+    ]),
+    "/b/claude",
+  );
+  // 没还原的那份没有备份（新建的文件）：退回第一份有备份的
+  assert.equal(
+    mcpUndoBackup([
+      file("~/a", "removed", null),
+      file("~/b", "restored", "/b/b"),
+      file("~/c", "failed", null),
+    ]),
+    "/b/b",
+  );
+  assert.equal(mcpUndoBackup([file("~/a", "failed", null)]), null);
+  // MCP 页「在访达中显示」失败：横幅之外，系统原文写进日志（照来源管理页）
+  const tab = readFileSync(new URL("../src/McpTab.tsx", import.meta.url), "utf8");
+  assert.match(tab, /logError\(`reveal-in-dir failed: \$\{String\(e\)\}`\)/);
+  assert.doesNotMatch(tab, /report\.files\.find\(/);
 });
 test("写入的命令本身出错：横幅一句是「加到 X 失败」，原文与文件完整路径进「!」", async () => {
   const { mcpWriteFault } = await import("../src/mcpView.ts");

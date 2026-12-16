@@ -244,7 +244,7 @@ fn agents_without_helpers_refuse_that_pair_only() {
         McpCellState::Missing
     );
     // 来源列表：至少一家接得住，portable 仍为 true，附上只有哪几家接得住
-    let page = sources::list("global", &overview, &BTreeMap::new(), &[]);
+    let page = sources::list("global", &overview, &BTreeMap::new(), &[], &BTreeMap::new());
     let service = &page
         .subscribed
         .iter()
@@ -267,6 +267,7 @@ fn agents_without_helpers_refuse_that_pair_only() {
         baseline: Some(BTreeSet::new()),
         target_baselines: BTreeMap::new(),
         last_auto: None,
+        on: true,
     };
     assert_eq!(
         auto_selections(&overview, &[rule]),

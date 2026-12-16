@@ -2,7 +2,9 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { ReactElement } from "react";
 import { api } from "./api.ts";
 import type { ModelsTool, RestartPhase } from "./modelsView.ts";
-import { parseBackendError } from "./backendError.ts";
+import { copyDetails } from "./diagnostics.ts";
+import { FailurePanel, failureOf } from "./modelsFailure.tsx";
+import type { Failure } from "./modelsFailure.tsx";
 import type { AgentListRowProps } from "./shell/agentRegistry.ts";
 import {
   CODEX,
@@ -12,6 +14,7 @@ import {
   codexAppName,
   codexKeyKind,
   codexListSwitchReason,
+  codexSwitchOn,
   gatewaySwitchText,
   gatewaySwitchTip,
   launchTimeout,
@@ -33,6 +36,7 @@ import {
   FloatingToast,
   NoticePanel,
   Switch,
+  TipLines,
   Toast,
   Tooltip,
 } from "./ui/index.ts";
@@ -83,7 +87,7 @@ export function CodexSwitch({
   onToggle,
 }: CodexSwitchProps) {
   const blocked = disabledReason === undefined ? switchDisabledReason(state) : disabledReason;
-  const on = switching ?? codexGateway(state).enabled;
+  const on = switching ?? codexSwitchOn(state);
   return (
     <span className="codex-switch">
       {blocked !== null && switching === null ? (
@@ -96,7 +100,10 @@ export function CodexSwitch({
         />
       ) : (
         <BusySlot busy={switching !== null} label={gatewaySwitchText(switching ?? true, tool).busy}>
-          <Tooltip content={gatewaySwitchTip(on, tool, withFile)} placement="bottom">
+          <Tooltip
+            content={<TipLines {...gatewaySwitchTip(on, tool, withFile)} />}
+            placement="bottom"
+          >
             <Switch
               checked={on}
               onChange={onToggle}
@@ -120,9 +127,10 @@ export interface CodexKeySlotProps {
   onLaunch: () => void;
   /// `✓ 已生效 / 已启动` 那一窗到点
   onDoneDismiss: () => void;
-  /// section：Codex 页节头（提示框、✓ 左对齐键）；tray：托盘能力行（提示框居中、✓ 右沿对齐 `doneAnchor`）
+  /// section：Codex 页节头（提示框、✓ 左对齐键）；tray：托盘那一家（短键名 `启动` / `重启`、读屏全称，
+  /// 忙碌时键原位平贴 + 刻度；提示框居中、✓ 右沿对齐 `doneAnchor`）
   place: "section" | "tray";
-  /// 托盘：`✓` 的锚（能力行右端那一组：键位 + 开关）
+  /// 托盘：`✓` 的锚（那一家第一行右端：键位 + 开关）
   doneAnchor?: (probe: HTMLElement) => Element | null;
   /// 重启确认是面板里当场展开的窄面板（托盘）：它的 id，`重启生效` 的 aria-controls 指向它
   confirmId?: string;
@@ -152,25 +160,8 @@ export function CodexKeySlot({
 
   // 重启、启动退出 / 打开的是桌面应用本身：写它的名字（2026-09-30 起叫 ChatGPT），不写 agent 名
   const app = codexAppName(state);
-  if (phase.kind === "restarting" || phase.kind === "launching") {
-    const restarting = phase.kind === "restarting";
-    return (
-      <BusySlot
-        busy
-        label={
-          restarting
-            ? t("models.control.restartingLabel", { app })
-            : t("models.control.launchingLabel", { app })
-        }
-      >
-        <Button size="compact">
-          {restarting ? t("models.control.restartKey") : t("models.control.launchKey", { app })}
-        </Button>
-      </BusySlot>
-    );
-  }
-  if (phase.kind === "done" || phase.kind === "launched") {
-    const toast = (
+  const toast =
+    phase.kind === "done" || phase.kind === "launched" ? (
       <FloatingToast align={place === "section" ? "start" : "end"} anchor={doneAnchor}>
         <Toast
           kind="success"
@@ -178,32 +169,98 @@ export function CodexKeySlot({
           onDismiss={onDoneDismiss}
         />
       </FloatingToast>
+    ) : null;
+
+  if (place === "tray") {
+    // 托盘：键上只写短名 `启动` / `重启`，读屏名与提示框用全称（全称包含短名，Label-in-Name）。
+    // 忙闲同一棵树（Tooltip > BusySlot key > Button）：键不重挂，键盘按下后焦点留在它上面；
+    // 忙时键 aria-disabled、读屏名与提示框换成「正在启动 Codex」，过了门槛平贴 + 刻度（DESIGN-components「忙碌」例外三）
+    if (toast) return toast;
+    const working = phase.kind === "restarting" || phase.kind === "launching";
+    const kind = working
+      ? phase.kind === "restarting"
+        ? "restart"
+        : "launch"
+      : codexKeyKind(state, settled(phase));
+    if (kind === null) return null;
+    const restart = kind === "restart";
+    const busyLabel = restart
+      ? t("models.control.restartingLabel", { app })
+      : t("models.control.launchingLabel", { app });
+    const fullName = restart
+      ? t("tray.key.restartName", { app })
+      : t("models.control.launchKey", { app });
+    const label = restart ? t("tray.key.restart") : t("tray.key.launch");
+    const expanded = restart && confirmId !== undefined ? phase.kind === "confirming" : undefined;
+    return (
+      <Tooltip
+        content={working ? busyLabel : restart ? restartTip(app) : launchTip(app)}
+        placement="bottom"
+      >
+        <BusySlot busy={working} mode="key" label={busyLabel}>
+          {busy && !working ? (
+            <Button
+              size="compact"
+              disabled
+              disabledReason={t("models.control.busyPrev")}
+              ariaLabel={fullName}
+            >
+              {label}
+            </Button>
+          ) : (
+            <Button
+              size="compact"
+              ariaDisabled={working}
+              onClick={restart ? onRestart : onLaunch}
+              ariaExpanded={expanded}
+              ariaControls={expanded ? confirmId : undefined}
+              ariaLabel={working ? busyLabel : fullName}
+            >
+              {label}
+            </Button>
+          )}
+        </BusySlot>
+      </Tooltip>
     );
-    // 节头：键已消失，原位留一个不占宽、与键同高的锚，结果浮在它正下方 4、左沿对齐
-    return place === "section" ? <span className="codex-key__spot">{toast}</span> : toast;
   }
 
-  const kind = codexKeyKind(state, settled(phase));
+  // 忙闲同一棵树（BusySlot > Tooltip > Button）：键不重挂，键盘按下后焦点留在它上面（#440）
+  const working = phase.kind === "restarting" || phase.kind === "launching";
+  // 节头：键已消失，原位留一个不占宽、与键同高的锚，结果浮在它正下方 4、左沿对齐
+  if (!working && toast) return <span className="codex-key__spot">{toast}</span>;
+
+  const kind = working
+    ? phase.kind === "restarting"
+      ? "restart"
+      : "launch"
+    : codexKeyKind(state, settled(phase));
   if (kind === null) return null;
   const restart = kind === "restart";
+  const busyLabel = restart
+    ? t("models.control.restartingLabel", { app })
+    : t("models.control.launchingLabel", { app });
   const label = restart ? t("models.control.restartKey") : t("models.control.launchKey", { app });
   const expanded = restart && confirmId !== undefined ? phase.kind === "confirming" : undefined;
-  return tipped(
-    restart ? restartTip(app) : launchTip(app),
-    busy ? (
-      <Button size="compact" disabled disabledReason={t("models.control.busyPrev")}>
-        {label}
-      </Button>
-    ) : (
-      <Button
-        size="compact"
-        onClick={restart ? onRestart : onLaunch}
-        ariaExpanded={expanded}
-        ariaControls={expanded ? confirmId : undefined}
-      >
-        {label}
-      </Button>
-    ),
+  return (
+    <BusySlot busy={working} label={busyLabel}>
+      {tipped(
+        restart ? restartTip(app) : launchTip(app),
+        busy && !working ? (
+          <Button size="compact" disabled disabledReason={t("models.control.busyPrev")}>
+            {label}
+          </Button>
+        ) : (
+          <Button
+            size="compact"
+            onClick={working ? undefined : restart ? onRestart : onLaunch}
+            ariaExpanded={expanded}
+            ariaControls={expanded ? confirmId : undefined}
+          >
+            {label}
+          </Button>
+        ),
+      )}
+    </BusySlot>
   );
 }
 
@@ -225,14 +282,13 @@ export function CodexListControls({ state, onNotice, onGatewayState, pick }: Age
     };
   }, []);
   const alive = () => mounted.current;
-  const describe = (error: unknown) => parseBackendError(String(error)).message;
-  /// 行下灰面板：主句 + 原因 + `再试一次`
-  const fail = (message: string, reason: string, retry: () => void) =>
+  /// 行下灰面板：主句 + 原因 + `再试一次`，原文进「!」
+  const fail = (message: string, failure: Failure, retry: () => void) =>
     onNotice(
-      <NoticePanel
+      <FailurePanel
         message={message}
-        reason={reason}
-        action={{ label: t("models.notice.retry"), onClick: retry }}
+        failure={failure}
+        retry={retry}
         onClose={() => onNotice(null)}
       />,
     );
@@ -260,20 +316,27 @@ export function CodexListControls({ state, onNotice, onGatewayState, pick }: Age
     setPhase({ kind: "switching", next });
     setBusy(true);
     let reason: string | null | undefined;
+    // 原文（[detail]）随原因一起记下，进灰面板的「!」
+    let detail: string | undefined;
     try {
       reason = await switchGateway(next, {
         write: (on) => (on ? api.gatewayEnable("codex") : api.gatewayRestore("codex")),
         read: api.gatewayState,
         onState: onGatewayState,
         alive,
-        describe,
+        describe: (error) => {
+          const failure = failureOf(error);
+          detail = failure.detail;
+          return failure.reason;
+        },
       });
     } finally {
       if (alive()) setBusy(false);
     }
     if (reason === undefined || !alive()) return;
     setPhase({ kind: "idle" });
-    if (reason !== null) fail(gatewaySwitchText(next).failed, reason, () => void toggle(next));
+    if (reason !== null)
+      fail(gatewaySwitchText(next).failed, { reason, detail }, () => void toggle(next));
   };
 
   const restart = async () => {
@@ -281,15 +344,15 @@ export function CodexListControls({ state, onNotice, onGatewayState, pick }: Age
     onNotice(null);
     setPhase({ kind: "restarting" });
     setBusy(true);
-    let reason: string | null = null;
+    let reason: Failure | null = null;
     try {
       await api.gatewayRestartCodex();
       // 等旧进程退了才算成，上限 15 秒（同 Codex 的页）
       const settled = await settleAfterRestart(api.gatewayState, onGatewayState, alive);
       if (settled === undefined) return;
-      reason = settled;
+      reason = settled === null ? null : { reason: settled };
     } catch (error) {
-      reason = describe(error);
+      reason = failureOf(error);
     } finally {
       if (alive()) setBusy(false);
     }
@@ -307,7 +370,7 @@ export function CodexListControls({ state, onNotice, onGatewayState, pick }: Age
     onNotice(null);
     setPhase({ kind: "launching" });
     setBusy(true);
-    let reason: string | null = null;
+    let reason: Failure | null = null;
     try {
       await api.gatewayLaunchCodex();
       const deadline = Date.now() + LAUNCH_TIMEOUT_MS;
@@ -317,14 +380,14 @@ export function CodexListControls({ state, onNotice, onGatewayState, pick }: Age
         onGatewayState(fresh);
         if (codexGateway(fresh).codex.app.running) break;
         if (Date.now() >= deadline) {
-          reason = launchTimeout(codexAppName(fresh));
+          reason = { reason: launchTimeout(codexAppName(fresh)) };
           break;
         }
         await new Promise((resolve) => setTimeout(resolve, LAUNCH_POLL_MS));
         if (!alive()) return;
       }
     } catch (error) {
-      reason = describe(error);
+      reason = failureOf(error);
     } finally {
       if (alive()) setBusy(false);
     }
@@ -375,7 +438,8 @@ export function CodexListControls({ state, onNotice, onGatewayState, pick }: Age
 }
 
 /// 模型页里 Codex 那一行下的待办条（注册表 `listRow.Todos`；画板第 1′ 屏「待办条挂在行下」）：正由 agents-manager 管理 +
-/// `接管`、Sophia 写进去的设置被改掉了（Codex 升级后对不上）+ `重新写入`。做不成：行下灰面板 + `再试一次`（经 `onNotice`）。
+/// `接管`、第三方模型的设置已被更改（Codex 升级后对不上）+ `修复`。做不成：行下灰面板 + `再试一次`（经 `onNotice`）。
+/// 开着时设置被别的程序改了（#445）：一条说明，出口是开关本身（关掉），不放键；冲突原句进「!」。
 /// 问题解决自动收起，不给「稍后」
 export function CodexRowTodos({ state, onNotice, onGatewayState }: AgentListRowProps) {
   const [resolving, setResolving] = useState<"takeover" | "rewrite" | null>(null);
@@ -388,8 +452,13 @@ export function CodexRowTodos({ state, onNotice, onGatewayState }: AgentListRowP
   }, []);
   if (state.gateway === null || !state.gateway.supported) return null;
   const codex = codexGateway(state.gateway);
-  const todos: { kind: "takeover" | "rewrite"; message: string; label: string; busy: string }[] =
-    [];
+  const todos: {
+    kind: "takeover" | "rewrite";
+    message: string;
+    label: string;
+    busy: string;
+    tip?: string;
+  }[] = [];
   if (codex.codex.takeover !== null)
     todos.push({
       kind: "takeover",
@@ -403,8 +472,18 @@ export function CodexRowTodos({ state, onNotice, onGatewayState }: AgentListRowP
       message: t("models.todo.drift"),
       label: t("models.issue.rewrite"),
       busy: t("models.todo.rewriting"),
+      tip: t("models.issue.rewriteTip", { path: CODEX.configPath }),
     });
-  if (todos.length === 0) return null;
+  const overridden = codex.codex.overridden ? (
+    <NoticePanel
+      scope="section"
+      message={t("models.todo.overridden", { tool: CODEX.name })}
+      reason={t("models.todo.overriddenReason")}
+      technical={codex.conflict}
+      onCopy={(text) => copyDetails(text)}
+    />
+  ) : null;
+  if (todos.length === 0) return overridden;
 
   const run = async (kind: "takeover" | "rewrite") => {
     onNotice(null);
@@ -417,14 +496,14 @@ export function CodexRowTodos({ state, onNotice, onGatewayState }: AgentListRowP
     } catch (error) {
       if (mounted.current)
         onNotice(
-          <NoticePanel
+          <FailurePanel
             message={
               kind === "takeover"
                 ? t("models.notice.takeoverFailed", { tool: CODEX.name })
                 : t("models.notice.rewriteFailed", { tool: CODEX.name })
             }
-            reason={parseBackendError(String(error)).message}
-            action={{ label: t("models.notice.retry"), onClick: () => void run(kind) }}
+            failure={failureOf(error)}
+            retry={() => void run(kind)}
             onClose={() => onNotice(null)}
           />,
         );
@@ -435,13 +514,16 @@ export function CodexRowTodos({ state, onNotice, onGatewayState }: AgentListRowP
 
   return (
     <>
+      {overridden}
       {todos.map((todo) => (
         <NoticePanel
+          scope="section"
           key={todo.kind}
           message={todo.message}
           busy={resolving === todo.kind ? todo.busy : undefined}
           action={{
             label: todo.label,
+            tip: todo.tip,
             onClick: () => void run(todo.kind),
             disabledReason: resolving !== null ? t("models.control.busyPrev") : undefined,
           }}

@@ -10,7 +10,9 @@ import { holdInert, type InertTarget } from "./PushedPage.tsx";
 /// 标题 `head` 16 / 600。**不高过窗口**：最高＝窗口高减上下各 24（遮罩层的内边距），标题与键区钉住，中间内容
 /// 在弹窗里滚动、上下沿 `--fade-edge` 渐隐（走查 2026-10-08：添加模型提供商的列表一长，标题与键区被切到窗口外）。
 ///
-/// - **点遮罩不收起**：填了一半的东西不该因为点偏了就没了。Esc 交给 `onEscape`（不给＝此刻收不起，比如发送中）；
+/// - **点遮罩交给 `onVeil`**（2026-10-08 产品负责人：别的弹层点外面都收，只有它不收，不统一）：添加 / 编辑模型提供商
+///   同 `取消`（没改动收起，有改动先问一次）；反馈小窗没写东西才收起——它没有「还没发送」那一问，写了的不因点偏就没了。
+///   不给＝点遮罩不收起。Esc 交给 `onEscape`（不给＝此刻收不起，比如发送中）；
 ///   捕获阶段接走，页面不再把它当返回。搜索框里还有字时让给搜索框先清空
 /// - 焦点：打开时表单里已有 `autoFocus` 的框就留在那里，否则落在键区（`.ss-confirm__foot`）第一颗键（`取消`）；
 ///   Tab 只在弹窗里转圈；收起时还给打开前的地方。程序放的焦点不画框（inputModality）
@@ -23,8 +25,13 @@ import { holdInert, type InertTarget } from "./PushedPage.tsx";
 export interface FormDialogProps {
   title: ReactNode;
   children: ReactNode;
-  /// Esc 收起；不给就是此刻收不起
-  onEscape?: () => void;
+  /// Esc 收起；传 `undefined` 就是此刻收不起。必填（可传 `undefined`）：每个弹窗、每一步都得想过这两下怎么收——
+  /// 曾给弹窗第二步接了点遮罩、第一步漏了（2026-10-08 真机），必填之后漏写过不了类型检查
+  onEscape: (() => void) | undefined;
+  /// 点遮罩；传 `undefined` 就是点遮罩不收起。必填，同上
+  onVeil: (() => void) | undefined;
+  /// 先藏起来、让位给叠在它上面的确认框（没保存就关的那一问）：内容都留着，Esc 归确认框；确认框收起后原样回来
+  hidden?: boolean;
   /// 收起、不问（⌘Q 退出时由 `dismissFormDialogs` 调；发送中、保存中也收起，在路上的结果不再理会）
   onDismiss: () => void;
   onPaste?: (event: ClipboardEvent<HTMLDivElement>) => void;
@@ -60,6 +67,8 @@ export function FormDialog({
   title,
   children,
   onEscape,
+  onVeil,
+  hidden = false,
   onDismiss,
   onPaste,
   foot,
@@ -87,9 +96,11 @@ export function FormDialog({
 
   const escape = useRef(onEscape);
   escape.current = onEscape;
+  const hiddenNow = useRef(hidden);
+  hiddenNow.current = hidden;
   useEffect(() => {
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
-      if (event.key !== "Escape" || event.isComposing) return;
+      if (event.key !== "Escape" || event.isComposing || hiddenNow.current) return;
       // 搜索框里还有字：这一下归它（先清空），不收弹窗
       const target = event.target;
       if (
@@ -131,8 +142,11 @@ export function FormDialog({
   };
 
   const layer = (
-    <div className="ss-confirm-layer" role="presentation">
-      <div className="ss-confirm-veil ss-confirm-veil--full" />
+    <div
+      className={hidden ? "ss-confirm-layer ss-confirm-layer--hidden" : "ss-confirm-layer"}
+      role="presentation"
+    >
+      <div className="ss-confirm-veil ss-confirm-veil--full" onClick={onVeil} />
       <div
         ref={dialog}
         className="ss-confirm ss-confirm--wide"

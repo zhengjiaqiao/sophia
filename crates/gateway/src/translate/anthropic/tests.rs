@@ -1802,13 +1802,20 @@ fn ac27_status_table() {
     assert_eq!((e.status, e.error_type), (400, "invalid_request_error"));
     assert_eq!(e.message, "bad key *** rejected", "密钥打码");
     assert_eq!(map(422).status, 400);
-    for status in [401, 403] {
+    // 401 说密钥被拒；403 多半是套餐不含这个模型或账号无权限，只说这个模型用不了（#446）
+    for (status, said) in [
+        (
+            401,
+            "openrouter.ai 拒绝了 Sophia 保存的 API Key\nbad key *** rejected",
+        ),
+        (
+            403,
+            "当前账号无法使用 openrouter.ai 的这个模型\nbad key *** rejected",
+        ),
+    ] {
         let e = map(status);
         assert_eq!((e.status, e.error_type), (403, "permission_error"));
-        assert_eq!(
-            e.message,
-            "openrouter.ai 拒绝了 Sophia 保存的密钥：bad key *** rejected"
-        );
+        assert_eq!(e.message, said, "第一行说人话，上游原文另起一行（#344）");
         assert_eq!(e.should_retry, Some(false));
         assert!(e
             .headers()
@@ -1910,7 +1917,7 @@ fn local_error_constructors() {
     );
     assert_eq!(
         e.message,
-        "Sophia 本机转接的令牌不对：打开 Sophia 的模型页，按提示重新写入"
+        "Sophia 本机转接的令牌无效：请打开 Sophia 的模型页，按提示修复"
     );
     let e = AnthropicError::model_not_selected("kimi");
     assert_eq!(
@@ -1925,7 +1932,7 @@ fn local_error_constructors() {
     );
     assert_eq!(
         e.message,
-        "Sophia 里这家模型提供商已删掉或没有密钥：在 Sophia 里重启 Claude 让改动生效"
+        "Sophia 里这家模型提供商已删除或没有 API Key：在 Sophia 里重启 Claude 让改动生效"
     );
     let e = AnthropicError::upstream_unreachable("timed out");
     assert_eq!((e.status, e.error_type), (502, "api_error"));

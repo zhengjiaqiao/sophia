@@ -23,5 +23,19 @@ if (typeof document !== "undefined" && typeof window !== "undefined") {
   window.addEventListener("pointerdown", () => mark("pointer"), true);
 }
 
+/// 程序正在放焦点（`focusQuietly`）：这一下不算用户带来的
+let quiet = false;
+
 /// 这次焦点是不是用户用键盘带来的
-export const keyboardModality = (): boolean => current === "keyboard";
+export const keyboardModality = (): boolean => !quiet && current === "keyboard";
+
+/// 程序把焦点放到一个控件上（键做完消失后接住焦点）：焦点框照旧按 `data-input` 画，但不唤起提示框——
+/// 用户没在看这颗控件，弹出来会盖住刚出的结果
+export function focusQuietly(el: HTMLElement): void {
+  quiet = true;
+  try {
+    el.focus({ preventScroll: true });
+  } finally {
+    quiet = false;
+  }
+}

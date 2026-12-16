@@ -1,0 +1,283 @@
+/* 下载区（R12，Install.astro；定稿原型 docs/specs/2026-10-09-website-features/install.html）。全在 .final 下。
+   有 JS 且不减少动态时 html 上有 inst-live（活猫接手、按键手感由脚本做），入场前有 inst-pre（Install.astro 的内联脚本在首帧前加）；
+   关 JS、减少动态时两样都没有：静止帧的猫 + CSS 的按键手感。深浅只跟系统（R16），不靠脚本。 */
+.final {
+  text-align: center;
+  padding-block: var(--mk-section);
+  border-top: 1px solid var(--hairline);
+  /* 线稿文件夹：浅色墨线纸底（同应用空态图）；深色降到 ink-mute、底用页面底色，猫才是画面的重点 */
+  --fold-stroke: var(--ink);
+  --fold-fill: var(--paper);
+}
+@media (prefers-color-scheme: dark) {
+  .final {
+    --fold-stroke: var(--ink-mute);
+    --fold-fill: var(--shell);
+  }
+}
+.final__h2 {
+  margin-top: 0;
+  margin-inline: auto;
+}
+/* 很窄时（≤ 400px）字号随页宽再降一点：英文第二行「and hand it the config files.」到 320 宽也是一行 */
+@container site (max-width: 400px) {
+  .final__h2 {
+    font-size: clamp(24px, calc(8.8cqi - 3px), 30px);
+  }
+}
+
+/* 插图：250 × 110（原来那张空态图的显示尺寸），三层——文件夹后片 | 猫（画布）| 静止帧的猫 + 文件夹前片 + 尾巴 + 爪子。
+   画布比插图大（上面留出冒头的空间），由脚本裁到文件夹沿以上；前片是实心的，挡住猫身 */
+.final .art {
+  position: relative;
+  width: min(250px, 60%);
+  aspect-ratio: 250 / 110;
+  margin: 0 auto clamp(28px, 3.4cqi, 44px);
+}
+.final .art svg,
+.final .art canvas {
+  position: absolute;
+  display: block;
+}
+.final .art svg {
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+.final .art-cat {
+  left: -20%;
+  width: 140%;
+  top: -60%;
+  height: 160%;
+  pointer-events: none;
+}
+.final .fold {
+  fill: var(--fold-fill);
+  stroke: var(--fold-stroke);
+  stroke-width: 1.3;
+  stroke-linejoin: round;
+}
+.final .ground {
+  stroke: var(--ctl-border);
+  stroke-width: 1;
+}
+/* 箱外的尾巴：在前片的沿与右壁之前；粗 = 骨架的 0.085 个身高（80 × 0.085） */
+.final .tail path {
+  fill: none;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.final .tail-ink {
+  stroke: var(--cat-body);
+  stroke-width: 6.8;
+}
+.final .tail-rim {
+  stroke: var(--cat-rim);
+  stroke-width: 8.8;
+}
+.final .paw {
+  fill: var(--cat-body);
+  stroke: var(--cat-rim);
+  stroke-width: 2;
+  paint-order: stroke;
+}
+/* 静止帧的猫（catStill 的类名，同 hero-film.css 的 .hf 下那一组） */
+.final .cat-b {
+  fill: var(--cat-body);
+}
+.final .cat-bs {
+  fill: none;
+  stroke: var(--cat-body);
+}
+.final .cat-e {
+  fill: var(--cat-eye);
+}
+.final .cat-es {
+  fill: none;
+  stroke: var(--cat-eye);
+}
+.final .cat-m {
+  fill: var(--ink-mute);
+}
+.final .cat-ms {
+  fill: none;
+  stroke: var(--ink-mute);
+}
+.final .cat-rim {
+  flood-color: var(--cat-rim);
+}
+/* 活猫接手时静止帧那只不画；否则（关 JS、减少动态）画布不画 */
+html.inst-live .final .cat-still {
+  display: none;
+}
+html:not(.inst-live) .final .art-cat {
+  display: none;
+}
+
+.final .dl {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(236px, 1fr));
+  gap: 14px;
+  width: max-content;
+  max-width: 100%;
+  margin: clamp(36px, 4.2cqi, 56px) auto 0;
+}
+.final .dl .btn--hero {
+  justify-content: flex-start;
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+}
+.final .btn--outline {
+  box-shadow:
+    var(--raise),
+    inset 0 0 0 1px var(--ctl-border);
+}
+/* 手靠近影子略重；按下贴近机面、影子收紧（应用 --raise-hover / --raise-pressed 那一套） */
+.final .btn--outline:hover {
+  box-shadow:
+    var(--raise-hover),
+    inset 0 0 0 1px var(--ctl-border);
+}
+.final .btn--outline.down {
+  box-shadow:
+    var(--raise-pressed),
+    inset 0 0 0 1px var(--ctl-border);
+}
+.final .btn--ink.down {
+  box-shadow: var(--raise-ink-pressed);
+}
+/* 活的时候抬起、按下、弹回都由脚本做：CSS 的过渡与悬停位移让开（不然每帧的位移被过渡拖慢） */
+html.inst-live .final .btn--hero {
+  transition: none;
+}
+html.inst-live .final .btn--hero:hover,
+html.inst-live .final .btn--hero:active {
+  transform: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .final .btn--hero,
+  .final .btn--hero:hover,
+  .final .btn--hero:active {
+    transition: none;
+    transform: none;
+  }
+}
+
+/* 命令框跨两列；自己的宽度不参与列宽计算（width: 0 + min-width: 100%），所以列宽只由两个按钮定 */
+.final .brew {
+  grid-column: 1 / -1;
+  width: 0;
+  min-width: 100%;
+  height: 48px;
+  display: flex;
+  align-items: center;
+  border-radius: var(--radius-face);
+  background: var(--recess);
+  box-shadow: inset 0 0 0 1px var(--hairline);
+  font: 400 13.5px / 1 var(--font-mono);
+  overflow: hidden;
+  text-align: left;
+}
+.final .brew code {
+  flex: 1;
+  min-width: 0;
+  padding-inline: 16px;
+  white-space: nowrap;
+  overflow-x: auto;
+  scrollbar-width: none;
+  /* tokens.css 给根上了 -webkit-user-select: none（界面文字不可拖选），WebKit 只认带前缀的那条：两条都写，Safari 里才选得中 */
+  user-select: all;
+  -webkit-user-select: all;
+}
+.final .brew code::before {
+  content: "$ ";
+  color: var(--ink-faint);
+}
+.final .brew__copy {
+  position: relative;
+  flex: none;
+  align-self: stretch;
+  display: grid;
+  place-items: center;
+  min-width: 84px;
+  padding-inline: 14px;
+  border: 0;
+  border-left: 1px solid var(--hairline);
+  background: transparent;
+  cursor: pointer;
+  font: 500 13px var(--font-ui);
+  color: var(--ink);
+  overflow: hidden;
+  -webkit-tap-highlight-color: transparent;
+}
+.final .brew__copy:hover {
+  background: var(--surface);
+}
+/* 键上的字：新旧两句叠在同一格里，换字时旧的升出去、新的从下面升上来 */
+.final .brew__copy .lbl {
+  grid-area: 1 / 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+.final .brew__copy .lbl.out {
+  position: absolute;
+  inset: 0;
+}
+.final .brew__copy .ck {
+  width: 11px;
+  height: 11px;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.final .meta {
+  margin: 18px 0 0;
+  font-size: 14px;
+  color: var(--ink-mute);
+}
+/* 手机宽：两键与命令框纵向撑满同宽（AC8） */
+@container site (max-width: 640px) {
+  .final .dl {
+    grid-template-columns: minmax(0, 1fr);
+    width: 100%;
+  }
+  .final .brew {
+    font-size: 12px;
+  }
+  .final .brew__copy {
+    min-width: 64px;
+  }
+}
+/* 很窄（≤ 440）：命令放不下一行时在 tap 路径前折行，第二行与命令首字对齐（悬挂缩进让开「$ 」），
+   不横向滚动；框随之变高，复制键照样常显、整高 */
+@container site (max-width: 440px) {
+  .final .brew {
+    height: auto;
+    min-height: 48px;
+  }
+  .final .brew code {
+    white-space: normal;
+    overflow: visible;
+    padding-block: 8px;
+    line-height: 1.55;
+    padding-left: calc(16px + 2ch);
+    text-indent: -2ch;
+  }
+  .final .brew code .seg {
+    white-space: nowrap;
+  }
+}
+/* 首帧之前就藏好入场前的样子（不会先闪一下终态）；字体就绪后由入场接手 */
+html.inst-pre .final .art,
+html.inst-pre .final .h2,
+html.inst-pre .final .dl > *,
+html.inst-pre .final .meta {
+  opacity: 0;
+}

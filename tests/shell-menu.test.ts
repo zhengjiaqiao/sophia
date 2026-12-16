@@ -62,6 +62,20 @@ test("AC5 ⌘1 / ⌘2 / ⌘3：换目的地，各页的位置不变（两页各�
   assert.equal(routeMenuCommand("dest-skills", n, false).nav.destination, "skills");
 });
 
+test("#684 ⌘1 / ⌘2 进 SKILLS / MCP 一律落在 我的；已停在那一页的 发现 时按它同再点侧栏，回 我的", () => {
+  const skillsDiscover = goFace(DEFAULT_NAV, "discover");
+  const toMcp = routeMenuCommand("dest-mcp", skillsDiscover, false).nav;
+  assert.equal(toMcp.destination, "mcp");
+  assert.equal(faceOf(toMcp), "mine");
+  const backToSkills = routeMenuCommand("dest-skills", toMcp, false).nav;
+  assert.equal(faceOf(backToSkills), "mine", "SKILLS 上次停在 发现 也不记");
+  const again = routeMenuCommand("dest-skills", skillsDiscover, false).nav;
+  assert.equal(again.destination, "skills");
+  assert.equal(faceOf(again), "mine");
+  const mine = goDestination(DEFAULT_NAV, "skills");
+  assert.equal(routeMenuCommand("dest-skills", mine, false).nav, mine, "已在 我的：不换页");
+});
+
 test("添加来源…：在 SKILLS 时交给当前页；在别处（含 MCP，它不再添加来源）先到 SKILLS", () => {
   const onSkills = goDestination(DEFAULT_NAV, "skills");
   const r = routeMenuCommand("add-source", onSkills, false);
@@ -73,6 +87,31 @@ test("添加来源…：在 SKILLS 时交给当前页；在别处（含 MCP，�
   const fromModels = routeMenuCommand("add-source", goDestination(DEFAULT_NAV, "models"), false);
   assert.equal(fromModels.nav.destination, "skills");
   assert.equal(fromModels.page, "add-source");
+});
+
+test("#624 从链接安装… / 从配置安装…：到对应那一页的 我的（停在 发现 时先回来）再交给它推入", () => {
+  for (const [command, dest] of [
+    ["install-link", "skills"],
+    ["install-config", "mcp"],
+  ] as const) {
+    // 已在那一页的 我的：不换页，直接交给它
+    const here = goDestination(DEFAULT_NAV, dest);
+    const r = routeMenuCommand(command, here, false);
+    assert.equal(r.nav, here, command);
+    assert.equal(r.page, command);
+    // 停在那一页的 发现：先回到 我的
+    const discover = routeMenuCommand(command, goFace(here, "discover"), false);
+    assert.equal(faceOf(discover.nav), "mine", command);
+    assert.equal(discover.page, command);
+    // 在另一页、模型页：先切过去，那一页上次停在 发现 也回到 我的
+    for (const from of ["models", dest === "skills" ? "mcp" : "skills"] as const) {
+      const away = goDestination(goFace(goDestination(DEFAULT_NAV, dest), "discover"), from);
+      const went = routeMenuCommand(command, away, false);
+      assert.equal(went.nav.destination, dest, `${command} from ${from}`);
+      assert.equal(faceOf(went.nav), "mine", `${command} from ${from}`);
+      assert.equal(went.page, command);
+    }
+  }
 });
 
 test("R4 发现 里没有管来源的键：停在 发现 时 添加来源… / 切换项目… 先回到这一页的 我的", () => {
@@ -139,6 +178,17 @@ test("右键菜单：条件项拿掉之后不留空段", () => {
     a,
     "separator",
     b,
+  ]);
+});
+
+test("右键菜单：子菜单收拾完是空的拿掉，只剩一项摊平成一项（名字用子菜单名）", () => {
+  const run = () => undefined;
+  const one = { label: "Codex", run };
+  const two = { label: "Cursor", run };
+  assert.deepEqual(tidyItems([{ label: "拷贝路径", items: ["separator"] }]), []);
+  assert.deepEqual(tidyItems([{ label: "拷贝路径", items: [one] }]), [{ label: "拷贝路径", run }]);
+  assert.deepEqual(tidyItems([{ label: "拷贝路径", items: [one, "separator", two] }]), [
+    { label: "拷贝路径", items: [one, "separator", two] },
   ]);
 });
 

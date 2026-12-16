@@ -7,6 +7,7 @@ import {
   goDestination,
   goFace,
   goLocation,
+  goSlot,
   locationOf,
   locationsOf,
   migrateFromPlace,
@@ -14,10 +15,11 @@ import {
   parseNav,
   resolveNav,
   serializeNav,
+  slotOf,
 } from "../src/shell/nav.ts";
 
 /// 导航状态（spec 2026-09-26-object-first-navigation R3 R12；2026-09-27-skill-mcp-market R1–R3）：
-/// 目的地、位置、两页各自的面分开记
+/// 目的地、位置分开记；面（`我的 ｜ 发现`）只属于此刻这一页、这一趟（#684）
 
 const A = "project:/w/a";
 const B = "project:/w/b";
@@ -29,7 +31,7 @@ test("AC23 首次打开（没有记录、记录坏了）：落在 SKILLS · 我�
   }
   assert.equal(DEFAULT_NAV.destination, "skills");
   assert.deepEqual(DEFAULT_NAV.location, { skills: "all", mcp: "all" });
-  assert.deepEqual(DEFAULT_NAV.face, { skills: "mine", mcp: "mine" });
+  assert.equal(DEFAULT_NAV.face, "mine");
 });
 
 test("R12 目的地与位置分开记：从模型页回到 SKILLS，位置仍是上次的", () => {
@@ -40,9 +42,7 @@ test("R12 目的地与位置分开记：从模型页回到 SKILLS，位置仍是
 });
 
 test("认不得的字段逐项回到默认", () => {
-  const n = parseNav(
-    JSON.stringify({ destination: "用量", location: "/etc", face: { skills: "市场", mcp: 1 } }),
-  );
+  const n = parseNav(JSON.stringify({ destination: "用量", location: "/etc", face: "市场" }));
   assert.deepEqual(n, DEFAULT_NAV);
   const u = parseNav(JSON.stringify({ destination: "mcp", location: "user" }));
   assert.deepEqual(
@@ -68,18 +68,67 @@ test("位置两页各记各的（产品负责人：skill 和 mcp 的筛选项不
   assert.deepEqual(bad.location, { skills: "all", mcp: A }, "逐页认");
 });
 
-test("AC1 R1 我的 ｜ 发现：两页各记各的；切到别的页再回来仍在上次那一面；存下来再读回来一样", () => {
+test("#684 从外面进 SKILLS / MCP 一律落在 我的：发现 不跨页记住；页内切换照旧", () => {
   const skillsDiscover = goFace(DEFAULT_NAV, "discover");
   assert.equal(faceOf(skillsDiscover), "discover");
-  const onMcp = goDestination(skillsDiscover, "mcp");
-  assert.equal(faceOf(onMcp), "mine", "MCP 页没切过，仍是 我的");
-  const back = goDestination(onMcp, "skills");
-  assert.equal(faceOf(back), "discover", "回到 SKILLS 停在 发现");
-  assert.deepEqual(parseNav(serializeNav(back)), back);
-  assert.equal(goFace(back, "discover"), back, "已经在那一面：原样返回同一个对象");
+  assert.equal(
+    goFace(skillsDiscover, "discover"),
+    skillsDiscover,
+    "已经在那一面：原样返回同一个对象",
+  );
+  assert.equal(faceOf(goFace(skillsDiscover, "mine")), "mine", "页内切回 我的");
+  for (const away of ["mcp", "models", "usage", "settings"] as const) {
+    const out = goDestination(skillsDiscover, away);
+    assert.equal(faceOf(out), "mine", `到 ${away}`);
+    assert.equal(faceOf(goDestination(out, "skills")), "mine", `从 ${away} 回 SKILLS 落 我的`);
+  }
+  const mcpDiscover = goFace(goDestination(DEFAULT_NAV, "mcp"), "discover");
+  assert.equal(faceOf(goDestination(mcpDiscover, "skills")), "mine", "从 MCP · 发现 到 SKILLS");
+  assert.equal(
+    faceOf(goDestination(goDestination(mcpDiscover, "models"), "mcp")),
+    "mine",
+    "MCP 也一样",
+  );
   const models = goDestination(DEFAULT_NAV, "models");
   assert.equal(goFace(models, "discover"), models, "模型页没有面");
   assert.equal(faceOf(models), "mine");
+});
+
+test("#684 停在 发现 时再点一次侧栏里已选中的那一项回到 我的；停在 我的 时再点不变（同一个对象）", () => {
+  for (const page of ["skills", "mcp"] as const) {
+    const mine = goDestination(DEFAULT_NAV, page);
+    assert.equal(goDestination(mine, page), mine, `${page}：在 我的 再点不变`);
+    const discover = goFace(mine, "discover");
+    const back = goDestination(discover, page);
+    assert.equal(back.destination, page);
+    assert.equal(faceOf(back), "mine", `${page}：在 发现 再点回 我的`);
+  }
+  const settings = goDestination(DEFAULT_NAV, "settings");
+  assert.equal(goDestination(settings, "settings"), settings, "没有面的页再点不变");
+});
+
+test("#684 面不存盘：应用打开时一律落在 我的；旧记录里的 discover 也落 我的；位置照旧记住", () => {
+  const n = goFace(goLocation(goDestination(DEFAULT_NAV, "mcp"), A), "discover");
+  const saved = JSON.parse(serializeNav(n)) as Record<string, unknown>;
+  assert.equal("face" in saved, false, "不写面");
+  const back = parseNav(serializeNav(n));
+  assert.equal(back.destination, "mcp");
+  assert.equal(faceOf(back), "mine");
+  assert.equal(locationOf(back), A, "位置照旧记住");
+  const old = parseNav(
+    JSON.stringify({
+      destination: "skills",
+      location: { skills: A, mcp: "all" },
+      face: { skills: "discover", mcp: "discover" },
+    }),
+  );
+  assert.equal(faceOf(old), "mine", "#684 之前存下的 发现 不读");
+  assert.equal(locationOf(old), A);
+});
+
+test("#684 模型页 / 用量页不可用时落回 SKILLS 也是 我的", () => {
+  const m = goDestination(goFace(DEFAULT_NAV, "discover"), "models");
+  assert.equal(faceOf(resolveNav(m, [], false)), "mine");
 });
 
 test("AC4 R3 旧范围换算成位置：全部 / 项目级（未选）→ 全部；选了项目 → 它；用户级 → 用户级", () => {
@@ -174,4 +223,34 @@ test("R2 位置算出这一屏涉及的位置：全部＝用户级 + 全部项�
   assert.deepEqual(locationsOf("all", []), [GLOBAL_KEY], "没有项目时全部就是用户级");
   assert.deepEqual(locationsOf("user", projects), [GLOBAL_KEY]);
   assert.deepEqual(locationsOf(B, projects), [B], "某个项目不带用户级");
+});
+
+test("#671 末位记住的项目：两页各记各的，存下来再读回来一样；升级前的记录没有这一项时都是没记", () => {
+  const n = goSlot(goDestination(DEFAULT_NAV, "skills"), A);
+  assert.equal(slotOf(n), A);
+  assert.equal(slotOf(goDestination(n, "mcp")), null, "MCP 那一页没记");
+  assert.deepEqual(parseNav(serializeNav(n)), n, "重开应用还在");
+  const old = parseNav(JSON.stringify({ destination: "mcp", location: { skills: A, mcp: "all" } }));
+  assert.deepEqual(old.slot, { skills: null, mcp: null });
+  assert.equal(old.location.skills, A, "旧记录别的项照读");
+  assert.deepEqual(
+    parseNav(JSON.stringify({ ...DEFAULT_NAV, slot: { skills: "/etc", mcp: 3 } })).slot,
+    { skills: null, mcp: null },
+    "认不得的值当没记",
+  );
+});
+
+test("#671 goSlot 没变、不在 SKILLS / MCP 时原样返回同一个对象（不白白重画、不触发保存）", () => {
+  const n = goSlot(DEFAULT_NAV, A);
+  assert.equal(goSlot(n, A), n);
+  const settings = goDestination(n, "settings");
+  assert.equal(goSlot(settings, B), settings);
+});
+
+test("#671 末位记住的项目被取消勾选、文件夹没了：项目列表读回来之后忘掉；没读回来之前不动", () => {
+  const n = goSlot(goSlot(goDestination(DEFAULT_NAV, "mcp"), B), B);
+  const both = { ...n, slot: { skills: A, mcp: B } };
+  assert.equal(resolveNav(both, null, null), both, "没读回来不动");
+  assert.equal(resolveNav(both, [A, B], null), both, "都在：同一个对象");
+  assert.deepEqual(resolveNav(both, [CB, A], null).slot, { skills: A, mcp: null });
 });

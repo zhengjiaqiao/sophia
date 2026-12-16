@@ -49,7 +49,7 @@ test("offerReport：有接收服务、且自动上报没在生效（关着，或
     false,
     "没有接收服务",
   );
-  assert.equal(offerReport(null), false, "还没读回来、内部版");
+  assert.equal(offerReport(null), false, "还没读回来");
 });
 
 test("crashNotice：上次意外退出、且同上一条规则时才提示", () => {
@@ -59,7 +59,7 @@ test("crashNotice：上次意外退出、且同上一条规则时才提示", () 
   assert.equal(crashNotice(true, null), false);
 });
 
-test("sentPlacement：入口键还挂着就锚在键下；发送中切走了页面（键不在了）出在右下", () => {
+test("sentPlacement：入口键还挂着就锚在键下；发送中切走了页面（键不在了）出在底部居中", () => {
   assert.equal(sentPlacement(1), "anchored");
   assert.equal(sentPlacement(2), "anchored");
   assert.equal(sentPlacement(0), "corner");
@@ -296,17 +296,17 @@ test("sendKey：没写字时发送是灰的，理由「先写几句」；失败�
   assert.deepEqual(sendKey({ text: "  \n", failed: null, sending: false }), {
     label: "common.feedback.send",
     disabledReason: "common.feedback.writeFirst",
-    cancelDisabledReason: null,
+    busyReason: null,
   });
   assert.deepEqual(sendKey({ text: "打不开", failed: null, sending: false }), {
     label: "common.feedback.send",
     disabledReason: null,
-    cancelDisabledReason: null,
+    busyReason: null,
   });
   assert.deepEqual(sendKey({ text: "打不开", failed: "network", sending: false }), {
     label: "common.feedback.retry",
     disabledReason: null,
-    cancelDisabledReason: null,
+    busyReason: null,
   });
 });
 
@@ -391,10 +391,10 @@ test("坏图 + 原样重试：两次发送用同一个草稿 id（按实际带�
   assert.deepEqual(ids, ["id1", "id1"]);
 });
 
-test("sendKey：发送中两颗键都禁用，理由「正在发送」（键盘也按不动取消，请求在路上不能把小窗关掉）", () => {
+test("sendKey：发送中两颗键都按不动，理由「正在发送」走 aria-disabled（不用 disabled：焦点不丢；请求在路上不能把小窗关掉）", () => {
   assert.deepEqual(sendKey({ text: "x", failed: null, sending: true }), {
     label: "common.feedback.send",
-    disabledReason: "common.feedback.sending",
-    cancelDisabledReason: "common.feedback.sending",
+    disabledReason: null,
+    busyReason: "common.feedback.sending",
   });
 });

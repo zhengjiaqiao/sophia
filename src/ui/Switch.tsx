@@ -7,13 +7,13 @@ import { dragEnd, dragMove, dragStart, type SwitchDrag } from "./switchDrag.ts";
 /// 开关（DESIGN「开关」「控件有重量」，物性之三）：一个**当场生效**的布尔状态，对象就是它所在的那一行。
 /// 开关旁边不写「已启用」——它自己就是状态。不需要确认。
 ///
-/// 实物滑动开关：`recess` 凹槽 + 抬起的纸面滑块（`raise`，面上无纹）。刻线印在槽上：
+/// 实物滑动开关：关着 `track` 深一档的槽（机面上看得见）、开着 `recess` 凹槽 + 抬起的纸面滑块（`raise`，面上无纹）。刻线印在槽上：
 /// 开＝滑块在右、左边露出一道 8×2 的橙线；关＝滑块在左、盖住它。位置 + 刻线两重表达，
 /// 色弱用户靠位置不丢信息。**开关旁不再点指示点**（紧挨开关的灯是同一件事说两遍）；橙只在这里和指示点上。
 ///
 /// 两档，按角色选不按重要性选：
 /// - `regular` 34×20（滑块 16、行程 14、刻线 8×2）：能力的总开关（Codex「第三方模型」、托盘）
-/// - `compact` 28×16（滑块 12、行程 12、刻线 6×2）：行内的规则状态（来源管理页「以后新出现的自动加到」）
+/// - `compact` 28×16（滑块 12、行程 12、刻线 6×2）：行内的规则状态（来源管理页「新出现的自动加到」）
 ///
 /// 物性做在重量、拖动与停靠上：悬停滑块影子略重；按住滑块贴近槽底（`raise-pressed` + 按压变形）；
 /// 点一下或拖过去，滑块由阻尼弹簧停靠（200ms `--spring-slide`），刻条在判定后 120ms 换色。
@@ -35,6 +35,9 @@ export interface SwitchProps {
   /// 给了就禁用。原因提示框悬停出、**按下当即出**（DESIGN「所有点了做不了的控件，按下当即说明原因」：
   /// 它是开关，用户一定会去点）；外面再包的提示框（「打开：…」）禁用期间让给它
   disabledReason?: string;
+  /// 忙碌期间原本给的理由（`上一步还没做完`）：开关不禁用（`aria-disabled`，留在 Tab 顺序里，焦点不丢），
+  /// 点不动，原因进提示框。外面由 `BusySlot` 锁住
+  ariaDisabledReason?: string;
   /// 禁用原因提示框的优先方向（默认上方）
   tipPlacement?: "top" | "bottom";
   /// 外面包的 Tooltip 经 cloneElement 挂上来的，转给 <button>
@@ -54,10 +57,12 @@ export function Switch({
   label,
   title,
   disabledReason,
+  ariaDisabledReason,
   tipPlacement,
   "aria-describedby": describedBy,
 }: SwitchProps) {
   const disabled = Boolean(disabledReason);
+  const inert = disabled || ariaDisabledReason !== undefined;
   // 正在槽上按着：拖动状态（滑块跟手的位移）。ref 给事件处理读最新值，state 给渲染
   const [drag, setDragState] = useState<SwitchDrag | null>(null);
   const dragRef = useRef<SwitchDrag | null>(null);
@@ -74,7 +79,7 @@ export function Switch({
 
   const onPointerDown = (e: ReactPointerEvent<HTMLSpanElement>) => {
     if (e.button !== 0) return;
-    const start = dragStart(checked, travelOf(e.currentTarget), e.clientX, e.timeStamp, disabled);
+    const start = dragStart(checked, travelOf(e.currentTarget), e.clientX, e.timeStamp, inert);
     if (!start) return;
     e.currentTarget.setPointerCapture?.(e.pointerId);
     setDrag(start);
@@ -104,7 +109,12 @@ export function Switch({
     : undefined;
 
   return (
-    <ReasonTip reason={disabledReason} tip={title} placement={tipPlacement}>
+    <ReasonTip
+      reason={disabledReason ?? ariaDisabledReason}
+      tip={title}
+      placement={tipPlacement}
+      selfFocusable={!disabled && ariaDisabledReason !== undefined}
+    >
       <button
         type="button"
         role="switch"
@@ -113,8 +123,9 @@ export function Switch({
         aria-describedby={describedBy}
         className={classes.join(" ")}
         disabled={disabled}
+        aria-disabled={ariaDisabledReason !== undefined && !disabled ? true : undefined}
         onClick={
-          disabled
+          inert
             ? undefined
             : () => {
                 if (handled.current) {
@@ -128,10 +139,10 @@ export function Switch({
         <span
           className="ss-switch__track"
           aria-hidden="true"
-          onPointerDown={disabled ? undefined : onPointerDown}
-          onPointerMove={disabled ? undefined : onPointerMove}
-          onPointerUp={disabled ? undefined : onPointerUp}
-          onPointerCancel={disabled ? undefined : onPointerCancel}
+          onPointerDown={inert ? undefined : onPointerDown}
+          onPointerMove={inert ? undefined : onPointerMove}
+          onPointerUp={inert ? undefined : onPointerUp}
+          onPointerCancel={inert ? undefined : onPointerCancel}
         >
           <span className="ss-switch__scribe" />
           <span className="ss-switch__knob" style={knobStyle} />
@@ -167,6 +178,8 @@ export interface CheckboxProps {
   onChange?: (next: boolean) => void;
   /// 读屏名，**必填**：视觉上勾选框挨着的名字常常不在同一个元素里
   label: string;
+  /// 名字之外还要念的字的元素 id（挨着的原因、路径等，#527）
+  describedBy?: string;
   /// 给了就是「不可选」：`hairline` 边、透明底，原因提示框悬停出、按下当即出（已添加的行）
   disabledReason?: string;
 }
@@ -178,7 +191,7 @@ export interface CheckboxProps {
 ///
 /// 行悬停钩子：列表 / 表格的行元素加 `data-checkrow`，悬停这一行时它里面的勾选框进「手靠近」态
 /// （ui.css `[data-checkrow]:hover .ss-checkbox`），页面不必各写一份覆盖
-export function Checkbox({ checked, onChange, label, disabledReason }: CheckboxProps) {
+export function Checkbox({ checked, onChange, label, describedBy, disabledReason }: CheckboxProps) {
   const disabled = Boolean(disabledReason);
   const classes = ["ss-checkbox"];
   if (checked === true) classes.push("is-on");
@@ -190,6 +203,7 @@ export function Checkbox({ checked, onChange, label, disabledReason }: CheckboxP
         role="checkbox"
         aria-checked={checked === "mixed" ? "mixed" : checked}
         aria-label={label}
+        aria-describedby={describedBy}
         className={classes.join(" ")}
         disabled={disabled}
         onClick={disabled ? undefined : () => onChange?.(checked !== true)}

@@ -25,16 +25,3 @@ export function relativeTime(ms: number, now: Date = new Date(), inline = false)
   if (days < 30) return tn("time.relative.days", days);
   return shortDate(ms, now);
 }
-
-/// 自动规则最近一次执行的读数：skill「2 分钟前 · 加到 3 个」，MCP「2 分钟前 · 写进 3 个」。
-/// `noun`：来源的种类（`skill` / `MCP`），各一句整句。纯函数，`now` 由调用方传（测试用）
-export function lastAutoText(
-  run: { at: number; added: number },
-  noun: "skill" | "MCP",
-  now: Date = new Date(),
-): string {
-  const params = { when: relativeTime(run.at, now) };
-  return noun === "MCP"
-    ? tn("time.lastAutoMcp", run.added, params)
-    : tn("time.lastAutoSkill", run.added, params);
-}

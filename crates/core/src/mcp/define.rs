@@ -1202,10 +1202,11 @@ fn resolve_targets(env: &Env, harnesses: &[Harness], request: &McpInstallRequest
                 blocked(&mut target, reason);
                 return target;
             };
-            // 项目里的 Claude Code：self（缺省）写本地配置（selector 是项目路径），team 写 .mcp.json
+            // 项目里的 Claude Code：缺省（team）写项目的 .mcp.json，同别的 agent 写各自的项目文件（#492）；
+            // self（安装页勾了「不随仓库提交」）写本地配置（selector 是项目路径）
             let claude_local = id == "claude-code"
                 && !projects.is_empty()
-                && request.claude_code_scope.as_deref() != Some("team");
+                && request.claude_code_scope.as_deref() == Some("self");
             let location = discover_locations(env, std::slice::from_ref(harness), projects)
                 .locations
                 .into_iter()
@@ -1613,7 +1614,7 @@ impl ProjectRepo {
     }
 
     /// 这个目标写的是不是项目里的文件：是就给项目根（项目根是软链接时为真实路径）与它在 `.gitignore` 里的那一行。
-    /// Claude Code 仅自己写的是 `~/.claude.json` 里项目那一格（有 `selector`），不进仓库
+    /// Claude Code 本地配置写的是 `~/.claude.json` 里项目那一段（有 `selector`），不进仓库
     fn project_line(&self, target: &Target) -> Option<(PathBuf, String)> {
         let root = self.root.as_deref()?;
         let location = target.location.as_ref()?;
@@ -1667,7 +1668,8 @@ fn report_entry(name: &str, target_id: &str, outcome: &str, message: &str) -> Mc
 
 /// 把定义写进请求里勾选的 agent（R8 / R10）。填的值替换 `${KEY}`；选填没填的（整个值就是占位）
 /// 整项不写，其余还空着占位的那条不写。能写的按文件一批：文本级插入、备份、原子替换，
-/// 报告里 `created`；已有一样的、写不过去的是 `skipped` + 原因；写的时候出错是 `failed`。
+/// 报告里 `created`；已有一样的是 `skipped`；写不过去的（检查之后才被拒的也算）与写的时候出错的是
+/// `failed` + 原因，前端据此分清「一处都没写成」与「都已有一样」（#428）。
 /// 撤销记录在报告里（`take_undo`），与 MCP 页的写入同一种，交给 `mcp_undo_write`。
 /// 会写 `~/.codex/config.toml`：调用方先拿 `config_lock`
 /// 改已有文件前的备份放进 `backups`（Sophia 的备份目录，见 `atomicfile::backup`）
@@ -1715,7 +1717,7 @@ pub fn write_definitions(
                     &crate::t!("mcp.report.sameSkipped"),
                 )),
                 Verdict::Bad(reason) => {
-                    skipped.push(report_entry(&def.name, &target_id, "skipped", &reason))
+                    skipped.push(report_entry(&def.name, &target_id, "failed", &reason))
                 }
             }
         }
@@ -1735,7 +1737,7 @@ pub fn write_definitions(
 }
 
 /// 密钥提醒（S19）：写成了的项目文件，按判断加进项目根的 `.gitignore`——来源被忽略的照搬（安装页不会有），
-/// 第一次暴露的看用户勾没勾「同时加进 .gitignore」。没写成的记进 `gitignore_failed`，配置照样算写成
+/// 第一次暴露的看用户勾没勾「不随仓库提交」（Claude Code 勾了直接写本地配置，不到这里）。没写成的记进 `gitignore_failed`，配置照样算写成
 fn ignore_written_keys(
     request: &McpInstallRequest,
     targets: &[Target],
@@ -1792,6 +1794,8 @@ mod tests {
 
     fn harness(id: &str, name: &str) -> Harness {
         Harness {
+            reads: Vec::new(),
+            project_reads: Vec::new(),
             id: id.into(),
             display_name: name.into(),
             brand: id.into(),
@@ -1799,9 +1803,6 @@ mod tests {
             project_dir: None,
             global_dir: None,
             universal: false,
-            agent_dirs: Vec::new(),
-            managed_global_dir: false,
-            agent_labels: None,
         }
     }
 
@@ -2263,7 +2264,7 @@ API_KEY = "${DOCS_KEY}"
             .iter()
             .map(|e| (e.name.as_str(), e.outcome.as_str()))
             .collect();
-        assert_eq!(outcomes, [("filesystem", "created"), ("github", "skipped")]);
+        assert_eq!(outcomes, [("filesystem", "created"), ("github", "failed")]);
         let written: Value =
             serde_json::from_slice(&fs::read(desktop_path(&env).unwrap()).unwrap()).unwrap();
         let keys: Vec<_> = written["mcpServers"].as_object().unwrap().keys().collect();
@@ -2418,22 +2419,30 @@ API_KEY = "${DOCS_KEY}"
     }
 
     #[test]
-    fn project_claude_code_defaults_to_local_config() {
+    fn project_claude_code_defaults_to_the_project_file() {
         let tree = TempTree::new();
         let home = tree.dir("home");
         let project = tree.dir("proj");
         let env = env(&home);
         let key = format!("project:{}", project.display());
-        // 没写 scope 与写 self 一样；~/.claude.json 本身还不存在也能建出来
-        for scope in [None, Some("self".to_string())] {
+        // 没写 scope 与写 team 一样：写项目的 .mcp.json（#492，各 agent 统一默认放项目文件）
+        for scope in [None, Some("team".to_string())] {
             let mut request = request(vec![filesystem()], &key, &["claude-code"], &[]);
             request.claude_code_scope = scope;
             let checks = check_targets(&env, &six(), &request);
             let code = check(&checks, "claude-code");
-            assert_eq!(code.status, McpTargetStatus::Ok, "{code:?}");
-            assert_eq!(code.location_id, Some(local_id(&project)));
+            assert_eq!(
+                code.location_id,
+                Some(format!("project:{}::claude-code", project.display()))
+            );
         }
-        let request = request(vec![filesystem()], &key, &["claude-code"], &[]);
+        // self（勾了「不随仓库提交」）：本地配置；~/.claude.json 本身还不存在也能建出来
+        let mut request = request(vec![filesystem()], &key, &["claude-code"], &[]);
+        request.claude_code_scope = Some("self".into());
+        let checks = check_targets(&env, &six(), &request);
+        let code = check(&checks, "claude-code");
+        assert_eq!(code.status, McpTargetStatus::Ok, "{code:?}");
+        assert_eq!(code.location_id, Some(local_id(&project)));
         let report = write_definitions(&env, &six(), &request, backups());
         assert!(
             report.entries.iter().all(|e| e.outcome == "created"),
@@ -2446,7 +2455,7 @@ API_KEY = "${DOCS_KEY}"
         assert_eq!(servers["filesystem"]["command"], "npx");
         assert!(
             !project.join(".mcp.json").exists(),
-            "默认仅自己：不创建仓库里的 .mcp.json"
+            "本地配置：不创建仓库里的 .mcp.json"
         );
     }
 
@@ -2490,7 +2499,8 @@ API_KEY = "${DOCS_KEY}"
         let before = b"{\r\n  \"numStartups\": 3,\r\n  \"projects\": {\r\n    \"/other\": {\"mcpServers\": {\"x\": {\"command\": \"x\"}}}\r\n  }\r\n}\r\n".to_vec();
         write(&claude, &before);
         let key = format!("project:{}", project.display());
-        let request = request(vec![filesystem()], &key, &["claude-code"], &[]);
+        let mut request = request(vec![filesystem()], &key, &["claude-code"], &[]);
+        request.claude_code_scope = Some("self".into());
         let report = write_definitions(&env, &six(), &request, backups());
         assert!(
             report.entries.iter().all(|e| e.outcome == "created"),
@@ -2541,7 +2551,8 @@ API_KEY = "${DOCS_KEY}"
         let env1 = env(&home);
         let key = format!("project:{}", project.display());
         // 本地配置里已有一样的 filesystem
-        let request_self = request(vec![filesystem()], &key, &["claude-code"], &[]);
+        let mut request_self = request(vec![filesystem()], &key, &["claude-code"], &[]);
+        request_self.claude_code_scope = Some("self".into());
         let report = write_definitions(&env1, &six(), &request_self, backups());
         assert!(report.entries.iter().all(|e| e.outcome == "created"));
 
@@ -2568,7 +2579,7 @@ API_KEY = "${DOCS_KEY}"
         let checks = check_targets(&env, &six(), &request_team);
         assert_eq!(check(&checks, "claude-code").status, McpTargetStatus::Same);
         let mut request_self = request_team.clone();
-        request_self.claude_code_scope = None;
+        request_self.claude_code_scope = Some("self".into());
         let checks = check_targets(&env, &six(), &request_self);
         assert_eq!(check(&checks, "claude-code").status, McpTargetStatus::Ok);
     }
@@ -2669,7 +2680,8 @@ API_KEY = "${DOCS_KEY}"
             &request(vec![github()], "global", &["claude-code"], &[]),
             backups(),
         );
-        assert_eq!(report.entries[0].outcome, "skipped");
+        // 写入时被拒记 `failed`（#428）：与「已有一样」的 `skipped` 分开，前端据此判断一处都没写成
+        assert_eq!(report.entries[0].outcome, "failed");
         assert_eq!(report.entries[0].message, "github 还有没填的 GITHUB_TOKEN");
         assert!(!home.join(".claude.json").exists());
         assert!(report.take_undo().is_none());
@@ -2686,6 +2698,7 @@ API_KEY = "${DOCS_KEY}"
             ),
             backups(),
         );
+        assert_eq!(report.entries[0].outcome, "failed");
         assert!(report.entries[0].message.contains("GITHUB_TOKEN 的值里有"));
         assert!(!home.join(".claude.json").exists());
     }
@@ -2886,7 +2899,7 @@ API_KEY = "${DOCS_KEY}"
             &request(unknown, "global", &all, &[]),
             backups(),
         );
-        assert!(report.entries.iter().all(|e| e.outcome == "skipped"));
+        assert!(report.entries.iter().all(|e| e.outcome == "failed"));
         // Codex 自己也写不了的 Codex 字段：连 Codex 也不写
         let codex = servers("[mcp_servers.x]\ncommand = \"x\"\nenabled_tools = [\"a\"]\n");
         let checks = check_targets(&env, &six(), &request(codex, "global", &all, &[]));

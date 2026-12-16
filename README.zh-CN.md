@@ -2,7 +2,7 @@
   <img src="./assets/readme/hero.zh-CN.svg" width="100%" alt="Sophia：一处管好各个 AI 编码 agent 共用的 skill、MCP 和模型。表格里 skill 是行，Claude Code、Codex、Cursor 是列，一眼看出哪个 agent 有哪个 skill。">
 </p>
 
-<p align="center"><a href="./README.md">English</a> · <b>简体中文</b> · <a href="https://zhengjiaqiao.github.io/sophia/zh-hans/">官网</a></p>
+<p align="center"><a href="./README.md">English</a> · <b>简体中文</b> · <a href="https://www.sophiakit.com/zh-hans/">官网</a></p>
 
 你多半不止用一个 AI 编码 agent。每个 agent 都有自己的 skills 文件夹、自己的 MCP 配置文件和自己的模型设置。想让 Claude Code 和 Codex 都能用上同一个 skill，就得手动建两次软链；链接断了，也没有任何提示。
 
@@ -16,7 +16,7 @@ Sophia 把这些放进一张表：**每个 agent 现在能用哪些 skill、哪�
 
 ### 一个 skill，各个 agent 都能用
 
-- **行是 skill，列是 agent。** ● 已经有了，○ 点一下就链上，⦿ 原件就在这个 agent 的文件夹里。再点一次 ● 就取消链接。
+- **行是 skill，列是 agent。** ● 已经有了：纯实心是原件就在它读的文件夹里，圆里挖空链环的是指向原件的软链接。○ 点一下就建一个软链接，再点一次软链接 ● 就移除它。
 - **原件在哪就从哪管。** skill 留在原处：通用仓库 `~/.agents/skills`、某个 agent 自己的文件夹、某个项目，都行。不导入，也不搬动。
 - **用户级或按项目。** 选一个生效范围，表格就显示在那里生效的内容。
 - **认得 41 个 agent 的 skill 目录**：Claude Code、Codex、Cursor、Gemini CLI、GitHub Copilot、Windsurf 等，只显示你装了的。
@@ -38,9 +38,9 @@ Sophia 把这些放进一张表：**每个 agent 现在能用哪些 skill、哪�
   <img src="./assets/readme/zh-CN/screen-discover.png" width="100%" alt="发现页：skills.sh 上的热门 skill 和装过的人数。">
 </p>
 
-### 给 Codex 和 Claude 用第三方模型（macOS）
+### 在任何 agent 里接入第三方模型（macOS）
 
-在 Codex 应用和 Claude 桌面应用里，把其他服务商的模型和官方模型放在一起用。Sophia 在应用里跑一个本机小网关负责转换接口，Sophia 开着时第三方模型就能用（第一次打开时 Sophia 会默认开启「开机启动」，重启电脑后也随时能用，可以在设置里关）。退出 Sophia 前会先确认，再把 Codex 应用和 Claude 桌面应用改回官方模型。可以加多家服务商、为每个 agent 选要显示的模型，在应用或菜单栏里一键开关。API 密钥存在 Sophia 数据目录里的一个文件中，只有你的账户能读（以你身份运行的程序也读得到；会随 Time Machine 备份）。
+在 Codex 应用、Claude 桌面应用和 WorkBuddy 里，把其他服务商的模型和官方模型放在一起用。Sophia 在应用里跑一个本机小网关负责转换接口，Sophia 开着时第三方模型就能用（第一次打开时 Sophia 会默认开启「开机启动」，重启电脑后也随时能用，可以在设置里关）。退出 Sophia 前会先确认，再把它们改回官方模型。可以加多家服务商、为每个 agent 选要显示的模型，在应用或菜单栏里一键开关。API Key 存在 Sophia 数据目录里的一个文件中，只有你的账户能读（以你身份运行的程序也读得到；会随 Time Machine 备份）。
 
 <p align="center">
   <img src="./assets/readme/zh-CN/screen-models.png" width="100%" alt="Codex 的模型页：两家网关、从每家选好的模型，以及第三方模型的总开关。">
@@ -93,7 +93,7 @@ macOS 14（Sonoma）或更新。
 | 路径 | 内容 |
 |---|---|
 | `crates/core` | 全部业务逻辑：发现、扫描、生成操作计划、安全写文件。不含异步、网络和 Tauri。 |
-| `crates/gateway` | 模型网关和用量探测：本机路由（在应用进程里运行）、协议转换、系统代理、密钥文件。唯一含异步和网络代码的 crate。 |
+| `crates/gateway` | 模型网关和用量探测：本机路由（在应用进程里运行）、协议转换、系统代理、保存 API Key 的文件。唯一含异步和网络代码的 crate。 |
 | `src-tauri` | Tauri 命令（每个只是薄薄一层，调用 `core`），以及「发现」的网络部分。 |
 | `src` | React + TypeScript 界面。 |
 | `locales` | 所有界面文案，三种语言。 |

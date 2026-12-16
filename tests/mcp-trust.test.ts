@@ -1,5 +1,5 @@
 /// WorkBuddy 的「信任」提示（#256，画板「国产 agent 与国内网络」第 6 屏）：MCP 写进或改写进 WorkBuddy 之后
-/// 右下提示一次去它的「自定义连接器」里点「信任」；几个 agent 一起加时主句合并说；停在格子上也有说明。
+/// 底部居中提示一次去它的「自定义连接器」里点「信任」；几个 agent 一起加时主句合并说；停在格子上也有说明。
 /// 别的 agent 不提示
 import assert from "node:assert/strict";
 import test from "node:test";

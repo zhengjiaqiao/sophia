@@ -3,7 +3,7 @@ import test from "node:test";
 import { render } from "./ui-render.ts";
 import type { MarketService } from "../src/market/service.ts";
 
-const { InstallPage } = await import("../src/market/InstallPage.tsx");
+const { InstallPage, InstallManyPage } = await import("../src/market/InstallPage.tsx");
 const { McpInstallPage } = await import("../src/market/McpInstallPage.tsx");
 const { LinkPage } = await import("../src/market/LinkPage.tsx");
 const { JsonPage } = await import("../src/market/JsonPage.tsx");
@@ -39,8 +39,6 @@ const places = {
       path: "/Users/you/Project/CardBox",
     },
   ],
-  sort: "recent" as const,
-  onSort: () => {},
 };
 /// 已安装的产品（品牌的先后）：能不能装 skill、写 MCP、属于哪个品牌由 core 给
 const agents = [
@@ -138,7 +136,7 @@ test("安装 skill（画板 06；#275）：来历、生效范围（没有 全部
   assert.match(html, /data-footer/);
 });
 
-test("安装 MCP（画板 09；#276）：运行方式、给谁用（勾着 Claude 品牌时 Desktop 也勾上）、要填的（密钥遮住、能看一眼）", () => {
+test("安装 MCP（画板 09；#276）：运行方式、给谁用（勾着 Claude 品牌时 Desktop 也勾上）、要填的（API Key 遮住、能看一眼）", () => {
   const html = render(McpInstallPage, {
     ...base,
     entry: {
@@ -179,10 +177,10 @@ test("安装 MCP（画板 09；#276）：运行方式、给谁用（勾着 Claud
   assert.doesNotMatch(t, /Cline/);
   assert.match(t, /要填的/);
   assert.match(t, /BRAVE_API_KEY/);
-  assert.match(t, /必填 · 密钥/);
+  assert.match(t, /必填 · API Key/);
   assert.match(html, /type="password"/);
   assert.match(html, /aria-label="显示"/);
-  assert.match(t, /密钥只保存在所选 agent 中，Sophia 不保留/);
+  assert.match(t, /API Key 只保存在所选 agent 中，Sophia 不保留/);
   // 必填的空着：安装不可点、带原因（没有说明：退回键名）
   assert.match(html, /role="tooltip"[^>]*>请填写 BRAVE_API_KEY</);
 });
@@ -217,34 +215,19 @@ test("粘贴 MCP 配置（画板 10）：等宽框填着剪贴板来的内容；
   assert.doesNotMatch(t, /给谁用/);
 });
 
-test("安装到项目：勾了 Claude Code 时名字后两颗单选片 仅自己 / 团队共享 + 一句差别；用户级不出（spec 2026-09-30 R8）", async () => {
+test("安装到项目：Claude Code 后面不再有「仅自己 / 团队共享」一组（#492：默认写项目文件，带 API Key 时由「不随仓库提交」决定）", async () => {
   const { AgentChecks } = await import("../src/market/InstallParts.tsx");
   const rows = [
     { id: "claude-code", name: "Claude Code" },
     { id: "codex", name: "Codex" },
   ];
-  const base = { rows, onToggle: () => undefined, viewOf: () => ({}) };
-  const scope = { value: "self" as const, onChange: () => undefined, place: "CardBox" };
   const html = render(AgentChecks, {
-    ...base,
+    rows,
+    onToggle: () => undefined,
+    viewOf: () => ({}),
     checked: ["claude-code", "codex"],
-    claudeScope: scope,
   });
-  assert.match(html, /aria-label="Claude Code 写到哪一格"/);
-  assert.match(html, /aria-pressed="true"[^>]*><span class="ss-chip__label">仅自己</);
-  assert.match(html, /aria-pressed="false"[^>]*><span class="ss-chip__label">团队共享</);
-  assert.match(
-    html,
-    /仅自己：只在 CardBox、只给你，不改仓库里的文件 · 团队共享：加到 CardBox 的 \.mcp\.json，提交后队友也有/,
-  );
-  // 单选片不在勾选行那颗键里面（键里不能嵌键）
-  assert.doesNotMatch(html, /role="checkbox"[^>]*>(?:(?!<\/button>)[^])*ss-chip/);
-  // 没勾 Claude Code、或位置是用户级（不给 claudeScope）：不出
-  assert.doesNotMatch(
-    render(AgentChecks, { ...base, checked: ["codex"], claudeScope: scope }),
-    /写到哪一格/,
-  );
-  assert.doesNotMatch(render(AgentChecks, { ...base, checked: ["claude-code"] }), /写到哪一格/);
+  assert.doesNotMatch(html, /写到哪一格|仅自己|团队共享|ss-chip/);
 });
 
 test("安装 skill 到项目（#275）：结果一句写 只在 <项目> 中能用，路径是项目里的 .agents", () => {
@@ -256,6 +239,105 @@ test("安装 skill 到项目（#275）：结果一句写 只在 <项目> 中能�
   });
   assert.match(html, /<p class="install-landing__result">只在 CardBox 中能用<\/p>/);
   assert.match(html, /\/Project\/CardBox\/\.agents\/skills\/pdf<\/span><\/p>/);
+});
+
+test("#511 本地已有内容不同的同名：落点那一句与勾选行名字后那一句都是风险提醒（红三角 + 正文色），后果另起一行", async () => {
+  const { PlaceBlock, AgentChecks } = await import("../src/market/InstallParts.tsx");
+  const html = render(PlaceBlock, {
+    places,
+    value: "global",
+    onChange: () => undefined,
+    name: "pdf",
+    notice: {
+      tone: "risk",
+      text: "用户级的通用仓库里已经有 pdf，内容不同，安装后将被覆盖",
+      path: "/Users/you/.agents/skills/pdf",
+      consequence: "Claude Code 的软链接指向这里，覆盖后都将使用新版",
+    },
+  });
+  // 全应用一个风险提醒组件（RiskNote）：MCP 提交状态浮层那句与这里同一份
+  assert.match(
+    html,
+    /<p class="install-blocked"><span><span class="ss-risk"><svg[^>]*class="ss-risk__mark"/,
+  );
+  assert.match(text(html), /用户级的通用仓库里已经有 pdf，内容不同，安装后将被覆盖 · 在访达中显示/);
+  assert.match(
+    html,
+    /<p class="install-consequence">Claude Code 的软链接指向这里，覆盖后都将使用新版<\/p>/,
+  );
+  const rows = render(AgentChecks, {
+    rows: [{ id: "claude-code", name: "Claude Code" }],
+    onToggle: () => undefined,
+    viewOf: () => ({ warn: "已经有 pdf，内容不同，将被覆盖" }),
+    checked: ["claude-code"],
+  });
+  assert.match(rows, /aria-checked="true"/, "照常勾着");
+  assert.match(rows, /class="ss-risk"><svg[^>]*ss-risk__mark/);
+  assert.doesNotMatch(rows, /disabled/);
+  // #527：名字由 aria-label 给，行里的提醒读屏念不到：另挂 aria-describedby 指向同一句
+  const id = rows.match(/aria-describedby="([^"]+)"/)?.[1];
+  assert.ok(id, "勾着的风险行挂 aria-describedby");
+  assert.match(
+    rows,
+    new RegExp(`<span id="${id}" hidden="">已经有 pdf，内容不同，将被覆盖</span>`),
+  );
+  // 没勾的那一行不会覆盖：不出风险提醒
+  const off = render(AgentChecks, {
+    rows: [{ id: "claude-code", name: "Claude Code" }],
+    onToggle: () => undefined,
+    viewOf: () => ({ warn: "已经有 pdf，内容不同，将被覆盖" }),
+    checked: [],
+  });
+  assert.doesNotMatch(off, /ss-risk/);
+  assert.doesNotMatch(off, /aria-describedby/);
+});
+
+test("#527 名字后的字读屏也念得到：不能勾行的原因、勾选列表行的路径 / 原因都挂 aria-describedby", async () => {
+  const { AgentChecks, PickRow } = await import("../src/market/InstallParts.tsx");
+  const taken = render(AgentChecks, {
+    rows: [{ id: "trae", name: "Trae" }],
+    onToggle: () => undefined,
+    viewOf: () => ({
+      note: "已有同名的 pdf，不会覆盖",
+      disabledReason: "已有同名的 pdf，不会覆盖",
+    }),
+    checked: [],
+  });
+  const id = taken.match(/aria-describedby="([^" ]+-trae)/)?.[1];
+  assert.ok(id, "不能勾的行也挂");
+  assert.match(taken, new RegExp(`<span id="${id}" hidden="">已有同名的 pdf，不会覆盖</span>`));
+  const none = render(AgentChecks, {
+    rows: [{ id: "trae", name: "Trae" }],
+    onToggle: () => undefined,
+    viewOf: () => ({}),
+    checked: [],
+  });
+  assert.doesNotMatch(none, /aria-describedby="[^"]*-trae/);
+  const pick = render(PickRow, {
+    checked: true,
+    onChange: () => undefined,
+    name: "pdf",
+    label: "pdf",
+    detail: "skills/pdf",
+  });
+  const pid = pick.match(/aria-describedby="([^"]+)"/)?.[1];
+  assert.ok(pid, "勾选列表行的框指向名字后那一句");
+  assert.match(pick, new RegExp(`id="${pid}" class="install-pick__detail"`));
+  const blocked = render(PickRow, {
+    checked: false,
+    onChange: () => undefined,
+    name: "pdf",
+    label: "pdf",
+    blocked: "用户级的通用仓库里已经有 pdf",
+  });
+  assert.match(blocked, /aria-describedby=/);
+  const bare = render(PickRow, {
+    checked: false,
+    onChange: () => undefined,
+    name: "x",
+    label: "x",
+  });
+  assert.doesNotMatch(bare, /aria-describedby/);
 });
 
 test("给谁用（skill，#275）：直接读取的一组说 无需选择，勾选区小标 同时加到，不说 链接给", async () => {
@@ -294,7 +376,7 @@ test("要填的（#276）：说明当标签、键名降成等宽小字、说明�
   // 标签是说明；键名在标签下那一行，等宽小字（不随标签的字号颜色）
   assert.match(
     html,
-    /<label class="install-field__label"[^>]*><span>GitHub 访问令牌<\/span><span class="install-field__meta"><span class="ss-tag ss-tag--weak">必填 · 密钥<\/span><span class="ss-mono ss-selectable">GITHUB_TOKEN<\/span><\/span><\/label>/,
+    /<label class="install-field__label"[^>]*><span>GitHub 访问令牌<\/span><span class="install-field__meta"><span class="ss-tag ss-tag--weak">必填 · API Key<\/span><span class="ss-mono ss-selectable">GITHUB_TOKEN<\/span><\/span><\/label>/,
   );
   assert.match(
     html,
@@ -306,7 +388,56 @@ test("要填的（#276）：说明当标签、键名降成等宽小字、说明�
     html,
     /<label class="install-field__label"[^>]*><span class="ss-mono ss-selectable ss-mono--inherit">ALLOWED_DIR<\/span><span class="install-field__meta"><span class="ss-tag ss-tag--weak">选填<\/span><\/span><\/label>/,
   );
-  assert.match(text(html), /密钥只保存在所选 agent 中，Sophia 不保留/);
+  assert.match(text(html), /API Key 只保存在所选 agent 中，Sophia 不保留/);
+});
+
+test("给谁用（MCP，#512）：部分写不过去的行名字后一枚「!」，放在行这颗键外面，读屏一并念出那几句", async () => {
+  const { AgentChecks } = await import("../src/market/InstallParts.tsx");
+  const lines = [
+    "只写 filesystem。",
+    "github 是远程服务器，要在 Claude 桌面应用自己的「连接器」里添加。",
+  ];
+  const html = render(AgentChecks, {
+    rows: [
+      { id: "claude-desktop", name: "Claude Desktop" },
+      { id: "codex", name: "Codex" },
+    ],
+    checked: ["claude-desktop", "codex"],
+    onToggle: () => undefined,
+    viewOf: (id: string) =>
+      id === "claude-desktop"
+        ? {
+            note: "重启 Claude 桌面应用后生效",
+            path: "~/Library/Application Support/Claude/claude_desktop_config.json",
+            mark: { label: "部分无法添加", lines },
+          }
+        : { path: "~/.codex/config.toml" },
+  });
+  // 只有部分写不过去的那一行出键；短词红字、提示框一句一行
+  assert.equal(html.match(/class="ss-hintmark /g)?.length, 1);
+  assert.match(html, /class="ss-hintmark__label">部分无法添加</);
+  assert.ok(html.includes(`aria-label="${lines.join(" ")}"`));
+  // 键在行外的槽里，不套在勾选行这颗键里
+  const row = html.slice(html.indexOf('role="checkbox"'), html.indexOf("</button>"));
+  assert.doesNotMatch(row, /ss-hintmark/);
+  assert.match(
+    html,
+    /<span class="ss-checkrow__after"><span class="ss-tipwrap is-explain"><button[^>]*class="ss-hintmark/,
+  );
+  // 那一行挂上描述，指向同样几句（藏着的）
+  const described = /aria-label="Claude Desktop" aria-describedby="([^"]+)"/.exec(html);
+  assert.ok(described, html);
+  assert.ok(
+    described[1]
+      .split(" ")
+      .some((id) =>
+        html.includes(`id="${id}" hidden="">重启 Claude 桌面应用后生效 ${lines.join(" ")}<`),
+      ),
+    html,
+  );
+  // 原来行后那句小字不再出现，生效时机照旧写在名字后
+  assert.doesNotMatch(html, /ss-checkrow__note">只写/);
+  assert.match(html, /ss-checkrow__note">重启 Claude 桌面应用后生效</);
 });
 
 test("给谁用（MCP，#276）：能勾的行悬停 写入 <配置文件>；不能勾的行只说原因", async () => {
@@ -399,4 +530,79 @@ test("下载失败：非网络错误带原文时进「!」，没有原文时一�
     onRetry: () => {},
   });
   assert.equal(plain, '<p class="install-status is-error">仓库或分支不存在</p>');
+});
+
+test("一次装多个（#390 / #511）：页面名 安装 owner/repo，来历写仓库，第一块同从链接安装的勾选列表、默认都勾上，贴底 安装 N 个", () => {
+  const html = render(InstallManyPage, {
+    ...base,
+    target: {
+      repo: "anthropics/skills",
+      branch: "main",
+      members: [
+        { name: "algorithmic-art", path: "skills/algorithmic-art" },
+        { name: "canvas-design", path: "skills/canvas-design" },
+      ],
+    },
+    onDone: () => {},
+  });
+  const t = text(html);
+  assert.match(t, /安装 anthropics\/skills/);
+  assert.match(t, /来自 anthropics/);
+  // 同从链接安装的勾选列表（#511）：默认都勾上
+  assert.match(t, /安装哪几个/);
+  assert.match(t, /2 个里选了 2/);
+  assert.match(html, /aria-label="algorithmic-art"/);
+  assert.match(t, /canvas-design/);
+  assert.match(t, /生效范围/);
+  assert.match(t, /给谁用/);
+  assert.match(t, /安装 2 个/);
+});
+
+test("一次装多个：合集卡上按的（没给成员）先读仓库成员，`安装` 不能按", () => {
+  const html = render(InstallManyPage, {
+    ...base,
+    target: { repo: "anthropics/skills", branch: null, members: null, expected: 16 },
+    onDone: () => {},
+  });
+  const t = text(html);
+  assert.match(t, /安装 anthropics\/skills/);
+  // 成员取到之前先写卡上算的个数（19 个里装了 3 个）
+  assert.match(t, /安装哪几个/);
+  assert.match(t, /16 个/);
+  assert.match(t, /正在读取/);
+});
+
+test("从链接安装（#644 方案 C）：占位符是一句带例子的话，框下不另加引导；例子是认得出的链接", async () => {
+  const html = render(LinkPage, { ...base, initial: "", onDone: () => {} });
+  assert.match(
+    html,
+    /<input[^>]*placeholder="粘贴 GitHub 仓库或文件夹链接，比如 anthropics\/skills"/,
+  );
+  assert.doesNotMatch(text(html), /去发现看看|不知道装什么/);
+  const { linkState } = await import("../src/market/installView.ts");
+  assert.equal(linkState("anthropics/skills").kind, "reading");
+});
+
+test("从配置安装（#644 方案 C）：占位符第一行一句话，下面一段排好的 context7 配置", async () => {
+  const { PLACEHOLDER_EXAMPLE } = await import("../src/market/JsonPage.tsx");
+  assert.deepEqual(Object.keys(JSON.parse(PLACEHOLDER_EXAMPLE).mcpServers), ["context7"]);
+  assert.equal(PLACEHOLDER_EXAMPLE.split("\n").length, 5, "排好格式：五行");
+  const html = render(JsonPage, { ...base, initial: "", onDone: () => {} });
+  const placeholder = /<textarea[^>]*placeholder="([^"]*)"/.exec(html)?.[1] ?? "";
+  const lines = placeholder.replace(/&quot;/g, '"').split("\n");
+  assert.equal(lines[0], "粘贴 MCP 的 JSON 配置，比如：");
+  assert.equal(lines.slice(1).join("\n"), PLACEHOLDER_EXAMPLE);
+});
+
+test("从链接安装 · 从配置安装（#644）：框里的 Esc 是返回，输入法组字时的不算", async () => {
+  const { isLeaveEscape } = await import("../src/market/installView.ts");
+  const key = (key: string, keyCode: number, isComposing = false) => ({
+    key,
+    keyCode,
+    nativeEvent: { isComposing },
+  });
+  assert.equal(isLeaveEscape(key("Escape", 27)), true);
+  assert.equal(isLeaveEscape(key("Escape", 27, true)), false);
+  assert.equal(isLeaveEscape(key("Escape", 229)), false);
+  assert.equal(isLeaveEscape(key("Enter", 13)), false);
 });

@@ -37,9 +37,11 @@
 /// - 名字去重、保序；多于两个由 `Toast` 自己写成 `+N`，这里不截
 /// - agent 图标按 id 去重、保序
 
+import { iconGroupBadges } from "./brandsView.ts";
 import { listText, t, tn, type MessageKey } from "./i18n.ts";
 import { originText, type OriginName } from "./originName.ts";
 import { displayPath } from "./pathText.ts";
+import type { ColumnBadge } from "./ui/icons.tsx";
 
 export type ToastOp =
   /// skill：加到某个 agent（建链）
@@ -66,6 +68,8 @@ export interface ToastAgentRef {
   id: string;
   /// 显示名，读屏用
   name: string;
+  /// 图标组里同一品牌出现了几个产品时这一枚的角标（#500，`iconGroupBadges`）；由 `toastFor` 填
+  badge?: ColumnBadge;
 }
 
 export interface ToastItem {
@@ -185,12 +189,18 @@ const listOf = (names: readonly string[]) => listText(names);
 
 const uniq = (xs: string[]) => [...new Set(xs)];
 
-const agentsOf = (items: ToastItem[]): ToastAgentRef[] => {
+/// 图标组：按 id 去重、保序；同一品牌出现了几个产品时各挂角标（#500：Claude Code 与 Claude 桌面应用同一枚星形）。
+/// 别处自己造提示条的（发现页加 MCP 的 `mcpInstalledToast`）也经它，不另写一份
+export const agentsOf = (items: ReadonlyArray<Pick<ToastItem, "agent">>): ToastAgentRef[] => {
   const out: ToastAgentRef[] = [];
   for (const item of items) {
     if (item.agent && !out.some((a) => a.id === item.agent?.id)) out.push(item.agent);
   }
-  return out;
+  const badges = iconGroupBadges(out.map((a) => a.id));
+  return out.map((a) => {
+    const badge = badges.get(a.id);
+    return badge ? { ...a, badge } : a;
+  });
 };
 
 export function toastFor(op: ToastOp, input: ToastInput): ToastText {
@@ -274,7 +284,7 @@ export function mcpEffectTrail(items: ToastItem[]): string[] {
 /// 「只留这份」确认框（DESIGN「页面还是弹层」「贴底栏「defuddle 有两份原件，删掉哪个？」」）：
 /// 标题问留哪份；标题下两行路径已说清哪份留下、哪份进废纸篓，正文只说受影响的 agent
 /// （`原来使用 Claude Code 那份的 agent 将改用留下的这一份。`，#274）：不说链接条数；没有要改用的就不写正文。
-/// 来源名用原件位置列的写法（`originNames`）：同名来源带区分片段（`ego lite · 0.5.1.11`）。
+/// 来源名用存放位置列的写法（`originNames`）：同名来源带区分片段（`ego lite · 0.5.1.11`）。
 /// `paths` 是标题下的两行：`留下` / `移到废纸篓` + 那一份的完整路径（主目录写 `~`，不截断）
 /// `own`：这一方是 agent 自己目录里的那一份（issue #153），`name` 是整句说法 `Claude Code 自己那份`——
 /// 句子里不再接「的」「那份」（`只留 Claude Code 自己那份 canvas-design？`）
@@ -302,53 +312,124 @@ export function keepThisConfirm(input: {
   };
 }
 
-/// 删除 skill 原件的确认框（DESIGN「删除原件」）：说后果，不说机制——只说删除后哪些 agent 受影响，
-/// 不写软链接、条数，也不写「移到废纸篓」（删除就是进废纸篓，#274）。
-/// - 别处没有同名原件：`删除后，Codex 和 Claude Code 将无法使用它。`
-/// - 别处有：`删除后，Claude Code 将改用 ~/.agents 中的同名 graduate，Codex 将无法使用它。`
-/// 不写「可以撤销」（产品负责人：「可以撤销可以去掉」——删完的提示条上有 `撤销`，这里不预告）
-/// `ownAgents` 是直接读原件所在目录的 agent（这一行里画 ⦿ 的列）；`linkAgents` 是有链接指向它的 agent。
-/// 不写路径行：删的是哪一份，标题和点的那一行已经说了（产品负责人：「下面放个链接更是不明所以」）
-export function deleteOriginalConfirm(input: {
+/// 点原件格、有别的 agent 会失去它时的确认框（#481，DESIGN「删除原件」）。标题 `删除 release-notes？`；
+/// 正文一句原因 + 后果，原因只有两种说法（全应用一致）：直接读原件所在文件夹的 `Cursor 和 OpenCode 也读取这个文件夹`，
+/// 经软链接用它的 `Codex 的软链接指向这里`，后接 `，删除后将无法使用它。`；两种都有时合成一句
+/// （`…也读取这个文件夹，…的软链接指向这里，删除后都将无法使用它。`）。名单写产品名、至多两家，再多写「等 N 个」。
+/// 能「只从 Claude Code 删除」时（core `CellDeleteReasons.only`）给两个单选的名字与灰字后果（默认「全部删除」）：
+/// 只从这里删的灰字说原件移到通用仓库（.agents）、这些 agent 仍可使用，会开始能用它的接在后面；
+/// 通用仓库已有同样一份时说改用那一份。别处有内容不同的同名原件、删完会改用它时（#481 拍板 A）说
+/// `Codex 将改用通用仓库（.agents）里另一份内容不同的 pdf。`（不在通用仓库时位置换成那处的名字）。不写路径、不写 git、不写「可以撤销」（产品负责人：信息越多越没人看）
+export function deleteCellConfirm(input: {
   skill: string;
-  /// 指向它的链接条数（只用来判断有没有要改用别处同名原件的 agent，不写进句子）
-  links: number;
-  /// 别处同名原件的来源名；没有就是链接一并删除
-  relinkTo?: string;
-  /// 直接读原件所在目录的 agent（去重、保序）
-  ownAgents: string[];
-  /// 有链接指向它的 agent（去重、保序）
-  linkAgents: string[];
-}): { title: string; body: string } {
-  // 按有没有改用别处同名原件、有没有将无法使用它的 agent，每种组合一整句，不在代码里拼带标点的从句
-  const names = (xs: readonly string[]) => listText(xs, "and");
-  let body: string;
-  if (input.relinkTo !== undefined && input.links > 0) {
-    const moved = {
-      agents: names(input.linkAgents),
-      source: input.relinkTo,
-      skill: input.skill,
-    };
-    const own = input.ownAgents.filter((a) => !input.linkAgents.includes(a));
-    body =
-      own.length === 0
-        ? t("toast.deleteOriginal.relinked", moved)
-        : t("toast.deleteOriginal.relinkedLost", { ...moved, names: names(own) });
-  } else {
-    const all = [...new Set([...input.ownAgents, ...input.linkAgents])];
-    body = all.length === 0 ? "" : t("toast.deleteOriginal.lost", { names: names(all) });
+  /// 被点的那一列（产品名）
+  agent: string;
+  /// 也读取原件所在文件夹、删后失去它的（产品名，去重、保序）
+  alsoRead: readonly string[];
+  /// 经软链接用它、删后失去它的（产品名，去重、保序）
+  linkHere: readonly string[];
+  only?: { gained: readonly string[]; share: boolean };
+  /// 别处有内容不同的同名原件、删完会改用它的（#481 拍板 A）：产品名（去重、保序）；`place` 是那一份所在的存放位置名，
+  /// 不给＝在通用仓库（.agents）里
+  switchTo?: { agents: readonly string[]; place?: string };
+}): {
+  title: string;
+  /// 第一句：有谁失去它时说原因，否则是改用的那一句
+  body: string;
+  /// 两种都有时第二句：改用的那一句
+  note?: string;
+  choices?: { all: { label: string; text: string }; only: { label: string; text: string } };
+} {
+  const part = (names: readonly string[], few: MessageKey, many: MessageKey) =>
+    names.length > 2
+      ? tn(many, names.length, { agents: listText(names.slice(0, 2)) })
+      : tn(few, names.length, { agents: listText(names, "and") });
+  const read = part(input.alsoRead, "skills.deleteCell.read", "skills.deleteCell.readMany");
+  const link = part(input.linkHere, "skills.deleteCell.link", "skills.deleteCell.linkMany");
+  const total = input.alsoRead.length + input.linkHere.length;
+  const reason =
+    total === 0
+      ? undefined
+      : input.alsoRead.length > 0 && input.linkHere.length > 0
+        ? tn("skills.deleteCell.both", total, { read, link })
+        : tn("skills.deleteCell.one", total, { reason: input.alsoRead.length > 0 ? read : link });
+  const sw = input.switchTo;
+  let switched: string | undefined;
+  if (sw !== undefined && sw.agents.length > 0) {
+    const many = sw.agents.length > 2;
+    const key: MessageKey =
+      sw.place === undefined
+        ? many
+          ? "skills.deleteCell.switchStoreMany"
+          : "skills.deleteCell.switchStore"
+        : many
+          ? "skills.deleteCell.switchAtMany"
+          : "skills.deleteCell.switchAt";
+    switched = tn(key, sw.agents.length, {
+      agents: many ? listText(sw.agents.slice(0, 2)) : listText(sw.agents, "and"),
+      name: input.skill,
+      place: sw.place ?? "",
+    });
   }
-  return { title: t("toast.deleteOriginal.title", { skill: input.skill }), body };
+  const body = reason ?? switched ?? "";
+  const note = reason !== undefined ? switched : undefined;
+  const title = t("toast.deleteOriginal.title", { skill: input.skill });
+  if (!input.only) return { title, body, ...(note ? { note } : {}) };
+  const gained = input.only.gained;
+  return {
+    title,
+    body,
+    ...(note ? { note } : {}),
+    choices: {
+      all: {
+        label: t("skills.deleteCell.allLabel"),
+        text: t("skills.deleteCell.allText", { agent: input.agent }),
+      },
+      only: {
+        label: t("skills.deleteCell.oneLabel", { agent: input.agent }),
+        text: input.only.share
+          ? t("skills.deleteCell.oneTextShared")
+          : gained.length > 2
+            ? tn("skills.deleteCell.oneTextGainsMany", gained.length, {
+                agents: listText(gained.slice(0, 2)),
+              })
+            : gained.length > 0
+              ? t("skills.deleteCell.oneTextGains", { gains: listText(gained, "and") })
+              : t("skills.deleteCell.oneText"),
+      },
+    },
+  };
 }
 
-/// 删完 skill 原件的例行一行：`✓ 已删除 defuddle · 在废纸篓里`。不带撤销——从废纸篓找回，确认框已说清
-export function deletedOriginalToast(skill: string, undoable = false): ToastText {
+/// 移除一条链接、会让别的 agent 一起失去它时的确认框（#487：只说可用状态会变的，core `Cell.unlinkLoses`）。
+/// 正文带上原因：失去它的都是因为读那个文件夹（含那个文件夹本来就是它自己的），一律说
+/// `Claude Code 也读取这个文件夹，移除后将无法使用它。`（产品负责人定的两种原因说法之一；「…的虚拟文件夹指向这里」留给删原件）。
+/// 名单用产品名、至多写两家，再多写「等 N 个」；不写路径
+export function unlinkSharedConfirm(
+  skill: string,
+  agent: string,
+  losers: readonly string[],
+): { title: string; body: string } {
+  const body =
+    losers.length > 2
+      ? tn("skills.unlinkShared.many", losers.length, { agents: listText(losers.slice(0, 2)) })
+      : tn("skills.unlinkShared.few", losers.length, { agents: listText(losers, "and") });
+  return { title: t("skills.unlinkShared.title", { skill, agent }), body };
+}
+
+/// 删完 skill 原件的例行一行：`✓ 已删除 defuddle` + `撤销`；挪不进暂存处时 `· 在废纸篓里`、不带撤销。
+/// 只从某个 agent 删除（#481）：`✓ 已从 [Claude Code] 删除 defuddle`
+export function deletedOriginalToast(
+  skill: string,
+  undoable = false,
+  from?: ToastAgentRef,
+): ToastText {
   return {
     tier: "routine",
     kind: "success",
-    sentence: "toast.line.deleteOriginal.success",
+    sentence: from ? "toast.line.deleteOriginal.successFrom" : "toast.line.deleteOriginal.success",
     names: [skill],
-    agents: [],
+    agents: from ? [from] : [],
     // 能撤销时后面跟 `撤销`，不再说去处；挪不进暂存处（跨磁盘）直接进了废纸篓，照实说
     ...(undoable ? {} : { reason: t("toast.deleted.inTrash") }),
   };
@@ -387,7 +468,7 @@ export function restoredOriginalToast(
   };
 }
 
-/// 点 ⦿ 的确认框（DESIGN「删除原件」MCP；MCP 格子不分原件副本，点哪一格 ⦿ 都是它）：
+/// 点 ● 的确认框（DESIGN「删除原件」MCP；MCP 格子不分原件副本，点哪一格 ● 都是它）：
 /// 标题 `从 Codex 删除 weibo-search？`；正文说后果 `删除后 Codex 不能再用它`，这个位置别的 agent 里
 /// 还有同名定义时接 `；Claude Code 里的那份不受影响`，没有时接 `，这个 MCP 也会从列表里移除`
 /// （产品负责人：「这个位置里就没有它了，应该是这个 mcp 会从列表里移除」）。不写路径、不写「可以撤销」
@@ -410,7 +491,7 @@ export function deleteMcpOriginalConfirm(input: {
 /// 批量删除时正文里最多列几个名字，其余写 `等 N 个`（标题已有总数）
 const BATCH_NAMES = 12;
 
-/// 选择行全有（⦿）时按下的确认框（DESIGN「表格」MCP 条「选择行」）：确认一次删一批。
+/// 选择行全有（●）时按下的确认框（DESIGN「表格」MCP 条「选择行」）：确认一次删一批。
 /// 标题 `从 Codex 删除 3 个 MCP？`；正文先列名字，再说后果（同单格：`删除后 Codex 不能再用它们`，
 /// 这个位置别的 agent 里还有其中哪个的同名定义时接 `；Claude Code 里的同名定义不受影响`；
 /// 会删到最后一份的：全部是 `，这些 MCP 也会从列表里移除`，一部分是 `；其中 2 个会从列表里移除`）

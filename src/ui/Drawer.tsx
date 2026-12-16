@@ -7,8 +7,8 @@ import { motionMs } from "./motion.ts";
 ///
 /// 两件：
 /// - `DrawerHandle` 拉手：**全应用一个形**（2026-09-25 评审第二轮，⑤ 同一个动作只学一次）——
-///   行首有拉手列的列表在名字前自成一列（拉手 18 + 6 + 名字；调用方给没有抽屉的行留空，各行名字对齐），
-///   `×2` 这类记号跟在名字后；句末补充式的「还有 N 个」（设置的 `未安装的 N 个 ›`）放在字后（2026-10-06）。
+///   行首有拉手列的列表（网关行、候选行）在名字前自成一列（拉手 18 + 6 + 名字；调用方给没有抽屉的行留空，各行名字对齐）；
+///   表格行（`我的` skill / MCP）在名字与 `×2` 这类记号之后（间 6，2026-10-10，#430）；句末补充式的「还有 N 个」（设置的 `未安装的 N 个 ›`）放在字后（2026-10-06）。
 ///   只有一枚 10px 线形箭头（1.4 描边、`ink-mute`），没有键面、不抬起；命中区 18 方。
 ///   收起朝右 ›，拉开时 260ms 弹簧转 90° 朝下 ˅（访达列表的展开三角惯例）。
 ///   **有勾选框的行平时不画**：悬停这一行、键盘焦点在这一行上、已拉开时才出——行元素加 `data-drawer-row` 作钩子。
@@ -61,7 +61,7 @@ export function DrawerHandle({
   );
 }
 
-/// 抽屉内容的左右让位：数字是 px，字符串原样进 CSS（`calc(34px + var(--mx-handle-col))`）
+/// 抽屉内容的左右让位：数字是 px，字符串原样进 CSS（`calc(34px + 6px)`）
 export type DrawerInset = number | string | { start?: number | string; end?: number | string };
 
 export interface DrawerProps {
@@ -112,7 +112,7 @@ export function Drawer({
       : { marginInlineStart: cssLength(side.start), marginInlineEnd: cssLength(side.end) };
   // 外层一直在（空的、高 0）：拉开时 grid 行从 0fr 过渡到 1fr，第一次拉开也有动效
   return (
-    <div className={classes.join(" ")} id={id} inert={!open}>
+    <div className={classes.join(" ")} id={id} inert={!open} data-focus-fallback="">
       <div className="ss-drawer__clip">
         {open || mounted ? (
           <div className="ss-drawer__room">

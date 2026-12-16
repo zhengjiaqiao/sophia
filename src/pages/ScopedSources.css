@@ -1,0 +1,200 @@
+/* 存放位置页（Skills，#638）与配置文件页（MCP，#646）共用的分节（ScopedSources.tsx，DESIGN「位置页 › 存放位置页」）：按生效范围分节、每行一个自动同步开关 */
+
+/* 宽度同各页：随窗口变宽到 --panel-w（2026-12-02 产品负责人真机：限 640 右边大片留白奇怪；同设置页 2026-10-04 的裁决），
+   页面头同宽，`+ 文件夹` 落在右上角与别的页同一处 */
+.scopesrc {
+  max-width: var(--panel-w);
+  display: flex;
+  flex-direction: column;
+  gap: 36px;
+  padding-top: var(--space-xl);
+}
+
+.scopesrc__add {
+  display: inline-flex;
+}
+
+/* 节头与行同一套两列：名字 + 数 + 打开 ↗ / 移除 ｜ 开关（宽 56，居中） */
+.scopesrc__head,
+.scopesrc__row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 56px;
+  column-gap: var(--space-sm);
+  align-items: center;
+}
+
+/* 节头的右列随「自动同步到 [框]」的宽（#640），名字让出余下的宽 */
+.scopesrc__head {
+  grid-template-columns: minmax(0, 1fr) auto;
+  padding-bottom: 6px;
+  border-bottom: var(--border-structure);
+}
+
+.scopesrc__place {
+  min-width: 0;
+  margin: 0;
+  font-family: var(--family-section);
+  font-size: var(--size-section);
+  font-weight: var(--weight-section);
+  line-height: 1.4;
+  color: var(--ink);
+}
+
+.scopesrc__placename {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 「自动同步到」目标框（原 SourceRow.css 的 `.srcrow__targets`，#646 起只有这里用）：高 24、paper 面、1px ctl-border、control 7；
+   里面勾着的 agent 的 13px 图标 + ▾，看得出能点开改。有边的块：悬停描边升一档（ctl-edge），底色不变 */
+.scopesrc__box {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-xxs);
+  box-sizing: border-box;
+  height: var(--control-h-compact);
+  padding: 0 6px 0 var(--space-xs);
+  border: var(--border-control);
+  border-radius: var(--radius-control);
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--font-ui);
+  font-size: var(--size-caption);
+  cursor: default;
+  transition: border-color var(--motion-fast) var(--ease-mech);
+}
+
+.scopesrc__box:hover:not(:disabled),
+.scopesrc__box.is-open {
+  border-color: var(--ctl-edge);
+}
+
+.scopesrc__icons {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-xxs);
+  min-width: 0;
+}
+
+/* 一家都没勾时框里的淡字 `不同步` */
+.scopesrc__none {
+  color: var(--ink-faint);
+}
+
+.scopesrc__chevron {
+  flex-shrink: 0;
+  color: var(--ink-mute);
+}
+
+/* 节头右侧「自动同步到 [图标 ˅]」（#640）：列标签 + 目标框（`.scopesrc__box`，点开是多选菜单）。
+   框里只画勾着的那几家的图标，名字在提示框；一家都没勾时写淡字 `不同步`（`.scopesrc__none`） */
+.scopesrc__to {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-xs);
+  min-width: 0;
+}
+
+.scopesrc__tolabel {
+  font-size: var(--size-label);
+  font-weight: var(--weight-label);
+  line-height: var(--leading-label);
+  color: var(--ink-mute);
+  white-space: nowrap;
+}
+
+.scopesrc__to .scopesrc__box {
+  min-width: 0;
+  max-width: 320px;
+}
+
+/* 一家都没得选时框停用：平贴（同禁用的键，裁决 D20），原因由提示框说 */
+.scopesrc__to .scopesrc__box:disabled {
+  border: var(--border-disabled);
+  background: transparent;
+}
+
+.scopesrc__shown {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.scopesrc__row {
+  position: relative;
+  height: var(--row-h);
+  border-bottom: var(--border-row);
+  margin: 0 calc(var(--space-xs) * -1);
+  padding: 0 var(--space-xs);
+  font-size: var(--size-body);
+  color: var(--ink);
+  border-radius: var(--radius-control);
+  outline: 1px solid transparent;
+  outline-offset: -1px;
+  transition: outline-color var(--dur-flash) var(--ease-mech);
+}
+
+/* 名字后面紧跟数量（灰字），再跟悬停才出的两颗键 */
+.scopesrc__name {
+  display: flex;
+  align-items: center;
+  gap: var(--space-xs);
+  min-width: 0;
+}
+
+.scopesrc__label {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.scopesrc__count {
+  flex: none;
+  font-size: var(--size-count);
+  color: var(--ink-faint);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* 静止透明（仍在 Tab 顺序与读屏里），悬停这一行或键盘焦点进到这一行才出；查看影响 / 移除中留着 */
+.scopesrc__acts {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-xs);
+  margin-left: var(--space-xxs);
+  opacity: 0;
+  transition: opacity var(--motion-fast) var(--ease-mech);
+}
+
+.scopesrc__row:hover .scopesrc__acts,
+.scopesrc__row:focus-within .scopesrc__acts,
+.scopesrc__row.is-busy .scopesrc__acts {
+  opacity: 1;
+}
+
+.scopesrc__row:hover {
+  background: var(--surface);
+}
+
+.scopesrc__sync {
+  display: inline-flex;
+  justify-self: center;
+}
+
+/* 刚加进来的一行：描一圈框，过一会儿淡掉 */
+.scopesrc__row.is-landed {
+  outline: 1px solid var(--ink-mute);
+  outline-offset: -1px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .scopesrc__acts,
+  .scopesrc__row {
+    transition: none;
+  }
+}

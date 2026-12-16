@@ -6,9 +6,12 @@
 pub mod claude;
 pub mod codex;
 pub mod connect;
-pub mod desktop_history;
+pub mod identity;
+pub mod last_account;
+pub mod plan;
 pub mod probe;
 pub mod scheduler;
+pub mod watched;
 
 pub use claude::fetch_get_usage;
 pub use codex::{fetch_app_server, read_rollout};
@@ -81,7 +84,10 @@ pub(crate) fn ensure_empty_probe_dir(dir: &Path, owned_tail: &[&str]) -> io::Res
     if !path_ends_with_components(dir, owned_tail) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            format!("拒绝清空不属于探测目录的路径: {}", dir.display()), // i18n-exempt: 诊断信息，界面只显示 reason()
+            format!(
+                "refusing to clear a path that is not a probe directory: {}",
+                dir.display()
+            ),
         ));
     }
     match std::fs::read_dir(dir) {
@@ -111,20 +117,151 @@ fn path_ends_with_components(path: &Path, tail: &[&str]) -> bool {
         .all(|(c, t)| c.as_os_str() == OsStr::new(t))
 }
 
+/// 修好「`claude auth status` 没等换完的登录凭据存下就退出」的第一个版本（Claude Code 更新日志 2.1.317，
+/// anthropics/claude-code#95822）。更早的版本在凭据到期时跑 `auth status` 会把人登出，Sophia 不替它跑（#686）
+pub const AUTH_STATUS_FIXED: ClaudeVersion = ClaudeVersion::new(2, 1, 317);
+
+/// 找到的一个 `claude`：路径，与从路径、软链目标、安装目录里的元数据读出的版本（读不出为 None）。
+/// 读版本不起进程：`claude --version` 也会读登录凭据，不能为了查版本去碰它（#686）
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClaudeProgram {
+    pub path: PathBuf,
+    pub version: Option<ClaudeVersion>,
+    /// Claude 桌面应用自带的那份（不是用户自己装的）
+    pub bundled: bool,
+}
+
+impl ClaudeProgram {
+    /// 读得出版本、且早于 [`AUTH_STATUS_FIXED`]：不跑 `auth status`，用量卡片请用户更新（#686）。
+    /// 读不出版本的照常跑：认不出安装方式不等于旧
+    pub fn outdated(&self) -> bool {
+        self.version
+            .as_ref()
+            .is_some_and(|v| *v < AUTH_STATUS_FIXED)
+    }
+}
+
+/// 认账号、取数、登录都用的那个 `claude`：[`claude_programs`] 的第一个
+pub fn claude_program() -> Option<ClaudeProgram> {
+    claude_programs().into_iter().next()
+}
+
+/// 所有找到的 `claude`，按 [`rank_claude_programs`] 排好（第一个就是要用的）
+pub fn claude_programs() -> Vec<ClaudeProgram> {
+    // 解析后的 PATH（登录 shell 的 + 本进程的 + 兜底目录，spec S16）；兜底目录在下面还会再补一次，去重不怕
+    let home = crate::runtime::home();
+    claude_programs_from(Some(&crate::login_env::resolved_path_os(&home)), &home)
+}
+
+/// [`claude_programs`] 的路径
+pub fn claude_executables() -> Vec<PathBuf> {
+    claude_programs().into_iter().map(|p| p.path).collect()
+}
+
+/// [`claude_programs`] 的可注入版本，供测试用假 PATH 和假 HOME
+fn claude_programs_from(path_env: Option<&OsStr>, home: &Path) -> Vec<ClaudeProgram> {
+    let desktop_root = desktop_claude_root(home);
+    let mut programs: Vec<ClaudeProgram> = claude_executables_from(path_env, home)
+        .into_iter()
+        .map(|path| ClaudeProgram {
+            version: claude_version(&path),
+            bundled: path.starts_with(&desktop_root),
+            path,
+        })
+        .collect();
+    rank_claude_programs(&mut programs);
+    programs
+}
+
+/// 本机常有好几个 `claude`（PATH 里的、`~/.local/bin` 链到的 `versions/<版本>`、桌面应用自带的）：用哪一个（#686）。
+///
+/// 桌面应用自带的原来一律排在最后（#205）：它只是给「命令行不在常见位置」的人兜底，用户在终端里用的是自己装的那份，
+/// Sophia 认账号、取数也跟着用它。现在仍让用户自己装的优先，只有它确定有缺陷（读得出版本、早于 [`AUTH_STATUS_FIXED`]）
+/// 时才改用修过的那份——用户终端里停在旧版、桌面应用自带的更新，正是产品负责人那台的情形。分四档：
+/// 1. 用户自己装的、读得出版本且修过的，按版本从高到低；
+/// 2. 用户自己装的、读不出版本的（npm 的包装脚本、认不出的装法）：照以前用，不当旧版；
+/// 3. 桌面应用自带的、修过的，按版本从高到低；
+/// 4. 读得出版本、早于它的（不论谁装的），按版本从高到低：确定有缺陷，选中时不跑 `auth status`。
+///
+/// 同档同版本保持找到的顺序（PATH 在前）
+fn rank_claude_programs(programs: &mut [ClaudeProgram]) {
+    let tier = |p: &ClaudeProgram| match (&p.version, p.bundled) {
+        (Some(v), _) if *v < AUTH_STATUS_FIXED => 3,
+        (Some(_), false) => 0,
+        (None, false) => 1,
+        (_, true) => 2,
+    };
+    programs.sort_by(|a, b| {
+        tier(a)
+            .cmp(&tier(b))
+            .then_with(|| b.version.cmp(&a.version))
+    });
+}
+
+/// 日志里怎么写一个 `claude`（#686）：版本（读不出写 unknown）与路径，主目录写成 `~`（不写用户名）
+pub(crate) fn describe_claude(path: &Path) -> String {
+    let version = claude_version(path).map_or("unknown".to_owned(), |v| v.to_string());
+    format!(
+        "{version} at {}",
+        home_relative(path, &crate::runtime::home())
+    )
+}
+
+/// 日志里的路径：主目录下的写成 `~/…`
+pub(crate) fn home_relative(path: &Path, home: &Path) -> String {
+    match path.strip_prefix(home) {
+        Ok(rest) => format!("~/{}", rest.display()),
+        Err(_) => path.display().to_string(),
+    }
+}
+
+/// 往上最多看几层目录找版本：桌面应用自带的那份在 `<版本>/<hash>/claude.app/Contents/MacOS/claude`，要 6 层
+const VERSION_LOOKUP_DEPTH: usize = 8;
+
+/// 从路径读 `claude` 的版本，不起进程。先跟随软链到真实文件，再从它往上找：
+/// - `package.json` 的 `name` 是 `@anthropic-ai/claude-code…`（npm 装的）就用它的 `version`；
+/// - 目录或文件名本身是版本号：`~/.local/share/claude/versions/2.1.312`（官方安装脚本）、桌面应用的
+///   `claude-code/2.1.346/…`、Homebrew 的 `Caskroom/claude-code/2.1.312/claude`、`Cellar/…/2.1.312_1/…`。
+///
+/// 都没有时，看真实文件旁边的 `node_modules/@anthropic-ai/claude-code/package.json`（`~/.claude/local/claude`
+/// 这种包装脚本）。还读不出就是 None
+pub(crate) fn claude_version(path: &Path) -> Option<ClaudeVersion> {
+    let real = std::fs::canonicalize(path).ok()?;
+    for dir in real.ancestors().take(VERSION_LOOKUP_DEPTH) {
+        if let Some(v) = package_version(&dir.join("package.json")) {
+            return Some(v);
+        }
+        let name = dir.file_name().and_then(OsStr::to_str);
+        // Homebrew 的修订号（`2.1.312_1`）不算版本的一部分
+        if let Some(v) = name.and_then(|n| ClaudeVersion::parse(n.split('_').next()?)) {
+            return Some(v);
+        }
+    }
+    package_version(
+        &real
+            .parent()?
+            .join("node_modules/@anthropic-ai/claude-code/package.json"),
+    )
+}
+
+/// Claude Code 的 npm 包的 `package.json` 里的版本；不是这个包（名字对不上）、读不出为 None
+fn package_version(path: &Path) -> Option<ClaudeVersion> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let value: serde_json::Value = serde_json::from_str(&text).ok()?;
+    let name = value.get("name")?.as_str()?;
+    if !name.starts_with("@anthropic-ai/claude-code") {
+        return None;
+    }
+    ClaudeVersion::parse(value.get("version")?.as_str()?)
+}
+
 /// PATH（进程看到的）与几个常见安装位置里找 `claude`，顺序：PATH → `~/.local/bin/claude` →
 /// `~/.claude/local/claude` → `/opt/homebrew/bin/claude` → `/usr/local/bin/claude`；macOS 上最后再补
 /// Claude 桌面应用自带的那份（见 [`desktop_claude_executables`]）。
-/// 只留存在且可执行的，按上面的顺序去重。
+/// 只留存在且可执行的，按上面的顺序去重。用哪一个不按这个顺序，见 [`rank_claude_programs`]。
 ///
 /// 之所以要这些兜底位置：从 Dock 启动的 App 拿到的是登录时的最小 PATH，不是终端登录 shell 的
 /// PATH（spec 风险「从 Dock 启动时找不到程序」）。
-pub fn claude_executables() -> Vec<PathBuf> {
-    // 解析后的 PATH（登录 shell 的 + 本进程的 + 兜底目录，spec S16）；兜底目录在下面还会再补一次，去重不怕
-    let home = crate::runtime::home();
-    claude_executables_from(Some(&crate::login_env::resolved_path_os(&home)), &home)
-}
-
-/// `claude_executables` 的可注入版本，供测试用假 PATH 和假 HOME
 fn claude_executables_from(path_env: Option<&OsStr>, home: &Path) -> Vec<PathBuf> {
     let mut candidates: Vec<PathBuf> = Vec::new();
     if let Some(paths) = path_env {
@@ -142,7 +279,7 @@ fn claude_executables_from(path_env: Option<&OsStr>, home: &Path) -> Vec<PathBuf
         .filter(|p| seen.insert(p.clone())) // 按首次出现的顺序去重
         .filter(|p| is_executable_file(p))
         .collect();
-    // 桌面应用自带的排在最后：用户自己装的优先；每次现找，不缓存（桌面应用升级会删旧版本）
+    // 桌面应用自带的找在最后（只给用户自己装的兜底，见 `rank_claude_programs`）；每次现找，不缓存（桌面应用升级会删旧版本）
     #[cfg(target_os = "macos")]
     for p in desktop_claude_executables(home) {
         if seen.insert(p.clone()) {
@@ -150,6 +287,14 @@ fn claude_executables_from(path_env: Option<&OsStr>, home: &Path) -> Vec<PathBuf
         }
     }
     found
+}
+
+/// Claude 桌面应用放自带 Claude Code 的目录（[`desktop_claude_executables`]）
+fn desktop_claude_root(home: &Path) -> PathBuf {
+    home.join("Library")
+        .join("Application Support")
+        .join("Claude")
+        .join("claude-code")
 }
 
 /// Claude 桌面应用自带的 Claude Code（macOS）：
@@ -162,19 +307,15 @@ fn claude_executables_from(path_env: Option<&OsStr>, home: &Path) -> Vec<PathBuf
 #[cfg(target_os = "macos")]
 fn desktop_claude_executables(home: &Path) -> Vec<PathBuf> {
     const EXE: [&str; 4] = ["claude.app", "Contents", "MacOS", "claude"];
-    let root = home
-        .join("Library")
-        .join("Application Support")
-        .join("Claude")
-        .join("claude-code");
+    let root = desktop_claude_root(home);
     let Ok(entries) = std::fs::read_dir(&root) else {
         return Vec::new();
     };
-    let mut versions: Vec<(DesktopVersion, PathBuf)> = entries
+    let mut versions: Vec<(ClaudeVersion, PathBuf)> = entries
         .flatten()
         .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
         .filter_map(|e| {
-            let version = DesktopVersion::parse(e.file_name().to_str()?)?;
+            let version = ClaudeVersion::parse(e.file_name().to_str()?)?;
             Some((version, e.path()))
         })
         .collect();
@@ -212,20 +353,26 @@ fn desktop_claude_executables(home: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-/// 桌面应用版本目录名里的语义版本（`主.次.修订[-预发布]`）；预发布排在同号正式版之前。
-/// 解析不了的目录名（不是版本号）直接跳过
-#[cfg(target_os = "macos")]
-#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
-struct DesktopVersion {
+/// Claude Code 的语义版本（`主.次.修订[-预发布]`）：桌面应用的版本目录名、官方安装脚本的 `versions/<版本>`、
+/// npm 包的 `version` 都是这个写法。预发布排在同号正式版之前；解析不了的（不是版本号）为 None
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ClaudeVersion {
     core: (u64, u64, u64),
     /// 正式版为 true，比同号预发布大
     release: bool,
     pre: String,
 }
 
-#[cfg(target_os = "macos")]
-impl DesktopVersion {
-    fn parse(name: &str) -> Option<Self> {
+impl ClaudeVersion {
+    pub const fn new(major: u64, minor: u64, patch: u64) -> Self {
+        Self {
+            core: (major, minor, patch),
+            release: true,
+            pre: String::new(),
+        }
+    }
+
+    pub fn parse(name: &str) -> Option<Self> {
         let name = name.split('+').next()?; // 丢掉构建元数据
         let (core, pre) = match name.split_once('-') {
             Some((core, pre)) => (core, Some(pre)),
@@ -241,6 +388,17 @@ impl DesktopVersion {
             release: pre.is_none(),
             pre: pre.unwrap_or_default().to_owned(),
         })
+    }
+}
+
+impl std::fmt::Display for ClaudeVersion {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (major, minor, patch) = self.core;
+        write!(f, "{major}.{minor}.{patch}")?;
+        if !self.release {
+            write!(f, "-{}", self.pre)?;
+        }
+        Ok(())
     }
 }
 
@@ -667,6 +825,203 @@ mod tests {
         assert_eq!(claude_executables_from(None, &home), vec![v2]);
     }
 
+    fn write_file(path: &Path, text: &str) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+
+    fn link(target: &Path, at: &Path) {
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(target, at).unwrap();
+    }
+
+    fn v(text: &str) -> Option<ClaudeVersion> {
+        ClaudeVersion::parse(text)
+    }
+
+    /// 官方安装脚本的 `~/.local/share/claude/versions/<版本>`，供软链指过去
+    fn installed_version(home: &Path, version: &str) -> PathBuf {
+        let exe = home.join(".local/share/claude/versions").join(version);
+        make_executable(&exe);
+        exe
+    }
+
+    /// #686：版本从路径、软链目标、安装目录里的元数据读，不起进程
+    #[test]
+    fn claude_version_reads_paths_links_and_package_json() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let home = root.join("home");
+
+        // 官方安装脚本：~/.local/bin/claude 链到 versions/<版本>
+        let local = home.join(".local/bin/claude");
+        link(&installed_version(&home, "2.1.312"), &local);
+        assert_eq!(claude_version(&local), v("2.1.312"));
+
+        // Homebrew：Caskroom 的版本目录；Cellar 带修订号
+        let cask = root.join("Caskroom/claude-code/2.1.320/claude");
+        make_executable(&cask);
+        assert_eq!(claude_version(&cask), v("2.1.320"));
+        let cellar = root.join("Cellar/claude-code/2.1.330_1/bin/claude");
+        make_executable(&cellar);
+        assert_eq!(claude_version(&cellar), v("2.1.330"));
+
+        // npm：链到包里的入口，看包的 package.json；包外层像版本号的目录（node 的版本）不算
+        let package = root.join("node/22.1.0/lib/node_modules/@anthropic-ai/claude-code");
+        write_file(
+            &package.join("package.json"),
+            r#"{"name":"@anthropic-ai/claude-code","version":"2.1.318"}"#,
+        );
+        make_executable(&package.join("cli.js"));
+        let npm = root.join("node/22.1.0/bin/claude");
+        link(&package.join("cli.js"), &npm);
+        assert_eq!(claude_version(&npm), v("2.1.318"));
+
+        // 包装脚本：~/.claude/local/claude 旁边的 node_modules
+        let wrapper = home.join(".claude/local/claude");
+        make_executable(&wrapper);
+        write_file(
+            &home.join(".claude/local/node_modules/@anthropic-ai/claude-code/package.json"),
+            r#"{"name":"@anthropic-ai/claude-code","version":"2.1.300"}"#,
+        );
+        assert_eq!(claude_version(&wrapper), v("2.1.300"));
+
+        // 读不出：普通脚本；别的包的 package.json 不算
+        let plain = root.join("project/bin/claude");
+        make_executable(&plain);
+        write_file(
+            &root.join("project/package.json"),
+            r#"{"name":"my-project","version":"9.9.9"}"#,
+        );
+        assert_eq!(claude_version(&plain), None);
+    }
+
+    /// #686：用户自己装的里按版本挑——修过的按版本从高到低在前，读不出版本的其次，确定早于 2.1.317 的在后
+    #[test]
+    fn claude_programs_rank_by_version_with_unknown_in_the_middle() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let home = root.join("home");
+        let unknown = root.join("bin-a/claude");
+        make_executable(&unknown);
+        let newer = root.join("bin-b/claude");
+        link(&installed_version(&home, "2.1.320"), &newer);
+        let newest = root.join("bin-c/claude");
+        link(&installed_version(&home, "2.1.346"), &newest);
+        let fixed = root.join("bin-d/claude");
+        link(&installed_version(&home, "2.1.317"), &fixed);
+        let old = home.join(".local/bin/claude");
+        link(&installed_version(&home, "2.1.312"), &old);
+        let oldest = root.join("bin-e/claude");
+        link(&installed_version(&home, "2.1.301"), &oldest);
+
+        let dirs = ["bin-e", "bin-a", "bin-b", "bin-d", "bin-c"].map(|d| root.join(d));
+        let path_env = std::env::join_paths(dirs).unwrap();
+        let programs = claude_programs_from(Some(path_env.as_os_str()), &home);
+        let got: Vec<_> = programs
+            .iter()
+            .map(|p| (p.path.clone(), p.outdated()))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                (newest, false),
+                (newer, false),
+                (fixed, false),
+                (unknown, false),
+                (old, true),
+                (oldest, true),
+            ]
+        );
+    }
+
+    /// 只有读不出版本的：照原来的顺序（PATH 在前），都不算旧
+    #[test]
+    fn claude_programs_keep_found_order_when_no_version_is_known() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let home = root.join("home");
+        let first = root.join("bin/claude");
+        make_executable(&first);
+        let local = home.join(".local/bin/claude");
+        make_executable(&local);
+        let path_env = std::env::join_paths([root.join("bin")]).unwrap();
+        let programs = claude_programs_from(Some(path_env.as_os_str()), &home);
+        assert_eq!(
+            programs,
+            vec![
+                ClaudeProgram {
+                    path: first,
+                    version: None,
+                    bundled: false,
+                },
+                ClaudeProgram {
+                    path: local,
+                    version: None,
+                    bundled: false,
+                },
+            ]
+        );
+    }
+
+    /// 用户自己装的优先（#205）：读得出且修过、或读不出版本的，都排在桌面应用自带的更新的那份前面
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn own_install_stays_ahead_of_desktop_unless_known_outdated() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let home = root.join("home");
+        let desktop = desktop_exe(
+            &home,
+            "claude-code",
+            "2.1.346",
+            Some("aaaaaaaaaaaa"),
+            true,
+            true,
+        );
+
+        // 读不出版本（npm、Homebrew 等认不出的装法）：照以前用它，不当旧版
+        let npm = home.join(".local/bin/claude");
+        make_executable(&npm);
+        let programs = claude_programs_from(None, &home);
+        assert_eq!(programs[0].path, npm);
+        assert!(!programs[0].bundled && !programs[0].outdated());
+        assert_eq!(programs[1].path, desktop);
+        assert!(programs[1].bundled);
+
+        // 修过的（哪怕比桌面应用的旧）：也用它
+        std::fs::remove_file(&npm).unwrap();
+        link(&installed_version(&home, "2.1.320"), &npm);
+        let programs = claude_programs_from(None, &home);
+        assert_eq!(programs[0].path, npm);
+        assert_eq!(programs[1].path, desktop);
+    }
+
+    /// 产品负责人那台（#686）：终端里的 `~/.local/bin/claude` 链到 2.1.312，桌面应用自带 2.1.346——用桌面应用的
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn desktop_claude_wins_when_it_is_newer() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let home = root.join("home");
+        let local = home.join(".local/bin/claude");
+        link(&installed_version(&home, "2.1.312"), &local);
+        let desktop = desktop_exe(
+            &home,
+            "claude-code",
+            "2.1.346",
+            Some("aaaaaaaaaaaa"),
+            true,
+            true,
+        );
+        let programs = claude_programs_from(None, &home);
+        assert_eq!(programs[0].path, desktop);
+        assert_eq!(programs[0].version, v("2.1.346"));
+        assert!(!programs[0].outdated());
+        assert_eq!(programs[1].path, local);
+        assert!(programs[1].outdated());
+    }
+
     /// 调试版指定了测试主目录（`SOPHIA_TEST_HOME`）：登录判断、会话记录、探测子进程的 HOME 与
     /// CODEX_HOME 都指向它，不再读真实账号（2026-10-02 截图时发现用量页显示的是真实额度）
     #[test]
@@ -931,7 +1286,7 @@ mod tests {
         );
         assert_eq!(
             FetchError::Failed(ParseFailure::AuthRequired).reason("Codex"),
-            "需要重新登录 Codex"
+            "Codex 的登录过期了：在终端里运行 codex login 重新登录"
         );
         assert_eq!(
             FetchError::Failed(ParseFailure::NoPlanLimits).reason("Claude Code"),

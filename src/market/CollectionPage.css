@@ -1,0 +1,116 @@
+/* 合集介绍页（DESIGN「发现与安装 › 合集介绍页」）的页面层摆位：页面头、转场归推入页 `PushedPage`；
+   来历一行、hairline、首段沿用介绍页（IntroPage.css）。这里只管成员列表区：读宽 640，自己滚、边缘从 face 渐隐；
+   滚动区连同渐隐层向两侧各让出 8（列表行的行带左右外扩 8，不被裁掉）。色值一律 var(--…) */
+@import "../tokens.css";
+
+/* 头像与来历之间 10（来历行的间距是 12，头像紧一点，同画板） */
+.coll__avatar {
+  display: inline-flex;
+  margin-right: -2px;
+}
+
+.coll__fade {
+  flex: 1 1 auto;
+  max-width: calc(640px + 2 * var(--space-xs));
+  margin: 0 calc(-1 * var(--space-xs));
+}
+
+/* 滚动区本身不留上内距：钉顶的全选行贴着滚动区的上沿 */
+.coll__scroll {
+  box-sizing: border-box;
+  height: 100%;
+  min-height: 0;
+  padding: 0 var(--space-xs);
+  overflow-x: hidden;
+  overflow-y: auto;
+  /* 底部居中那一叠不挡最后一项：留出它的高度（App.css `.face__scroll` 同一做法） */
+  padding-bottom: var(--toast-stack-h, 0px);
+  transition: padding-bottom var(--dur-drawer) var(--ease-mech);
+}
+
+.coll__read {
+  padding: var(--space-md) 0 var(--space-xl);
+}
+
+/* 全选行名字后的个数：count 13 ink-faint，不用「·」串 */
+.coll__count {
+  margin-left: 10px;
+  font-size: var(--size-count);
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-faint);
+}
+
+/* 成员第二行：SKILL.md 的说明，一行截断（悬停补到 8 行，全文在介绍页） */
+.coll__desc {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 节（#651 后续，2026-12-04 不垫底版）：节名 16 / 600，拉开时下面一条结构线（表头底那一条），成员行之间是更浅的行线；
+   节与节隔 36、不垫底色（DESIGN「色块」：只框起内容的色块不要）。收起的节（节多于 6 个时）连成一张目录：行线、不空当。
+   第二行（`全部已安装`、插件说明）沿用列表行的 14 ink-faint。节头不推入，读屏名就是节名 */
+.coll__group.is-open {
+  border-bottom: var(--border-structure);
+}
+
+/* 第一节与标题行隔 16，其余节与上一节隔 36 */
+.coll__group {
+  margin-top: var(--space-md);
+}
+
+.coll__group.is-spaced {
+  margin-top: calc(var(--space-xl) + var(--space-sm));
+}
+
+/* 节名 15 / 600：比列表的标题行 `包含的 skill`（16 / 600）低一档，读成小标题 */
+.coll__groupname {
+  font-weight: var(--weight-head);
+}
+
+/* 列表的标题行（兼全选，钉顶）：16 / 600；不分节时成员直接接在它下面，下面是结构线 */
+.coll__top .coll__groupname {
+  font-size: var(--size-head);
+}
+
+.coll__top.is-head {
+  border-bottom: var(--border-structure);
+}
+
+/* 长的节下面的「其余 N 个 ˅」（DESIGN-components「拉手 › 句末补充式」，整句键 `SentenceKey`）：
+   字对齐成员名字（勾选格 24 之后），行高 36 */
+.coll__rest {
+  display: flex;
+  align-items: center;
+  min-height: 36px;
+  padding-left: var(--space-xl);
+}
+
+/* 只有一个 skill：那一行的说明写全、可以折行；下面紧接正文，不画线、不空大段 */
+.coll__full {
+  white-space: normal;
+}
+
+.coll__body {
+  padding-top: var(--space-md);
+}
+
+/* 节头的节名 + 个数 + 拉手（#651 后续）：字在前、拉手在后，间距 6（同设置页「不显示的 N 个 ›」）；节名与个数这一块点了也拉开 / 收起 */
+.coll__grouphead {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+}
+
+.coll__grouplabel {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 成员行行尾的「查看介绍」键（#479 后续，方案 A）：全应用唯一的 ˅ 转 -90° 成 ›（同拉手收起时） */
+.coll__go {
+  transform: rotate(-90deg);
+}

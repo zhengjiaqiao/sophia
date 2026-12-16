@@ -22,3 +22,6 @@ export const pathOf = (code: Lang): string => LANGS.find((l) => l.code === code)
 
 /// 页面在 dist 里的文件：`/zh-hans/` → `zh-hans/index.html`
 export const fileOf = (code: Lang): string => `${pathOf(code).replace(/^\//, "")}index.html`;
+
+/// 分享图（og:image，首屏短片的静止帧，scripts/share-images.ts 生成）在站内的路径：`/og/en.png`、`/og/zh-hans.png`
+export const shareImageOf = (code: Lang): string => `/og/${code.toLowerCase()}.png`;

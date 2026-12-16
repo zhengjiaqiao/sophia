@@ -15,7 +15,7 @@ export interface TrustAgentRef {
   trust: boolean;
 }
 
-/// 右下那一窗要的：主句、第二行（在它里面去哪点）、要打开的那一家
+/// 底部居中那一窗要的：主句、第二行（在它里面去哪点）、要打开的那一家
 export interface TrustNotice {
   /// 要打开的 agent（harness id，交给 `api.mcpOpenTrustApp`）
   agentId: string;
@@ -33,7 +33,7 @@ const WHERE: Record<string, MessageKey> = {
   workbuddy: "mcp.trust.whereWorkBuddy",
 };
 
-/// 一次操作写成了（新加或改写）的那几处的 agent（可重复、可缺）→ 右下那一窗；没写到要点信任的 agent 时为 null。
+/// 一次操作写成了（新加或改写）的那几处的 agent（可重复、可缺）→ 底部居中那一窗；没写到要点信任的 agent 时为 null。
 /// 几个 agent 一起加时主句合并说一次：加到的都写上（按出现先后、去重），信任只说要点的那一家
 export function trustNoticeFor(
   op: TrustOp,

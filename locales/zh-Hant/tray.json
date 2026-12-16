@@ -1,7 +1,18 @@
 {
   "tray.menu.open": "開啟 Sophia",
   "tray.menu.quit": "結束",
-  "tray.closeHint.title": "Sophia 還在選單列裡",
-  "tray.closeHint.message": "要結束，請點選選單列圖示裡的「結束」。結束後第三方模型會停用。",
-  "tray.closeHint.ok": "好"
+  "tray.usage.title": "用量",
+  "tray.usage.all": "查看全部用量",
+  "tray.usage.more": "還有 {count} 項 ›",
+  "tray.models.title": "第三方模型",
+  "tray.models.unreadable": "無法讀取狀態",
+  "tray.models.view": "查看",
+  "tray.models.viewName": "在 Sophia 中查看",
+  "tray.key.launch": "啟動",
+  "tray.key.restart": "重啟",
+  "tray.router.restartName": "重啟第三方模型的連線",
+  "tray.key.restartName": "重啟{app}",
+  "tray.connect.signIn": "登入",
+  "tray.connect.which": "會用瀏覽器裡目前登入的 claude.ai 帳號",
+  "tray.connect.whichLast": "會用瀏覽器裡目前登入的 claude.ai 帳號。上次登入的是{email}"
 }

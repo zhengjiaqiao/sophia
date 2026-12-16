@@ -7,8 +7,10 @@ import { listText, locale, t, tn, type Lang } from "../i18n.ts";
 import type { Location } from "../shell/nav.ts";
 import { displayPath } from "../pathText.ts";
 import { mirrorFailedNote } from "../mcpView.ts";
+import { asSentence } from "../scopeDialogView.ts";
 import { trustNoticeFor, type TrustNotice } from "../mcpTrust.ts";
 import {
+  agentsOf,
   mcpEffectTrail,
   type ToastAgentRef,
   type ToastItem,
@@ -27,6 +29,7 @@ import type {
   McpReport,
   McpTargetCheck,
   ResolvedLink,
+  SyncReport,
 } from "../types.ts";
 
 /// 一个 agent：harness id + 显示名（原样大小写）
@@ -38,7 +41,7 @@ export interface InstallAgent extends AgentRef {
   mcp: boolean;
   /// MCP 写进以后要在它里面点「信任」（core `mcp::trust_app`）
   mcpTrust: boolean;
-  /// 它的 skill 在用户级 / 项目里落进哪一列（core `discovery::skill_columns`：同一品牌共用一处的是同一个列 id）；
+  /// 它的 skill 在用户级 / 项目里落进哪一列（core `discovery::skill_columns`：同一品牌合成一列的是同一个列 id，#487 起要读的文件夹集合也相同）；
   /// 没有这一级为 null
   skillUser: string | null;
   skillProject: string | null;
@@ -182,19 +185,102 @@ export function takenAgents(
   return dirs.filter((d) => names.every((n) => d.taken.includes(n))).map((d) => d.harnessId);
 }
 
-/// 勾选行（skill）的样子（M14，同 MCP「一个都写不过去的不能勾」）：那里已有同名的不能勾、名字后就地说原因
-/// `那里已经有一个同名的 pdf，不会覆盖`；只有一部分被占的照样能勾，装完那一窗说哪个没链上
+/// 勾选行（skill）的样子（M14，同 MCP「一个都写不过去的不能勾」）：那里已有同名、又不能替换的不能勾、名字后就地说原因
+/// `已有同名的 pdf，不会覆盖`；只有一部分被占的照样能勾，装完那一窗说哪个没链上。
+/// 那里是一份内容不同的同名文件夹（#511）：照常能勾，名字后一句风险提醒 `已经有 pdf，内容不同，将被覆盖`（`warn`）——
+/// 勾着就是覆盖，不想覆盖就取消这一行。那份有别家的软链接指向它（`linkedBy`，#552）时同一句里点名它们
+/// （写法同落点那一句的 `market.install.linkedBy`）
 export function skillRowView(
   dirs: ReadonlyArray<AgentDir> | undefined,
   id: string,
   names: ReadonlyArray<string>,
-): { disabledReason?: string; note?: string } {
-  if (!takenAgents(dirs, names).includes(id)) return {};
-  const reason = t("market.install.takenNote", { name: listText(names) });
-  return { disabledReason: reason, note: reason };
+  agents: ReadonlyArray<AgentRef> = [],
+): { disabledReason?: string; note?: string; warn?: string } {
+  if (takenAgents(dirs, names).includes(id)) {
+    const reason = t("market.install.takenNote", { name: listText(names) });
+    return { disabledReason: reason, note: reason };
+  }
+  const dir = dirs?.find((d) => d.harnessId === id);
+  const replaces = dir?.replaces ?? [];
+  const replacing = names.filter((n) => replaces.includes(n));
+  if (replacing.length === 0) return {};
+  const linked = [...new Set(replacing.flatMap((n) => dir?.linkedBy?.[n] ?? []))].map(
+    (by) => agents.find((a) => a.id === by)?.name ?? by,
+  );
+  if (linked.length > 0)
+    return {
+      warn: tn("market.install.replaceLinkedBy", linked.length, {
+        name: listText(replacing),
+        agents: listText(linked),
+      }),
+    };
+  return { warn: t("market.install.replaceNote", { name: listText(replacing) }) };
 }
 
-/// 勾选行（MCP）的样子：一个都写不过去的不能勾、就地说原因；部分写不过去的能勾、说清只写哪几个；
+/// 落点上已有同名的那一句（生效范围块尾，#511）：拒绝的照旧一句灰字；内容不同的是风险提醒（`risk`，按安装就覆盖），
+/// 有软链接指向它时另起一句后果；内容相同的一句灰字。没有同名的为 null
+export interface PlaceNotice {
+  tone: "blocked" | "risk" | "same";
+  text: string;
+  /// 落点（`在访达中显示`）
+  path: string;
+  /// 风险提醒下一行的后果：`Claude Code、Codex 的软链接指向这里，覆盖后都将使用新版`
+  consequence?: string;
+}
+
+export function placeNotice(
+  item: Pick<InstallItem, "name" | "dest" | "blocked" | "overwrites" | "same" | "linkedBy">,
+  storePhrase: string,
+  agents: ReadonlyArray<AgentRef>,
+): PlaceNotice | null {
+  const store = storePhrase;
+  if (item.blocked) return { tone: "blocked", text: item.blocked, path: item.dest };
+  if (item.overwrites) {
+    const names = (item.linkedBy ?? []).map((id) => agents.find((a) => a.id === id)?.name ?? id);
+    return {
+      tone: "risk",
+      text: t("market.install.overwriteWarn", { store, name: item.name }),
+      path: item.dest,
+      consequence:
+        names.length > 0
+          ? tn("market.install.linkedBy", names.length, { agents: listText(names) })
+          : undefined,
+    };
+  }
+  if (item.same)
+    return {
+      tone: "same",
+      text: t("market.install.sameNote", { store, name: item.name }),
+      path: item.dest,
+    };
+  return null;
+}
+
+/// 勾选列表（一次装几个、从链接安装）里一行的那一句（#511）：这个 skill 会覆盖哪几处——落点上内容不同的、
+/// 勾着的 agent 目录里内容不同的——写成风险提醒 `用户级的通用仓库、Claude Code 里已经有，内容不同，将被覆盖`；
+/// 落点上是同一份的一句灰字；都没有为 null。勾着这一行就是覆盖，不想覆盖就不勾它
+export function pickNotice(
+  item: Pick<InstallItem, "name" | "overwrites" | "same"> | undefined,
+  storePhrase: string,
+  dirs: ReadonlyArray<AgentDir> | undefined,
+  requested: ReadonlyArray<string>,
+  agents: ReadonlyArray<AgentRef>,
+): { tone: "risk" | "same"; text: string } | null {
+  if (!item) return null;
+  const places = [
+    ...(item.overwrites ? [storePhrase] : []),
+    ...(dirs ?? [])
+      .filter((d) => requested.includes(d.harnessId) && (d.replaces ?? []).includes(item.name))
+      .map((d) => agents.find((a) => a.id === d.harnessId)?.name ?? d.harnessId),
+  ];
+  if (places.length > 0)
+    return { tone: "risk", text: t("market.install.overwriteRow", { places: listText(places) }) };
+  if (item.same) return { tone: "same", text: t("market.install.sameRow", { store: storePhrase }) };
+  return null;
+}
+
+/// 勾选行（MCP）的样子：一个都写不过去的不能勾、就地说原因；部分写不过去的能勾，名字后一枚「!」说明记号键
+/// （`mark`，#512 对齐 #498：短词 `部分无法添加`，提示框里说只写哪几个、别的为什么写不过去）；
 /// 已有一样的照样能勾、说会跳过；勾上的再说生效时机（`重启 Claude Desktop 后生效`）。
 /// 能勾的行带上这个位置的配置文件（主目录写 `~`）：悬停这一行出 `写入 ~/.codex/config.toml`（#276，第二层）
 export interface McpRowView {
@@ -203,6 +289,22 @@ export interface McpRowView {
   path?: string;
   /// 原因背后的精确值（无法保留的字段名）：第二层，悬停这一行时出（#321）
   detail?: string;
+  /// 名字后的「!」说明记号键：短词与提示框里的几句（一句一行、带句号）
+  mark?: RowMark;
+}
+
+/// 勾选行名字后「!」的内容（DESIGN-components「说明记号键」）
+export interface RowMark {
+  label: string;
+  lines: string[];
+}
+
+/// 部分写不过去的原因（core `mcp.check.onlyWrite` / `alreadyHave` + ` · ` + 写不过去的那几条）拆成提示框里的几行：
+/// 只写哪几个一行、写不过去的那几条一行，各带句号
+export function partialMark(reason: string): RowMark {
+  const at = reason.indexOf(" · ");
+  const parts = at < 0 ? [reason] : [reason.slice(0, at), reason.slice(at + 3)];
+  return { label: t("market.mcp.markPartial"), lines: parts.map(asSentence) };
 }
 
 export const sameNote = () => t("market.mcp.sameNote");
@@ -225,8 +327,8 @@ function mcpRowState(check: McpTargetCheck, checked: boolean): McpRowView {
     case "same":
       return { note: sameNote() };
     case "partial": {
-      const parts = [check.reason, checked ? check.note : null].filter(Boolean) as string[];
-      return parts.length > 0 ? { note: parts.join(" · ") } : {};
+      const note = checked && check.note ? { note: check.note } : {};
+      return check.reason ? { ...note, mark: partialMark(check.reason) } : note;
     }
     case "ok":
       return checked && check.note ? { note: check.note } : {};
@@ -245,7 +347,7 @@ export function writableCount(
 }
 
 /// 密钥提醒（S19）：勾着、写得过去的 agent 里要把像密钥的值写进 git 仓库里的项目文件（`remind`）的那几个文件
-/// （在项目根 `.gitignore` 里会加的行，按检查结果的先后、去重）。非空就出默认不勾的「同时加进 .gitignore」，
+/// （在项目根 `.gitignore` 里会加的行，按检查结果的先后、去重）。非空就出默认不勾的「不随仓库提交」，
 /// 放在 `要填的` 最后（没有那一块时放在 `给谁用` 最后）。检查没回来先不出
 export function mcpKeyHint(
   checks: ReadonlyArray<McpTargetCheck> | null,
@@ -253,12 +355,27 @@ export function mcpKeyHint(
 ): string[] {
   const files: string[] = [];
   for (const c of checks ?? []) {
-    if (!checked.includes(c.harnessId)) continue;
+    if (!checked.includes(c.harnessId) || c.harnessId === "claude-code") continue;
     if (c.status !== "ok" && c.status !== "partial") continue;
     if (c.keyHint !== "remind" || !c.gitignoreLine || files.includes(c.gitignoreLine)) continue;
     files.push(c.gitignoreLine);
   }
   return files;
+}
+
+/// 勾着的 Claude Code 要把像密钥的值写进 git 仓库里的 .mcp.json（`remind`；已被跟踪的 `tracked` 也算——改写本地配置
+/// 挡得住，#495 审查 D5）：「不随仓库提交」管它，勾上改写本地配置
+export function mcpKeyHintClaude(
+  checks: ReadonlyArray<McpTargetCheck> | null,
+  checked: ReadonlyArray<string>,
+): boolean {
+  const c = checks?.find((x) => x.harnessId === "claude-code");
+  return (
+    c !== undefined &&
+    checked.includes(c.harnessId) &&
+    (c.status === "ok" || c.status === "partial") &&
+    (c.keyHint === "remind" || c.keyHint === "tracked")
+  );
 }
 
 /// 目标文件已被 git 跟踪（`tracked`）的那几个文件：加进 .gitignore 也挡不住，不出勾选，在勾选的位置说一句
@@ -269,7 +386,8 @@ export function mcpTrackedFiles(
 ): string[] {
   const files: string[] = [];
   for (const c of checks ?? []) {
-    if (!checked.includes(c.harnessId)) continue;
+    // Claude Code 的 .mcp.json 被跟踪也能改写本地配置：出勾选（`mcpKeyHintClaude`），不在这一句里（#495 审查 D5）
+    if (!checked.includes(c.harnessId) || c.harnessId === "claude-code") continue;
     if (c.status !== "ok" && c.status !== "partial") continue;
     if (c.keyHint !== "tracked" || !c.gitignoreLine || files.includes(c.gitignoreLine)) continue;
     files.push(c.gitignoreLine);
@@ -277,12 +395,10 @@ export function mcpTrackedFiles(
   return files;
 }
 
-/// 已被跟踪的那一句（产品负责人 2026-10-06）：只有一个文件、又没有同时出现的勾选（`withCheckbox`）时不点名
-/// （「这个文件」）；有勾选同时出现、或文件不止一个时写出是哪几个（去掉开头的 `/`，同 `keyHintTip`），
-/// 不然读着像在说全部。`named` 给「目标不止一个」用（同名文件在几个项目里，文件只有一个）。
+/// 已被跟踪的那一句（产品负责人 2026-10-06）：一律写出是哪几个文件（去掉开头的 `/`，同 `keyHintTip`）——
+/// 这一句在「!」说明记号键的提示框里（#512 起安装页、确认框都是），离开了文件所在的那一处，「这个文件」指不清。
 /// 确认框（`scopeTrackedNote`）与安装页共用
-export function keyTrackedNote(files: ReadonlyArray<string>, named: boolean = false): string {
-  if (files.length === 1 && !named) return t("market.install.trackedOne");
+export function keyTrackedNote(files: ReadonlyArray<string>): string {
   const params = { files: listText(files.map(unanchored)) };
   return files.length === 1
     ? t("market.install.trackedNamed", params)
@@ -292,15 +408,15 @@ export function keyTrackedNote(files: ReadonlyArray<string>, named: boolean = fa
 /// 写进 .gitignore 的行去掉锚在项目根的开头 `/`：列给人看时读着像项目里的相对路径
 const unanchored = (line: string) => line.replace(/^\//, "");
 
-/// 「同时加进 .gitignore」的提示框：哪几个文件在 git 仓库里、不加会怎样、勾上在哪个项目的 .gitignore 里加几行。
-/// 中文的「这一行 / 这几行」按个数分两个键（中文没有单复数形，`tn` 分不出一个）。
-/// `files` 是写进 .gitignore 的行，锚在项目根的带开头的 `/`（`/.mcp.json`）；列出来时去掉它，读着像项目里的
-/// 相对路径，不像绝对路径（写进去的仍带）。确认框（`scopeKeyHintTip`）与安装页共用
-export function keyHintTip(files: ReadonlyArray<string>, project: string): string {
+/// 「不随仓库提交」的提示框（#492）：不勾会怎样、勾上各家怎么处理——Claude Code（`claude`）改存到本地配置，别的 agent
+/// 的项目文件（`files`）加进项目根的 .gitignore。`files` 是写进 .gitignore 的行，锚在项目根的带开头的 `/`；列出来时
+/// 去掉它，读着像项目里的相对路径（写进去的仍带）。确认框（`scopeKeyHintTip`）与安装页共用
+export function keyHintTip(files: ReadonlyArray<string>, project: string, claude = false): string {
   const params = { files: listText(files.map(unanchored)), project };
-  return files.length === 1
-    ? t("market.install.gitignoreTipOne", params)
-    : t("market.install.gitignoreTipMany", params);
+  if (files.length === 0) return t("market.install.noCommitTipClaude");
+  return claude
+    ? t("market.install.noCommitTipBoth", params)
+    : t("market.install.noCommitTipFiles", params);
 }
 
 // ───────────────────────── 贴底 ─────────────────────────
@@ -404,6 +520,9 @@ export function mcpInstallBlock(input: {
   const unnamed = input.names.findIndex((n) => n.trim() === "");
   if (unnamed >= 0) return t("market.mcp.needName");
   if (input.checked.length === 0) return noAgent();
+  // 填的值里自己带 `${…}`：写进去会被 agent 当成变量引用，core 写的时候会拒（同 core 的规则，#428）
+  const variable = input.fields.find((f) => (input.values[f.key] ?? "").includes("${"));
+  if (variable) return t("mcp.problem.variableInValue", { key: variable.key });
   const missing = input.fields.find((f) => f.required && !filled(input.values, f.key));
   if (missing) return t("market.mcp.needField", { label: fieldText(missing).label });
   if (input.checks && writableCount(input.checks, input.checked) === 0) {
@@ -532,6 +651,8 @@ export function pickAllState(picked: number, installable: number): boolean | "mi
   return picked >= installable ? true : "mixed";
 }
 
+/// 块名 `安装哪几个` + 灰色计数 `17 个里选了 3`（#406 拆开）
+export const pickName = () => t("market.link.pickBlock");
 export const pickHeader = (n: number, m: number) => tn("market.link.pickHeader", n, { picked: m });
 
 /// 贴底主动作：一个时 `安装`，几个时 `安装 3 个`
@@ -553,7 +674,8 @@ export function skillNameOf(repo: string, path: string | null): string {
 
 // ───────────────────────── 粘贴 MCP 配置 / MCP ─────────────────────────
 
-/// 表头：`认出 2 个 · 已选 2`
+/// 块名 `认出的服务` + 灰色计数 `2 个 · 已选 2`（#406 拆开）
+export const jsonName = () => t("market.json.block");
 export const jsonHeader = (n: number, m: number) => tn("market.json.header", n, { picked: m });
 
 /// 贴底主动作：`添加 2 个`
@@ -608,9 +730,9 @@ export function placeholderFields(defs: ReadonlyArray<McpDefinitionInput>): McpF
   return out;
 }
 
-/// 按界面语言取一段字（精选 MCP 的说明、要填的标签与框下一句，#305）。当前语言没写（或写的是空的）时
+/// 按界面语言取一段字（装法修正表里要填的标签与框下一句，#305）。当前语言没写（或写的是空的）时
 /// 依次退回 简体 → English → 繁體，取第一个写了的——同文案目录「这种语言里没有的键退回简体」；都没写是空串。
-/// 只有一种写法的（官方目录的上游原文）原样返回
+/// 只有一种写法的（目录的上游原文）原样返回
 export function localText(text: LocalText | null | undefined, lang: Lang = locale()): string {
   if (text === null || text === undefined) return "";
   if (typeof text === "string") return text;
@@ -621,8 +743,8 @@ export function localText(text: LocalText | null | undefined, lang: Lang = local
   return "";
 }
 
-/// `要填的` 一项给人看的写法（#276）：精选写好了标签与框下一句（`label` / `help`，按界面语言取，#305）。
-/// 官方目录只有一句说明：写成「标签，怎么取得」的——逗号前当标签，逗号后是常显在输入框下的一句（只认全角逗号，
+/// `要填的` 一项给人看的写法（#276）：修正表写好了标签与框下一句（`label` / `help`，按界面语言取，#305）。
+/// 目录里只有一句说明：写成「标签，怎么取得」的——逗号前当标签，逗号后是常显在输入框下的一句（只认全角逗号，
 /// 英文说明不拆）；没有逗号时整句当标签、框下不写。都没有时退回键名（`keyed` 为真：标签本身就是键名，不再另写一遍）
 export function fieldText(
   field: Pick<McpFieldSpec, "key" | "description" | "label" | "help">,
@@ -724,7 +846,30 @@ export function notLinkedReason(
   return listText(parts, "semicolon");
 }
 
-/// 装 skill 之后右下那一窗（R9）：`✓ 已安装 pdf` + `撤销`（撤销由调用方接 `undoId`）；
+/// 撤销装 / 更新 skill 没撤成（#561）：后端撤不成也返回报告，失败在条目里。都成了为 null；
+/// 否则给提示条 `撤销失败` 后面那一句：放回旧版那一条（说清旧版没放回）先于别的失败；
+/// 有几份撤成了时说清哪几份没撤成（`已撤销 pdf，xlsx 未撤销 · 原因`）
+export function skillUndoFailure(report: SyncReport): string | null {
+  const failed = report.entries.filter((e) => e.outcome.status === "failed");
+  if (failed.length === 0) return null;
+  const first = failed.find((e) => e.action.kind === "create") ?? failed[0];
+  const why = first.outcome.status === "failed" ? first.outcome.reason : "";
+  const left = new Set(failed.map((e) => e.action.itemName));
+  const done = new Set(
+    report.entries
+      .filter((e) => e.outcome.status === "removed" || e.outcome.status === "created")
+      .map((e) => e.action.itemName)
+      .filter((name) => !left.has(name)),
+  );
+  if (done.size === 0) return why;
+  const sentence = t("market.undo.partialFailed", {
+    undone: listText([...done], "and"),
+    failed: listText([...left], "and"),
+  });
+  return why ? `${sentence} · ${why}` : sentence;
+}
+
+/// 装 skill 之后底部居中那一窗（R9）：`✓ 已安装 pdf` + `撤销`（撤销由调用方接 `undoId`）；
 /// 有没装上的是部分失败（`! 已安装 2 ✓ · 1 ⊘ · pdf：原因`），一个都没装上是 `⊘ pdf 安装失败 · 原因`；
 /// 都装上了、但有勾了的 agent 没链上（那里已有同名的、建链接失败），也是部分失败那一窗、不带计数：
 /// `! 已安装 pdf · Claude Code 没链上：那里已有同名的`（M14）。`agents` 用来把 harness id 对回显示名
@@ -748,6 +893,18 @@ export function skillInstalledToast(
     };
   }
   const notLinked = notLinkedReason(outcome.unlinked ?? [], agents);
+  // 替换了原有的同名文件夹（#511）：成功、部分失败都说出来，撤销会把它放回
+  const replaced = outcome.replaced ?? 0;
+  const trail =
+    replaced > 0
+      ? {
+          trail: [
+            replaced === 1
+              ? t("market.toast.replacedOne")
+              : tn("market.toast.replacedMany", replaced),
+          ],
+        }
+      : {};
   if (failed.length > 0) {
     return {
       tier: "notice",
@@ -757,6 +914,7 @@ export function skillInstalledToast(
       agents: [],
       reason: [firstReason, notLinked].filter(Boolean).join(" · "),
       tally: { done: outcome.installed.length, failed: failed.length },
+      ...trail,
     };
   }
   if (notLinked) {
@@ -767,6 +925,7 @@ export function skillInstalledToast(
       names: outcome.installed,
       agents: [],
       reason: notLinked,
+      ...trail,
     };
   }
   return {
@@ -775,6 +934,7 @@ export function skillInstalledToast(
     sentence: "market.toast.installDone",
     names: outcome.installed,
     agents: [],
+    ...trail,
   };
 }
 
@@ -796,6 +956,28 @@ export function withTakenSkipped(
     }
   }
   return { ...outcome, unlinked };
+}
+
+/// 装完落到 `我的` 里哪一行（#624）：从 `我的` 推入的「从链接安装 / 从配置安装」装完回来，表格跳到这一行。
+/// 位置 key + 名字定位（skill 名 / MCP 服务名）；一次装了几个时去第一个，一个都没装上时为 null
+export interface InstalledRow {
+  /// 位置 key（`global` / `project:<路径>`），就是这次装到的位置
+  domainKey: LocationKey;
+  name: string;
+}
+
+export function skillInstalledRow(
+  outcome: InstallOutcome,
+  location: LocationKey,
+): InstalledRow | null {
+  const first = outcome.installed[0];
+  return first === undefined ? null : { domainKey: location, name: first };
+}
+
+/// MCP：写成了的第一条（`created`）所在的那一行
+export function mcpInstalledRow(report: McpReport, location: LocationKey): InstalledRow | null {
+  const first = report.entries.find((e) => e.outcome === "created");
+  return first === undefined ? null : { domainKey: location, name: first.name };
 }
 
 /// 装完那一窗里「去处理」去哪（issue #111）：SKILLS · 我的 里装到的那个位置下、没链上的那个 skill 那一行
@@ -823,7 +1005,7 @@ const installedAgentOf =
     return agents.find((a) => a.id === id);
   };
 
-/// 写进了要点「信任」的 agent（WorkBuddy）时，装完那一窗之外右下再提示一次去它里面点（#256）；没写进它时为 null
+/// 写进了要点「信任」的 agent（WorkBuddy）时，装完那一窗之外底部居中再提示一次去它里面点（#256）；没写进它时为 null
 export function mcpInstalledTrust(
   report: McpReport,
   checks: ReadonlyArray<McpTargetCheck>,
@@ -855,11 +1037,6 @@ export function mcpInstalledToast(
     .map((e) => ({ name: e.name, agent: agentOf(e.targetId), project }));
   const failed = report.entries.filter((e) => e.outcome === "failed");
   const uniq = (xs: string[]) => [...new Set(xs)];
-  const agentsOf = (items: ToastItem[]) =>
-    items.reduce<AgentRef[]>((out, i) => {
-      if (i.agent && !out.some((a) => a.id === i.agent?.id)) out.push(i.agent);
-      return out;
-    }, []);
   if (done.length === 0 && failed.length > 0) {
     return {
       tier: "notice",
@@ -870,7 +1047,7 @@ export function mcpInstalledToast(
       reason: failed[0].message,
     };
   }
-  // 写成了的那几处里有的没加进 .gitignore（勾了「同时加进 .gitignore」）：接在别的原因后面，不互相遮住
+  // 写成了的那几处里有的没加进 .gitignore（勾了「不随仓库提交」）：接在别的原因后面，不互相遮住
   const withGitignore = (reason: string | undefined) =>
     [reason, report.gitignoreFailed].filter((x) => x).join(" · ") || undefined;
   if (failed.length > 0) {
@@ -896,4 +1073,14 @@ export function mcpInstalledToast(
     ...(trail.length > 0 ? { trail } : {}),
     ...(note ? { reason: note } : {}),
   };
+}
+
+/// 从链接安装 · 从配置安装的框里按下的是不是「返回」的 Esc（#644）：进页焦点就在框里，推入页不接输入框里的 Esc，
+/// 由页面接成返回。输入法组字时的 Esc 归输入法——WebKit 里结束组字的那一下 `isComposing` 可能已是 false，另看 keyCode 229
+export function isLeaveEscape(e: {
+  key: string;
+  keyCode: number;
+  nativeEvent: { isComposing: boolean };
+}): boolean {
+  return e.key === "Escape" && !e.nativeEvent.isComposing && e.keyCode !== 229;
 }

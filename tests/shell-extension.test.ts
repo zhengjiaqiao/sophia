@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { readFileSync } from "node:fs";
 import { createElement } from "react";
 import { render } from "./ui-render.ts";
-import { visibleAgents } from "../src/shell/agentRegistry.ts";
+import { modelsEntry, visibleAgents } from "../src/shell/agentRegistry.ts";
 import type { AgentEntry, AgentState } from "../src/shell/agentRegistry.ts";
 import type { AgentGatewayView, GatewayState } from "../src/types.ts";
 import type { SidebarItem } from "../src/shell/Sidebar.tsx";
@@ -26,8 +27,8 @@ const fake: AgentEntry = {
 };
 
 const ITEMS: SidebarItem[] = [
-  { id: "skills", label: "skills", on: false },
-  { id: "mcp", label: "mcp", on: false },
+  { id: "skills", label: "Skills", on: false },
+  { id: "mcp", label: "MCP", on: false },
   { id: "models", label: "模型", on: false },
 ];
 const sidebar = (items: SidebarItem[], selected: SidebarItem["id"] | "settings" = "skills") =>
@@ -90,12 +91,12 @@ const gatewayState = (
 };
 
 // spec 2026-09-29 R45；#259 起模型页只列装了的、能接第三方模型的 agent（不看设置），没有二级页
-test("agent 注册表：Codex、Claude 是用量 + 第三方模型，WorkBuddy 只有第三方模型（#266）；模型页只列装了的（用量只进托盘，spec 2026-09-26-menubar-usage 第 7 节）", () => {
+test("agent 注册表：三家都只有第三方模型（用量不在表里：它有自己的一页，托盘的 `用量` 段按用量视图画，界面打磨 R38）；模型页只列装了的", () => {
   assert.deepEqual(
     AGENTS.map((a) => [a.id, a.gateway, a.sections.map((s) => s.title)]),
     [
-      ["codex", "codex", ["用量", "第三方模型"]],
-      ["claude-code", "claude", ["用量", "第三方模型"]],
+      ["codex", "codex", ["第三方模型"]],
+      ["claude-code", "claude", ["第三方模型"]],
       ["workbuddy", "workbuddy", ["第三方模型"]],
     ],
   );
@@ -150,14 +151,14 @@ const statusOf = (agent: string, gateway: GatewayState) =>
     .sections.find((s) => s.id === "third-party-models")!
     .listRow!.status(agentState(gateway));
 
-// 画板第 1、1′ 屏：第二行按提供商计数（官方算一组），关着说没接，一个没选另说
-test("#259 行的第二行：Codex 开着按提供商计数 `官方 2 · Kimi 2 · DeepSeek 1`；关着 `没接第三方模型`；没选第三方 / 被 agents-manager 管着各一句", () => {
+// spec 2026-10-08-models-rework R5：第二行按提供商计数（官方算一组），开着关着同一句、同一种灰（#472），一个没选另说
+test("R5 行的第二行：Codex 按提供商计数 `官方 2 · Kimi 2 · DeepSeek 1`（关着也写）；只有官方、一个都没选都写 `还没选第三方模型`、被 agents-manager 管着各一句", () => {
   const five = picked("官方/gpt-6", "Kimi/kimi-k2.6", "官方/gpt-6-mini", "Kimi/kfc", "DeepSeek/v4");
   assert.equal(
     statusOf("codex", gatewayState({ models: five, enabled: true })),
     "官方 2 · Kimi 2 · DeepSeek 1",
   );
-  assert.equal(statusOf("codex", gatewayState({ models: five })), "没接第三方模型");
+  assert.equal(statusOf("codex", gatewayState({ models: five })), "官方 2 · Kimi 2 · DeepSeek 1");
   assert.equal(
     statusOf("codex", gatewayState({ models: picked("官方/gpt-6") })),
     "还没选第三方模型",
@@ -177,14 +178,17 @@ test("#259 行的第二行：Codex 开着按提供商计数 `官方 2 · Kimi 2 
   assert.equal(statusOf("codex", managed), "正由 agents-manager 管理");
 });
 
-test("#259 行的第二行：Claude 开着按提供商计数；关着 `没接第三方模型`；别家配置、受管、版本太旧各一句", () => {
+test("R5 行的第二行：Claude 按提供商计数（关着也写）；一个没选 `还没选模型`；别家配置、受管、版本太旧各一句", () => {
   const three = picked("PackyCode/sonnet", "Kimi/kimi-k2.6", "DeepSeek/v4");
   assert.equal(
     statusOf("claude-code", gatewayState({}, { models: three, enabled: true })),
     "PackyCode 1 · Kimi 1 · DeepSeek 1",
   );
-  assert.equal(statusOf("claude-code", gatewayState({}, { models: three })), "没接第三方模型");
-  assert.equal(statusOf("claude-code", gatewayState()), "还没选模型");
+  assert.equal(
+    statusOf("claude-code", gatewayState({}, { models: three })),
+    "PackyCode 1 · Kimi 1 · DeepSeek 1",
+  );
+  assert.equal(statusOf("claude-code", gatewayState()), "还没选第三方模型");
   assert.equal(
     statusOf("claude-code", gatewayState({}, { models: three, desktop: { foreign: { id: "x" } } })),
     "正在用别的第三方配置",
@@ -253,18 +257,39 @@ test("只进托盘的节（没有 Component）不进模型页；只有这种节�
   assert.match(page, /aria-label="Claude Code · 第三方模型"/);
 });
 
-test("AC1 侧栏平铺：SKILLS / MCP 经 Cap 大写、模型原样，设置贴底；没有项目、没有组小标，全栏只有一项选中", () => {
+test("AC1 侧栏平铺：Skills / MCP / 模型一律原样（#313 R4 不大写），设置贴底；没有项目、没有组小标，全栏只有一项选中", () => {
   const side = sidebar(ITEMS);
   const names = [...side.matchAll(/class="side-item__name">(.*?)<\/span><\/button>/g)].map((m) =>
     m[1].replace(/<[^>]+>/g, ""),
   );
   // 2026-09-30 侧栏仍叫「模型」（产品负责人取代同日改名「第三方模型」）
-  assert.deepEqual(names, ["skills", "mcp", "模型", "设置"]);
-  assert.match(side, /<span class="ss-cap-wrap ss-cap-wrap--nav"><span class="ss-cap">skills</);
+  assert.deepEqual(names, ["Skills", "MCP", "模型", "设置"]);
+  assert.match(side, /<span class="side-item__name">Skills<\/span>/);
   assert.doesNotMatch(side, /ss-sectionlabel|sidebar__add|用户级|全局|data-project/);
   assert.equal(side.match(/aria-current="page"/g)?.length, 1);
   assert.equal(sidebar(ITEMS, "settings").match(/aria-current="page"/g)?.length, 1);
   assert.match(side, /class="sidebar__foot"[^]*>设置</);
+});
+
+test("侧栏四项名字前各一枚单色图标（#397：Skills 闪电、MCP 插头、模型机器人、用量仪表），随字取色、选中不另上色", () => {
+  const side = sidebar([...ITEMS, { id: "usage", label: "用量", on: false }]);
+  const icons = [
+    ...side.matchAll(
+      /<span class="side-item__icon">(<svg[^]*?<\/svg>)<\/span><span class="side-item__name">([^<]*)</g,
+    ),
+  ];
+  assert.deepEqual(
+    icons.map((m) => m[2]),
+    ["Skills", "MCP", "模型", "用量", "设置"],
+  );
+  // 前四枚是 Lucide（24 画布），图形各不相同；一律 currentColor，不写颜色
+  const glyphs = icons.slice(0, 4).map((m) => m[1]);
+  for (const g of glyphs) {
+    assert.match(g, /viewBox="0 0 24 24"[^>]*stroke="currentColor"[^>]*stroke-width="2\.1"/);
+    assert.match(g, /aria-hidden="true"/);
+  }
+  assert.equal(new Set(glyphs).size, 4);
+  assert.doesNotMatch(side, /side-item__icon[^>]*style=|var\(--accent\)/);
 });
 
 test("AC2 橙点只在开着时画，不画灰点", () => {
@@ -324,7 +349,7 @@ test("PageHead 在组件库里：旧的 shell 转出已删，壳与模型页从 
   assert.doesNotMatch(css, /^\.page-head \{|^\.page-head__title \{/m);
 });
 
-test("模型页还不知道支不支持时：出「正在读」的忙碌空态，不是只有标题的空页", () => {
+test("模型页还不知道支不支持时：出「正在读取」的忙碌空态，不是只有标题的空页", () => {
   const page = render(ModelsPage, {
     entries: [],
     loading: true,
@@ -333,5 +358,74 @@ test("模型页还不知道支不支持时：出「正在读」的忙碌空态�
     onGatewayState: () => undefined,
   });
   assert.match(page, /page-head__title[^>]*>模型</);
-  assert.match(page, /正在读模型设置/);
+  assert.match(page, /正在读取模型设置/);
+});
+
+// #472：读不到模型状态时侧栏「模型」入口照常列（local-diagnostics R11），进去是「无法读取」的灰面板，不出忙碌空态
+test("modelsEntry：读不到状态时入口照常列、不忙碌、落点不退回；还不知道时只有停在模型页才先列着", () => {
+  const unknown = visibleAgents(AGENTS, macState);
+  assert.equal(unknown.known, false);
+  assert.deepEqual(modelsEntry(unknown, true, false), {
+    listed: true,
+    loading: false,
+    available: true,
+  });
+  assert.deepEqual(modelsEntry(unknown, false, false), {
+    listed: false,
+    loading: false,
+    available: null,
+  });
+  assert.deepEqual(modelsEntry(unknown, false, true), {
+    listed: true,
+    loading: true,
+    available: null,
+  });
+  const none = visibleAgents(AGENTS, { gateway: null, modelsSupported: false, usage: null });
+  assert.deepEqual(modelsEntry(none, false, true), {
+    listed: false,
+    loading: false,
+    available: false,
+  });
+  const app = readFileSync(new URL("../src/App.tsx", import.meta.url), "utf8");
+  assert.match(app, /modelsEntry\(\s*visible,\s*gatewayState === null && gatewayError !== null,/);
+  assert.match(app, /d\.id !== "models" \|\| models\.listed/);
+});
+
+// #472：扫描失败——横幅带 `再试一次`（出错的灰面板要给一条往前走的路），空态不再停在「正在读取」的忙碌插图
+test("扫描失败：横幅有 `再试一次`（重扫一轮）；SKILLS、MCP 还没有结果时空态是一句结果、不忙碌", async () => {
+  const { appFaultView } = await import("../src/backendError.ts");
+  let again = 0;
+  const view = appFaultView({
+    text: "[internal] 读不到 skill 目录\n[detail] Permission denied (os error 13)",
+    fallback: "Sophia 的数据读取失败",
+    retry: { label: "再试一次", onClick: () => (again += 1) },
+  });
+  assert.equal(view.message, "读不到 skill 目录");
+  assert.equal(view.retry?.label, "再试一次");
+  view.retry?.onClick();
+  assert.equal(again, 1);
+  const app = readFileSync(new URL("../src/App.tsx", import.meta.url), "utf8");
+  assert.match(
+    app,
+    /setScanFailed\(true\);\s*setError\(String\(e\), \{\s*fallback: t\("common\.data\.readFailed"\),\s*retry: \{ label: t\("common\.data\.retry"\), onClick: \(\) => void refreshRef\.current\(\) \},/,
+  );
+  assert.match(app, /scanFailed=\{scanFailed\}/);
+  for (const [file, failed, reading] of [
+    ["SkillsTab.tsx", "skills.scanning.failed", "skills.scanning.reading"],
+    ["McpTab.tsx", "mcp.empty.readFailed", "mcp.empty.reading"],
+  ]) {
+    const src = readFileSync(new URL(`../src/${file}`, import.meta.url), "utf8");
+    assert.match(
+      src,
+      new RegExp(
+        `scanFailed\\s*\\? \\{ description: t\\("${failed.replace(/\./g, "\\.")}"\\), art: "emptyFolder" \\}\\s*: \\{ description: t\\("${reading.replace(/\./g, "\\.")}"\\), busy: true, art: "scanning" \\}`,
+      ),
+      file,
+    );
+  }
+  const mcp = readFileSync(new URL("../src/McpTab.tsx", import.meta.url), "utf8");
+  assert.match(
+    mcp,
+    /retry: \{ label: t\("common\.data\.retry"\), onClick: \(\) => void refresh\(\) \}/,
+  );
 });

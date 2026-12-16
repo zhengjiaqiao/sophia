@@ -2,7 +2,7 @@
 //! 发送时组装诊断内容、发 `POST /v1/feedback`。诊断内容与请求体怎么拼、回答怎么归类在
 //! `sophia_core::report::feedback`，这里只读日志、接线、发请求。
 //!
-//! 与自动上报同一个接收服务、同一套地址规则（`report.rs` 的 `base_url`），只编进公开版。`DO_NOT_TRACK` 不管反馈：
+//! 与自动上报同一个接收服务、同一套地址规则（`report.rs` 的 `base_url`）。`DO_NOT_TRACK` 不管反馈：
 //! 反馈是用户自己点的。安装 ID 只在自动上报此刻在生效（开关开着、没设 `DO_NOT_TRACK`）时带上。
 use crate::{diagnostics, report, AppState};
 use sophia_core::report::feedback::{self, AppInfo, DiagnosticsInput, Failure};

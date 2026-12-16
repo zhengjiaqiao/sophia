@@ -1,7 +1,8 @@
-/// 粘贴 MCP 配置（spec R8，画板 10；DESIGN「发现与安装 › 从链接安装 · 粘贴 MCP 配置」）：`粘贴配置` 推入这一页。
+/// 从配置安装（spec R8，画板 10；DESIGN「发现与安装 › 从链接安装 · 从配置安装」）：发现页的 `从配置安装` 推入这一页
+/// （2026-10-09 #397 起页名与键同字，原「粘贴 MCP 配置」）。
 ///
 /// ```
-/// ←  粘贴 MCP 配置
+/// ←  从配置安装
 /// ┌ { "mcpServers": { "github": {…}, "filesystem": {…} } }      ┐  等宽框：recess 底、限高、框内滚
 /// └──────────────────────────────────────────────────────────────┘
 /// 认出 2 个 · 已选 2 ───────────────────────────────
@@ -14,7 +15,8 @@
 ///                                                    [取消] [添加 2 个]
 /// ```
 ///
-/// - 进来时剪贴板里的内容认得出（解析出至少一个服务器）就直接填好
+/// - 进来时剪贴板里的内容认得出（解析出至少一个服务器）就直接填好；焦点落在框里，占位符是一句话加一段排好的
+///   context7 配置（#644 方案 C），框下不另加引导
 /// - 输入停 300ms 解析一次；解析不了在框下一行说哪一行错
 /// - 单个服务器对象没有名字：那一行给一个输入框现起名字
 /// - 贴进来的是完整定义，没有 `要填的`；值里有空着的 `${…}` 占位时才多出这一节
@@ -25,7 +27,6 @@ import type { McpParseResult, McpReport } from "../types.ts";
 import type { InstalledNotice } from "./InstalledToast.tsx";
 import {
   AgentChecks,
-  claudeScopeChoice,
   FieldsBlock,
   InstallBlock,
   InstallFooter,
@@ -39,7 +40,9 @@ import { useInstallFrame, type InstallPageBase } from "./InstallPage.tsx";
 import {
   addLabel,
   connectionText,
+  isLeaveEscape,
   jsonHeader,
+  jsonName,
   parseErrorLine,
   placeholderFields,
 } from "./installView.ts";
@@ -47,7 +50,7 @@ import { errorText, marketService } from "./service.ts";
 import { useClipboardPrefill, useDebounced, useMcpInstall } from "./useInstall.ts";
 
 export interface JsonPageProps extends InstallPageBase {
-  /// 加上了（至少一处）：报告 + 右下那一窗
+  /// 加上了（至少一处）：报告 + 底部居中那一窗
   onDone: (report: McpReport, notice: InstalledNotice) => void;
   /// 框里先放什么（样张、测试）；不给就看剪贴板
   initial?: string;
@@ -58,12 +61,20 @@ const FACE_SCROLL = () => document.querySelector(".face__scroll");
 
 type Parsed = { input: string; result: McpParseResult } | { input: string; error: string };
 
+/// 占位符里的例子（#644 方案 C）：一段排好的 context7 配置，写死、不联网取；三语只翻前面那一句
+export const PLACEHOLDER_EXAMPLE = `{
+  "mcpServers": {
+    "context7": { "command": "npx", "args": ["-y", "@upstash/context7-mcp"] }
+  }
+}`;
+
 export function JsonPage(props: JsonPageProps) {
   const service = props.service ?? marketService;
   const page = useInstallFrame(props.onClose);
   const [text, setText] = useState(props.initial ?? "");
   const textRef = useRef(text);
   textRef.current = text;
+  const boxRef = useRef<HTMLTextAreaElement>(null);
   useClipboardPrefill(
     service,
     async (clip) => {
@@ -119,7 +130,7 @@ export function JsonPage(props: JsonPageProps) {
     agents: props.agents,
     shown: props.shown,
   });
-  // 「同时加进 .gitignore」：有「要填的」时放在那一块最后，没有时（密钥直接写在定义里）放在「给谁用」最后
+  // 「不随仓库提交」：有「要填的」时放在那一块最后，没有时（密钥直接写在定义里）放在「给谁用」最后
   const gitignore =
     state.keyHint !== null || state.keyTracked !== null ? (
       <KeyHintBlock
@@ -138,6 +149,7 @@ export function JsonPage(props: JsonPageProps) {
       toast: done.toast,
       undoId: done.report.undoId,
       trust: done.trust,
+      land: done.land,
     });
     page.leave();
   };
@@ -156,6 +168,9 @@ export function JsonPage(props: JsonPageProps) {
       host={props.host ?? FACE}
       covers={props.covers ?? FACE_SCROLL}
       escape={props.escape}
+      returnFocus={props.returnFocus}
+      returnFirst={props.returnFirst}
+      initialFocus={() => boxRef.current}
       footer={
         <InstallFooter
           label={addLabel(selected.length)}
@@ -171,11 +186,18 @@ export function JsonPage(props: JsonPageProps) {
     >
       <InstallScroll>
         <textarea
+          ref={boxRef}
           className="install-json"
           value={text}
           onChange={(e) => setText(e.target.value)}
+          onKeyDown={(e) => {
+            if (isLeaveEscape(e) && props.escape !== false) {
+              e.preventDefault();
+              page.leave();
+            }
+          }}
           aria-label={t("market.json.textareaLabel")}
-          placeholder={'{ "mcpServers": { … } }'}
+          placeholder={`${t("market.json.placeholder")}\n${PLACEHOLDER_EXAMPLE}`}
           spellCheck={false}
           autoComplete="off"
           autoCorrect="off"
@@ -184,7 +206,7 @@ export function JsonPage(props: JsonPageProps) {
         {error ? <p className="install-status is-error">{error}</p> : null}
         {servers.length > 0 ? (
           <>
-            <InstallBlock label={jsonHeader(servers.length, selected.length)}>
+            <InstallBlock label={jsonName()} count={jsonHeader(servers.length, selected.length)}>
               <PickList label={t("market.json.pickLabel")}>
                 {servers.map((s, i) => (
                   <PickRow
@@ -221,12 +243,6 @@ export function JsonPage(props: JsonPageProps) {
                 checked={state.checked}
                 onToggle={state.toggle}
                 viewOf={state.viewOf}
-                claudeScope={claudeScopeChoice(
-                  props.places,
-                  state.location,
-                  state.claudeScope,
-                  state.setClaudeScope,
-                )}
                 columns={1}
               />
               {fields.length === 0 ? gitignore : null}

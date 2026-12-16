@@ -19,6 +19,6 @@ test("加完来源滑回（Skills 与 MCP 同一套）：不再筛选，只有�
     const src = readFileSync(new URL(`../src/${file}`, import.meta.url), "utf8");
     // 只剩来自 originFilter.ts 的 addedOrigins；筛选状态与 filterAfterAdd 都已删掉
     assert.doesNotMatch(src, /setOriginFilter|filterAfterAdd|\[originFilter,/, file);
-    assert.match(src, /setFlash\(\{/, file);
+    assert.match(src, /setFlash\(/, file);
   }
 });

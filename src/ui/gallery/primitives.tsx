@@ -1,8 +1,6 @@
 import {
   AgentIcon,
-  Cap,
   IconArrowLeft,
-  IconAttention,
   IconCannot,
   IconChevronDown,
   IconClose,
@@ -18,6 +16,7 @@ import {
   IconSortArrow,
   IconTick,
   IconTrash,
+  IconTriangleAlert,
   IconUpgrade,
   Mono,
 } from "../index.ts";
@@ -27,14 +26,14 @@ import { Block, Family, Specimen } from "./Gallery.tsx";
 const ICONS: Array<[string, ReactNode]> = [
   ["IconSettings 设置", <IconSettings />],
   ["IconEdit 编辑", <IconEdit />],
-  ["IconTrash 删掉", <IconTrash />],
+  ["IconTrash 删除", <IconTrash />],
   ["IconPlus 添加", <IconPlus />],
   ["IconClose 关掉", <IconClose />],
   ["IconArrowLeft 返回", <IconArrowLeft />],
   ["IconSearch 搜索", <IconSearch />],
   ["IconEye 看一眼", <IconEye />],
   ["IconCannot 做不成", <IconCannot />],
-  ["IconAttention 要你注意", <IconAttention />],
+  ["IconTriangleAlert 异常（全应用唯一）", <IconTriangleAlert />],
   ["IconDownload 下载", <IconDownload />],
   ["IconUpgrade 升级", <IconUpgrade />],
 ];
@@ -63,7 +62,7 @@ export function PrimitivesFamily() {
     <Family
       id="primitives"
       title="图标与排版原语"
-      lead="词表里的图标一律 16 画布、1.4 描边、currentColor；小记号固定 10；agent 图标单色；大写只经 Cap；id 与路径只用等宽。"
+      lead="词表里的图标一律 16 画布、1.4 描边、currentColor；小记号固定 10；agent 图标单色；文字一律原样、不大写；id 与路径只用等宽。"
     >
       <Block
         name="icons · 词表"
@@ -96,7 +95,7 @@ export function PrimitivesFamily() {
 
       <Block
         name="AgentIcon"
-        guide="agent 身份的图形；没有标志时降级成首字母方块，永远和名字一起出现"
+        guide="agent 身份的图形；没有标志时降级成首字母方块，可以单独出现（列头只画图标），首字母撞了写两个字母"
       >
         {AGENTS.map(([id, name]) => (
           <Specimen key={id} label={`${name} · 16 / 24`}>
@@ -108,27 +107,6 @@ export function PrimitivesFamily() {
         ))}
       </Block>
 
-      <Block
-        name="Cap"
-        guide="纯拉丁结构词的大写（页签、区块小标、列头 agent 名）；汉字 run 原样、字距 0"
-      >
-        <Specimen label="nav · 页签">
-          <span className="gallery-nav">
-            <Cap tone="nav">skills</Cap>
-          </span>
-        </Specimen>
-        <Specimen label="label · 区块小标">
-          <span className="gallery-label">
-            <Cap>agent</Cap>
-          </span>
-        </Specimen>
-        <Specimen label="混排：只有拉丁 run 大写">
-          <span className="gallery-label">
-            <Cap>Claude Code 用户</Cap>
-          </span>
-        </Specimen>
-      </Block>
-
       <Block name="Mono" guide="id、路径、版本号：等宽 12、可拖选、主目录写成 ~">
         <Specimen label="路径（任意处折行）" width={260}>
           <Mono path>
@@ -137,7 +115,7 @@ export function PrimitivesFamily() {
         </Specimen>
         <Specimen label="句子里（inherit）">
           <span className="gallery-sentence">
-            已写进{" "}
+            已加到{" "}
             <Mono inherit path>
               /Users/me/code/CardBox/.mcp.json
             </Mono>

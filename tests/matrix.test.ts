@@ -8,7 +8,7 @@ import { withCopy as withMarketCopy } from "./copy.ts";
 import { withCopy as withSkillsCopy } from "./copy.ts";
 import { setLocale } from "../src/i18n.ts";
 
-const { default: Matrix, PANEL_W } = await import("../src/Matrix.tsx");
+const { default: Matrix, PANEL_W, RowActionSlot } = await import("../src/Matrix.tsx");
 
 const base = {
   columns: [
@@ -51,7 +51,6 @@ const base = {
     },
   ],
   nameLabel: "名称",
-  originLabel: "原件位置",
   filterText: "",
   onFilterText: () => undefined,
   selected: new Set<string>(),
@@ -59,25 +58,25 @@ const base = {
   onCell: () => undefined,
 };
 
-test("Matrix：通道条表头 + 来源列（144，来源名；尾列已并进来），没有分组组头；列头名经 Cap、结构线不用墨", () => {
+test("Matrix：通道条表头，没有来源列（#482 起 MCP 的配置文件也在抽屉里）、没有分组组头；列头名原样、结构线不用墨", () => {
   const html = render(Matrix, base);
   assert.match(html, /class="mx-grid mx-head"/);
-  // 原件位置列恢复：点列头文字按位置排序（没有 ▾ 下拉）；格里写来源名
-  assert.match(html, /class="mx-head__origin"/);
-  assert.match(html, /class="mx-origin"[^>]*>通用仓库</);
-  assert.match(html, /class="mx-origin"[^>]*>WeiboAP</);
+  // 表里不画来源：Skills 的存放位置（#313 R26）、MCP 的配置文件（#482）都在行详情抽屉里
+  assert.doesNotMatch(html, /mx-head__origin|mx-row__origin|class="mx-origin"|通用仓库|WeiboAP/);
   // 按来源分组已撤销（退役行为）：没有组头、没有组头上的规则开关
   assert.doesNotMatch(html, /mx-group|以后新出现的/);
-  // 目录还不存在的列：图标外一圈虚线、计数空
-  assert.match(html, /mx-colbtn is-missing/);
-  // 列头名经 Cap（Condensed 大写只给拉丁 run）
-  assert.match(
-    html,
-    /class="mx-colbtn__name"><span class="ss-cap-wrap ss-cap-wrap--label"><span class="ss-cap">Claude Code<\/span>/,
-  );
-  // 列宽：勾选 34 + 名字（吸收余下，4 列时 246）+ 来源 120 + 88 × 2 + 尾 24；面板定宽 776
-  assert.match(html, /grid-template-columns:34px minmax\(0, 1fr\) 144px 88px 88px/);
-  assert.match(html, /class="mx-panel" style="width:776px;--mx-col-w:88px"/);
+  // 目录还不存在的列：图标外一圈虚线；计数照写（#612：原来留空，一列写 0、一列不写）
+  assert.match(html, /mx-colbtn is-missing"[^]*?<span class="mx-colbtn__count">1<\/span>/);
+  // 列头只画标志 + 计数，不写名字（#468）：全名在提示框与读屏名里
+  assert.doesNotMatch(html, /mx-colbtn__name/);
+  assert.match(html, /aria-label="Claude Code · 2 个已加上，按这一列排序"/);
+  // 列宽（#494 列宽 ③）：勾选 34 + 名称（量不到内容时 246，余量先加给它、至多 +80）+ agent 列（44 起均分余量、至多 64）
+  assert.match(html, /grid-template-columns:34px 326px 64px 64px/);
+  // 面板最窄 776（浮起的提示小窗夹在它里面）；列头与表身按表格宽 488，行线、行带不延伸进右边的空白
+  assert.match(html, /class="mx-panel" style="width:776px"/);
+  assert.match(html, /class="mx-headwrap" style="width:488px;top:/);
+  assert.match(html, /class="mx-body" style="width:488px"/);
+  assert.match(html, /class="mx-grid mx-row" style="grid-template-columns:34px 326px 64px 64px"/);
   // V4：没有 2px 墨线，没有列带（D23）
   const css = readFileSync(new URL("../src/Matrix.css", import.meta.url), "utf8");
   assert.doesNotMatch(css, /2px solid var\(--ink\)|mx-band/);
@@ -88,7 +87,7 @@ test("Matrix：通道条表头 + 来源列（144，来源名；尾列已并进�
   assert.doesNotMatch(html, /mx-busy|正在开启/);
 });
 
-/// DESIGN「MCP 格子只有两种：⦿ 有、○ 没有」：⦿ 读「已写进」，不说「软链」也不说「原件 / 副本」
+/// DESIGN「MCP 格子只有两种：● 有、○ 没有」：● 读「已加上」，不说「软链接」也不说「原件 / 副本」
 test("MCP 格的读屏名：●＝已加上，不说软链、原件、副本（这两个域共用一张表，词不能照抄 skill 的）", () => {
   const mcpProps = {
     ...base,
@@ -116,10 +115,32 @@ test("MCP 格的读屏名：●＝已加上，不说软链、原件、副本（�
   assert.match(html, /aria-label="pdf · Claude Code：已加上。从 Claude Code 删除…"/);
 });
 
-test("skill 格的读屏名不受 MCP 影响：linked 仍是「已加上 · 软链」，own 仍是「已加上 · 原件」", () => {
+test("skill 格的读屏名不受 MCP 影响：linked 仍是「已加上 · 软链接」，own 仍是「已加上 · 原件」", () => {
   const html = render(Matrix, base);
-  assert.match(html, /aria-label="docx · Claude Code：已加上 · 软链。从 Claude Code 移除"/);
+  assert.match(html, /aria-label="docx · Claude Code：已加上 · 软链接。从 Claude Code 移除"/);
   assert.match(html, /aria-label="pdf · Claude Code：已加上 · 原件。原件就在这儿"/);
+});
+
+// #488 审查：引导气泡兼任单格提示条的那一次，status 区要一直在（没有气泡时也挂着、没有字），句子后来才填进去，读屏才读
+test("Matrix：引导气泡的 status 区一直挂着；给了 coach 才有句子与「知道了」，例行提示条那一窗不出", () => {
+  const idle = render(Matrix, base);
+  assert.match(idle, /<div class="ss-coach-live" role="status"><\/div>/);
+  const noop = () => {};
+  const html = render(Matrix, {
+    ...base,
+    cellToast: {
+      id: 1,
+      rowKey: base.rows[0].key,
+      columnId: "cx",
+      node: "在 Codex 里建了一个软链接",
+      coach: { dismiss: noop, placed: noop, missed: noop },
+    },
+  });
+  assert.match(
+    html,
+    /class="ss-coach-live" role="status"><div class="ss-coach"[^]*在 Codex 里建了一个软链接[^]*>知道了</,
+  );
+  assert.doesNotMatch(html, /ss-floattoast/);
 });
 
 test("Matrix：当前排序依据列常显 ↑（默认名称升序也显示），其余列不画", () => {
@@ -129,11 +150,11 @@ test("Matrix：当前排序依据列常显 ↑（默认名称升序也显示）�
   assert.match(html, /名称<span class="mx-sort is-active" role="img" aria-label="升序"><svg /);
 });
 
-test("Matrix：原件位置列头只排序——没有 ▾ 下拉、没有规则入口", () => {
+test("Matrix：列头只排序——没有 ▾ 下拉、没有规则入口", () => {
   const html = render(Matrix, base);
   // 列头下拉（规则开关、目标图标、AgentKey 弹层、按位置筛选）属于已退役的行为
   assert.doesNotMatch(html, /aria-haspopup|以后新出现的|role="switch"|ss-agentkey/);
-  assert.match(html, /class="mx-head__origin"><button type="button" class="mx-headbtn">原件位置/);
+  assert.match(html, /class="mx-head__name"><button type="button" class="mx-headbtn">名称/);
 });
 
 test("Matrix：选择行（D4）——表头下一条，用表格同一套列：已选 N 个 + 取消 + 所有 agent 键 ｜ 每个 agent 列正下方一点", () => {
@@ -144,13 +165,7 @@ test("Matrix：选择行（D4）——表头下一条，用表格同一套列：
     allAgents: {
       checked: false,
       label: "加到 Claude Code、Codex",
-      keyFace: {
-        line: "skills.batch.faceAddTo",
-        agents: [
-          { id: "claude-code", name: "Claude Code" },
-          { id: "codex", name: "Codex" },
-        ],
-      },
+      keyFace: "全部加上",
       tip: "加到 Claude Code、Codex",
       onToggle: noop,
     },
@@ -174,16 +189,16 @@ test("Matrix：选择行（D4）——表头下一条，用表格同一套列：
   const head = html.slice(html.indexOf('class="mx-headwrap"'), html.indexOf('class="mx-body"'));
   assert.match(
     head,
-    /class="mx-grid mx-selrow" style="grid-template-columns:34px minmax\(0, 1fr\) 144px 88px 88px"/,
+    /class="mx-grid mx-selrow" style="grid-template-columns:34px 326px 64px 64px"/,
   );
   assert.match(head, /class="mx-selcount">已选 1 个</);
   // `取消` 是默认键紧凑（浅键只给离开 Sophia 的动作）
   assert.match(head, /class="ss-btn ss-btn--compact"[^>]*>取消</);
-  // 所有 agent：`取消` 旁边一颗紧凑默认键（2026-09-30，原来借住在来源列的一个点）；键上 `加到 [图标…]`
-  // （同结果提示条的写法），读屏名写全名字
+  // 所有 agent：`取消` 旁边一颗紧凑默认键（2026-09-30，原来借住在来源列的一个点）；键上只写 `全部加上`、
+  // 不画图标（2026-11-12 #622），读屏名写全名字
   assert.match(
     head,
-    /class="mx-selrow__name">[\s\S]*?>取消<\/button>[\s\S]*?data-key="all"[\s\S]*?aria-label="加到 Claude Code、Codex"[^>]*><span class="mx-allkey"><span>加到<\/span><span class="mx-allkey__icons">/,
+    /class="mx-selrow__name">[\s\S]*?>取消<\/button>[\s\S]*?data-key="all"[\s\S]*?aria-label="加到 Claude Code、Codex"[^>]*>全部加上<\/button>/,
   );
   assert.doesNotMatch(head, /所有 agent/);
   assert.doesNotMatch(head, /mx-selrow__all/);
@@ -210,11 +225,11 @@ test("Matrix：选择行（D4）——表头下一条，用表格同一套列：
   assert.doesNotMatch(html, /mx-toolbar/);
 });
 
-test("第三批 5A：选择行的左段横跨名称 + 来源（多位置时名称 + 位置 + 来源），不再空着两格；各 agent 列下的点仍在自己的列里", () => {
+test("第三批 5A：选择行的左段横跨名称 + 生效范围（#482 起没有来源列），不再空着一格；各 agent 列下的点仍在自己的列里", () => {
   const selRow = (markup: string) =>
     markup.slice(markup.indexOf('class="mx-grid mx-selrow"'), markup.indexOf('class="mx-body"'));
   const one = selRow(render(Matrix, { ...base, selected: new Set(["u|docx"]) }));
-  // 复选列那一格照旧空着（全选框就在正上方）；位置、来源不再各占一个空格
+  // 复选列那一格照旧空着（全选框就在正上方）；生效范围不再占一个空格
   assert.equal((one.match(/<div><\/div>/g) ?? []).length, 1);
   assert.doesNotMatch(one, /data-place/);
   assert.equal((one.match(/class="mx-selrow__col"/g) ?? []).length, base.columns.length);
@@ -228,11 +243,11 @@ test("第三批 5A：选择行的左段横跨名称 + 来源（多位置时名�
   assert.match(many, /^class="mx-grid mx-selrow" style="[^"]*" data-place=""/);
   assert.equal((many.match(/<div><\/div>/g) ?? []).length, 1);
   const css = readFileSync(new URL("../src/Matrix.css", import.meta.url), "utf8");
-  assert.match(css, /\.mx-selrow__name \{[^}]*grid-column: span 2;/);
-  assert.match(css, /\.mx-selrow\[data-place\] \.mx-selrow__name \{\s*grid-column: span 3;/);
+  assert.match(css, /\.mx-selrow__name \{[^}]*grid-column: span 1;/);
+  assert.match(css, /\.mx-selrow\[data-place\] \.mx-selrow__name \{\s*grid-column: span 2;/);
 });
 
-/// DESIGN「MCP 格子只有两种」选择行：全有时的点与格子同形，画 ⦿，不是 skill 的 ●
+/// DESIGN「MCP 格子只有两种」选择行：全有时的点与格子同形，画纯实心 ●（MCP 没有软链接，不挖链环）
 test("Matrix：MCP 选择行全有时画 ●（2026-09-30 起，原来画 ⦿）", () => {
   const noop = () => undefined;
   const html = render(Matrix, {
@@ -242,7 +257,7 @@ test("Matrix：MCP 选择行全有时画 ●（2026-09-30 起，原来画 ⦿）
     allAgents: {
       checked: true,
       label: "从 Claude Code 删除",
-      keyFace: { line: "mcp.keyFace.remove", agents: [{ id: "claude-code", name: "Claude" }] },
+      keyFace: "全部删除",
       tip: "",
       onToggle: noop,
     },
@@ -252,11 +267,8 @@ test("Matrix：MCP 选择行全有时画 ●（2026-09-30 起，原来画 ⦿）
   });
   const head = html.slice(html.indexOf('class="mx-headwrap"'), html.indexOf('class="mx-body"'));
   assert.match(head, /aria-label="选中的都从 Claude Code 删除"[^>]*>[\s\S]*?data-dot="linked"/);
-  // 全都有：键翻成 `从 [图标] 删除`
-  assert.match(
-    head,
-    /aria-label="从 Claude Code 删除"[^>]*><span class="mx-allkey"><span>从<\/span>[\s\S]*?<span>删除<\/span><\/span><\/button>/,
-  );
+  // 全都有：键翻成 `全部删除`（#622：只写字），读屏名照旧写全名字
+  assert.match(head, /aria-label="从 Claude Code 删除"[^>]*>全部删除<\/button>/);
   assert.doesNotMatch(head, /data-dot="own"/);
 });
 
@@ -298,25 +310,30 @@ test("Matrix：R9 去掉了按来源筛选——不再认 `sources` prop、不�
   assert.match(render(Matrix, base), /<div class="mx-bar"[^>]*><\/div>/);
 });
 
-test("提示条放哪（2026-09-30）：触发它的键还在就锚在键下；键随页面滑走了就去右下——加完来源、装完、更新完一致", () => {
+test("提示条放哪（2026-09-30）：触发它的键还在就锚在键下；键随页面滑走了就去底部居中——加完来源、装完、更新完一致", () => {
   const read = (p: string) => readFileSync(new URL(p, import.meta.url), "utf8");
-  // 加完来源：不再挂在 `+ 来源` 下（表格没有 barToast 了），两页都放进右下的 CornerToast
+  // 加完文件夹（#638）：`+ 文件夹` 一直在存放位置页的页面头上，提示条锚在它下面；表格没有 barToast
   assert.doesNotMatch(read("../src/Matrix.tsx"), /barToast|addKeyAnchor/);
-  // MCP 不再添加来源（spec 2026-09-30-mcp-config-scope R5），只剩 SKILLS
-  assert.match(read("../src/SkillsTab.tsx"), /<CornerToast>\s*<AddedToast/);
+  assert.match(
+    read("../src/pages/SkillSourcesPage.tsx"),
+    /<FloatingToast[^>]*align="end"[^>]*anchor=\{\(\) => rectOf\(addRef\.current!\)\}/,
+  );
+  assert.doesNotMatch(read("../src/SkillsTab.tsx"), /AddSourcePage|AddedToast/);
   assert.doesNotMatch(read("../src/McpTab.tsx"), /AddSourcePage|AddedToast/);
   // 行里 `更新` 不成：那一句与 `更新` 键同在一个包层里（FloatingToast 默认锚在包层上），不再锚整行
   assert.match(
     withMarketCopy(read("../src/market/UpdateRow.tsx")),
-    /<span className="update-line__key">[\s\S]*?更新[\s\S]*?<FloatingToast key=\{noticeAt\} align="start">[\s\S]*?<\/span>/,
+    /<span className="update-key">[\s\S]*?更新[\s\S]*?<FloatingToast key=\{noticeAt\} align="start">[\s\S]*?<\/span>/,
   );
-  // 「有新版本」条里 `全部更新` 不成：锚在那颗键（提示条的公开钩子 data-hint-action），不认内部类
+  // 「有新版本」条里更新不成：锚在被按的那颗键（提示条的公开钩子 data-hint-action），不认内部类。
+  // #605：键随个数换字（1 个 `更新`、几个 `全部更新`），没更新成时按的是 `再试一次`
   const strip = withMarketCopy(read("../src/market/UpdateStrip.tsx"));
-  assert.match(strip, /querySelector\(\s*`\[data-hint-action="\$?全部更新"\]`,?\s*\)/);
+  assert.match(strip, /const anchorLabel = failing \? t\("再试一次"\) : keys\.update;/);
+  assert.match(strip, /querySelector\(\s*`\[data-hint-action="\$\{anchorLabel\}"\]`,?\s*\)/);
   assert.doesNotMatch(strip, /ss-hint/);
 });
 
-test("行详情是抽屉：名称格只放「› 名字 ×2」——拉手在名字前自成一列，记号是纯文字、点它拉开抽屉，行内动作在抽屉里；行带悬停钩子；抽屉左沿对齐名字、不跨进 agent 列", () => {
+test("行详情是抽屉：名称格只放「名字 ×2 ›」——拉手在名字与记号之后（不占拉手列），记号是纯文字、点它拉开抽屉，行内动作在抽屉里；行带悬停钩子；抽屉左沿对齐名字、不跨进 agent 列", () => {
   const html = render(Matrix, {
     ...base,
     rows: [
@@ -331,16 +348,14 @@ test("行详情是抽屉：名称格只放「› 名字 ×2」——拉手在名
   const row = html.slice(html.indexOf('data-row="u|docx"'), html.indexOf('data-row="w|pdf"'));
   // 行元素挂勾选框与拉手的行悬停钩子（组件层 ui.css）
   assert.match(html, /data-row="u\|docx" data-checkrow="" data-drawer-row=""/);
-  // 顺序：拉手（名字前自成一列）→ 名字 → ×2；名称格里没有别的（行内键、悬停出的动作都挪进了抽屉，
+  // 顺序（也是读屏与 Tab 顺序）：名字 → ×2 → 拉手；名称格里没有别的（行内键、悬停出的动作都挪进了抽屉，
   // 名字不被键挤成省略号）
   const at = (needle: string) => row.indexOf(needle);
-  assert.ok(at("ss-drawerhandle") < at(">docx<"));
   assert.ok(at(">docx<") < at("probe-mark"));
-  assert.match(
-    row,
-    /class="mx-row__name"><span class="mx-handle"><button type="button" class="ss-drawerhandle"/,
-  );
-  const nameCell = row.slice(at('class="mx-row__name"'), at('class="mx-row__origin"'));
+  assert.ok(at("probe-mark") < at("ss-drawerhandle"));
+  assert.match(row, /<span class="mx-handle"><button type="button" class="ss-drawerhandle"/);
+  assert.doesNotMatch(row, /class="mx-row__name"><span class="mx-handle">/);
+  const nameCell = row.slice(at('class="mx-row__name"'), at('class="mx-cell"'));
   assert.doesNotMatch(nameCell, /ss-btn|mx-extra/);
   // 记号包在 mx-mark 里（点它与点名字一样拉开抽屉）
   assert.match(nameCell, /class="mx-mark"><span class="probe-mark">×2<\/span><\/span>/);
@@ -360,94 +375,42 @@ test("行详情是抽屉：名称格只放「› 名字 ×2」——拉手在名
   assert.doesNotMatch(row, /probe-detail/);
   // 旧的 ▸ / ▾ 展开记号与平的展开区都不在位置页上了
   assert.doesNotMatch(html, /mx-disclosure|mx-namebtn|mx-detail__body/);
-  // 没有详情的行没有拉手，但拉手列照样留着（各行名字对齐）
+  // 没有详情的行没有拉手，也不占位（名字左沿紧贴复选框，各行对齐）
   const pdf = html.slice(html.indexOf('data-row="w|pdf"'));
-  assert.doesNotMatch(pdf, /ss-drawerhandle/);
-  assert.match(pdf, /class="mx-row__name"><span class="mx-handle"><\/span>/);
-  // 抽屉左沿对齐名字（复选列 34 + 拉手列 24 之后）、右沿让出 agent 列；列头「名称」与选择行让出拉手列
+  assert.doesNotMatch(pdf, /ss-drawerhandle|mx-handle/);
+  // 抽屉左沿对齐名字（复选列 34 之后）、右沿让出 agent 列；没有拉手列
   const css = readFileSync(new URL("../src/Matrix.css", import.meta.url), "utf8");
-  assert.match(css, /--mx-handle-col: 24px;/);
+  assert.doesNotMatch(css, /handle-col/);
   assert.match(css, /\.mx-handle \{[^}]*width: 18px;/);
   // 让位交给 Drawer 的 inset（页面不再覆盖抽屉的内部类）
   assert.doesNotMatch(css, /\.ss-drawer/);
   assert.match(
     src,
-    /inset=\{\{\s*start: CHECK_W \+ HANDLE_W,\s*end: row\.detailWide \? WIDE_DETAIL_END : columns\.length \* colW,\s*\}\}/,
+    /inset=\{\{\s*start: CHECK_W,\s*end: row\.detailWide \? WIDE_DETAIL_END : agentsW,\s*\}\}/,
   );
-  assert.match(src, /const HANDLE_W = 24;/);
-  assert.match(
-    css,
-    /\.mx-head__name,\s*\.mx-selrow__name \{\s*padding-left: var\(--mx-handle-col\);/,
-  );
+  assert.doesNotMatch(src, /HANDLE_W/);
   assert.match(html, /class="mx-body"/);
   // 位置页里自己的勾选框悬停覆盖删掉，改用组件层的行悬停钩子
   assert.doesNotMatch(css, /\.mx-row:hover \.ss-checkbox/);
 });
 
-test("添加来源候选行＝组件库列表行 ListRow（勾选格 24 ｜ 拉手 18 + 6 ｜ 名字）：不能勾的行没有抽屉；抽屉左沿归组件", () => {
-  const tsx = readFileSync(new URL("../src/pages/AddSourcePanel.tsx", import.meta.url), "utf8");
-  assert.match(tsx, /<ListRow[^]*check=\{[^]*<Checkbox[^]*drawer=\{\s*blocked \? undefined/);
-  assert.doesNotMatch(tsx, /<DrawerHandle|<Drawer\b/);
-  const css = readFileSync(new URL("../src/pages/AddSourcePanel.css", import.meta.url), "utf8");
-  // 列宽、悬停带、抽屉缩进都在组件里；页面不再自排一套列、不覆盖抽屉的内部类
-  assert.doesNotMatch(css, /grid-template-columns: 24px/);
-  assert.doesNotMatch(css, /\.ss-[a-z]/);
-});
-
-test("名称格只放名字与记号：MCP `2 份不一样` 是纯文字记号（不是键），差异是这一行抽屉里的一段；skill 的 `只留这份` 在抽屉里", async () => {
+test("名称格只放名字与记号：MCP 几份不一样行上不标（#591）、抽屉里也不提示（#598）；skill 的 `只留这份` 在抽屉里", async () => {
   const tab = withMcpCopy(readFileSync(new URL("../src/McpTab.tsx", import.meta.url), "utf8"));
-  // 记号：弱标识 Tag（12 ink-mute），提示框给差异字段名；不再是默认键、不再另开一格差异抽屉
-  assert.match(
-    tab,
-    /<Tag tone="weak" tip=\{diffTip\(row\.name, fields\)\}>\s*\{tn\("\{count\} 份不一样", differingCopies\(row, targetIdsOf\(row\)\)\)\}/,
-  );
+  assert.doesNotMatch(tab, /\{count\} 份不一样|diffTip|differingCopies/);
   assert.doesNotMatch(tab, /toggleDiff|openDiffs|panel:|onClosePanels/);
-  // 差异在行详情抽屉里，接在键值几行之后；有差异时抽屉铺到最后一列
-  assert.match(tab, /mx-kv__key">原件<[^]*<McpDiffSection[^]*load=\{api\.mcpFieldDiff\}/);
-  assert.match(tab, /detailWide: differing\.length > 0/);
-  const { McpDiffSection } = await import("../src/McpDiffPanel.tsx");
-  const section = render(McpDiffSection, {
-    name: "notion",
-    locationIds: ["a", "b"],
-    copies: 2,
-    load: async () => ({
-      name: "notion",
-      locationIds: ["a", "b"],
-      fields: [],
-      unreadable: [],
-      dynamicAuth: false,
-    }),
-    labelOf: (id: string) => id,
-    onReveal: () => undefined,
-  });
-  assert.match(section, /class="mcp-diff-section"><div class="mcp-diff__title">2 份不一样<\/div>/);
-  // 抽屉小标与行上同一个口径：有几种不一样的定义（三处里两处一样是 2 份，走查 2026-10-07 第 5 条）
-  assert.match(tab, /<McpDiffSection[^]*copies=\{differingCopies\(row, targetIdsOf\(row\)\)\}/);
-  const three = render(McpDiffSection, {
-    name: "notion",
-    locationIds: ["a", "b", "c"],
-    copies: 2,
-    load: async () => ({
-      name: "notion",
-      locationIds: ["a", "b", "c"],
-      fields: [],
-      unreadable: [],
-      dynamicAuth: false,
-    }),
-    labelOf: (id: string) => id,
-    onReveal: () => undefined,
-  });
-  assert.match(three, /class="mcp-diff__title">2 份不一样<\/div>/);
+  // #598：几份不一样抽屉里也不提示（没有那段话与「都改成 X 的」）；MCP 的抽屉与 skill 同宽（#591，不再铺到最后一列）
+  assert.doesNotMatch(tab, /McpDifferSection|McpKeepConfirm|keepMcpCopy/);
+  assert.doesNotMatch(tab, /detailWide/);
   // 宽抽屉由行视图说（detailWide），右沿只让出尾列：让位走 Drawer 的 inset
   const mx = readFileSync(new URL("../src/Matrix.tsx", import.meta.url), "utf8");
-  assert.match(mx, /end: row\.detailWide \? WIDE_DETAIL_END : columns\.length \* colW/);
-  // skill：`只留这份` 在抽屉末尾「N 份不一样」那张差异表的行尾（issue #111，SkillDetail 的 copies），
+  assert.match(mx, /end: row\.detailWide \? WIDE_DETAIL_END : agentsW/);
+  // skill：`只留X那份` 在抽屉里那段话下面（SkillDetail 的 copies，同 MCP 两处都有），
   // 名称格里没有；确认框锚在按下的那颗键下
   const dv = withSkillsCopy(
     readFileSync(new URL("../src/DomainView.tsx", import.meta.url), "utf8"),
   );
   assert.doesNotMatch(dv, /\bextra:|extraPinned|DupExtra/);
-  assert.match(dv, /copies=\{\s*table === null \? undefined : \(\s*<SkillCopies/);
+  assert.match(dv, /copies=\{\s*table === null \? undefined : \(\s*<SkillDupChoice/);
   assert.match(dv, /\{copies \?\? null\}/);
   // 右键菜单里的「只留这份…」快捷路保留
   assert.match(dv, /label: t\("只留这份…"\)/);
@@ -472,7 +435,7 @@ test("`⌘` 点行加选、名字上按空格加选（键盘焦点在行上）�
   );
 });
 
-test("新手提示条的两个插槽：来源筛选下 / 表头上，与空态上方", () => {
+test("新手提示条的插槽：来源筛选下、表头上；空态上方不再有（#612）", () => {
   const hint = createElement("span", { className: "probe-hint" }, "第一次用");
   const html = render(Matrix, { ...base, hint });
   assert.ok(html.indexOf("probe-hint") > html.indexOf('class="mx-bar"'));
@@ -481,10 +444,15 @@ test("新手提示条的两个插槽：来源筛选下 / 表头上，与空态�
     ...base,
     rows: [],
     empty: createElement("span", { className: "probe-empty" }, "还没有 skill"),
-    emptyHint: hint,
+    hint,
   });
-  assert.match(empty, /class="mx-empty"><div class="mx-hint"><span class="probe-hint">/);
-  assert.ok(empty.indexOf("probe-hint") < empty.indexOf("probe-empty"));
+  assert.match(empty, /class="mx-empty"><span class="probe-empty">/);
+  // 一行都没有时调用方可以连表头也不画（#612）：只剩空态；有行时照画
+  assert.match(empty, /class="mx-grid mx-head"/, "没说不要表头时照画（筛出来的空）");
+  const bare = render(Matrix, { ...base, rows: [], bareEmpty: true, empty: "x" });
+  assert.doesNotMatch(bare, /mx-headwrap|mx-head"|mx-colbtn/);
+  assert.match(bare, /class="mx-empty">x</);
+  assert.match(render(Matrix, { ...base, bareEmpty: true }), /class="mx-grid mx-head"/);
   // 没给就不占位
   assert.doesNotMatch(render(Matrix, base), /mx-hint/);
   // 提示条开着：来源筛选的下内边距让成 16——认灰面板（进出用法）的公开钩子 data-hint，
@@ -498,8 +466,8 @@ test("新手提示条的两个插槽：来源筛选下 / 表头上，与空态�
   const tabs = readFileSync(new URL("../src/SkillsTab.tsx", import.meta.url), "utf8");
   assert.match(
     tabs,
-    // 首次扫描那条与「有新版本」叠放（2026-09-30）：展开哪一张归 useHintStack
-    /<NoticePanel\s+scope="section"\s+mark=\{false\}\s+open=\{hintStack\.top === "first-scan"\}[\s\S]*?onClose=\{skillsHint\.dismiss\}\s+flush\s/,
+    // 首次扫描那条与表格上方别的提示排一个队（#418）：展开哪一条归 useNoticeQueue
+    /<NoticePanel\s+scope="section"\s+mark=\{false\}\s+\{\.\.\.slot\}[\s\S]*?onClose=\{skillsHint\.dismiss\}\s+flush\s/,
   );
 });
 
@@ -540,7 +508,7 @@ test("做不了的格子的说明：为什么 + 去哪做", async () => {
     blockedTipOf("foreign", "Claude Code", "defuddle", "", "WeiboAP"),
     "Claude Code 里已有 WeiboAP 那份同名的 defuddle · 拉开这一行只留一份",
   );
-  // 整个文件夹是链接：沿用 cellState 的原因
+  // 整个文件夹是软链接：沿用 cellState 的原因
   assert.equal(blockedTipOf("wholeLinked", "Cursor", "docx", "原句"), "原句");
 });
 
@@ -666,8 +634,8 @@ test("格子提示框走 Tooltip 的受控写法：表自己数何时出（700ms
   assert.doesNotMatch(src, /ss-tip/);
   assert.match(
     src,
-    // 提示框一行动词；只在给了 tipDetail 时多一行次字（spec 2026-09-30-mcp-claude-self-team R6）
-    /<Tooltip\s+content=\{\s+view\.tipDetail \? \([^]*?<span className="mx-tipdetail">\{view\.tipDetail\}<\/span>[^]*?\) : \(\s+view\.tip\s+\)\s+\}\s+context="table"\s+open=\{tip === key\}\s+ceiling\s+placement=\{r === 0 \? "bottom" : "top"\}\s+shortcut=\{view\.clickable \? t\("空格"\) : undefined\}/,
+    // 提示框一行动词；只在给了 tipDetail（落到哪一处说不清时）或路径 tipPath（#487）时多一行次字
+    /<Tooltip\s+content=\{\s+view\.tipDetail \|\| view\.tipPath \? \([^]*?<span className="mx-tipdetail">\s*\{view\.tipPath \? view\.tipPath\.node : view\.tipDetail\}\s*<\/span>[^]*?\) : \(\s+view\.tip\s+\)\s+\}\s+context="table"\s+open=\{tip === key\}\s+ceiling\s+placement=\{r === 0 \? "bottom" : "top"\}\s+shortcut=\{view\.clickable \? t\("空格"\) : undefined\}/,
   );
   const css = readFileSync(new URL("../src/Matrix.css", import.meta.url), "utf8");
   assert.doesNotMatch(css, /\.ss-tip/);
@@ -694,88 +662,445 @@ test("Skills 与 MCP 同一个面板宽度：最窄 776（34 + 246 + 144 + 4 × 
   assert.match(tokens, /--panel-w: 1200px;/);
 });
 
-/// DESIGN「MCP 支持哪些 agent › 格宽」（2026-09-27）：不超过 4 格每格 88；5 格 76；6 格 64；名称列至少 200
-test("MCP 5 格每格 76、6 格每格 64，面板宽不变：名称列吸收余下的宽度", () => {
-  const cols = (n: number) =>
-    Array.from({ length: n }, (_, i) => ({
-      id: `c${i}`,
-      agentId: "codex",
-      name: "Codex",
-      count: 0,
-      tip: "Codex",
-    }));
-  const html = (n: number) => render(Matrix, { ...base, columns: cols(n), rows: [] });
+/// DESIGN「表格 › agent 列头」（#494 列头 B′）：每列标志 + 计数两排，同品牌几列在标志右下角挂一枚 11px、线宽 1.0 的角标，
+/// 不写小字；各列等宽（`matrixLayout` 均分），格宽写在每一格上（`--mx-col-w`）
+test("#494 列头 B′：同品牌几列标志右下角挂 11px 角标、不写小字；单列品牌不挂；各列等宽", () => {
+  const claude = { id: "claude", agentId: "claude-code", name: "Claude" };
+  const kimi = { id: "kimi", agentId: "kimi-cli", name: "Kimi" };
+  const columns = [
+    {
+      id: "claude-code",
+      agentId: "claude-code",
+      badge: "terminal" as const,
+      group: claude,
+    },
+    {
+      id: "trae",
+      agentId: "trae",
+      badge: "globe" as const,
+      group: { id: "trae", agentId: "trae", name: "Trae" },
+    },
+    {
+      id: "claude-desktop",
+      agentId: "claude-desktop",
+      badge: "monitor" as const,
+      group: claude,
+    },
+    {
+      id: "kimi-cli",
+      agentId: "kimi-cli",
+      badge: "terminal" as const,
+      group: kimi,
+    },
+    {
+      id: "kimi-desktop",
+      agentId: "kimi-desktop",
+      badge: "monitor" as const,
+      group: kimi,
+    },
+    { id: "workbuddy", agentId: "workbuddy" },
+    { id: "github-copilot", agentId: "github-copilot" },
+    { id: "deepseek-harness", agentId: "deepseek-harness" },
+  ];
+  const html = render(Matrix, {
+    ...base,
+    placeLabel: "位置",
+    columns: columns.map((c) => ({ ...c, name: c.id, count: 0, tip: c.id })),
+    rows: [],
+  });
+  // 5 枚角标，挂在标志框里（绝对定位、不占宽）；单列品牌没有
+  assert.equal(html.match(/class="mx-colbtn__badge"/g)?.length, 5);
+  assert.match(html, /<svg class="mx-colbtn__badge" width="11" height="11" viewBox="0 0 24 24"/);
+  assert.doesNotMatch(html, /mx-colbtn__scope|mx-colbtn__slot/);
+  // 面板 776（服务端渲染没量到窗口）、8 列：名称列量不到内容按 246，生效范围按列名（服务端每字估 8：16 + 箭头 15）；
+  // 余量先给名称列（+80 到 326），剩下 33 均分给 8 列（每列 +4），零头留右边
   assert.match(
-    html(5),
-    /grid-template-columns:34px minmax\(0, 1fr\) 144px 76px 76px 76px 76px 76px/,
+    html,
+    /grid-template-columns:34px 326px 31px 48px 48px 48px 48px 48px 48px 48px 48px"/,
   );
-  assert.match(html(5), /class="mx-panel" style="width:776px;--mx-col-w:76px"/);
-  assert.equal(776 - 34 - 144 - 5 * 76, 218);
+  assert.match(html, /data-col="workbuddy" class="mx-head__col" style="--mx-col-w:48px"/);
+  assert.match(html, /data-col="claude-code" class="mx-head__col" style="--mx-col-w:48px"/);
+  const css = readFileSync(new URL("../src/Matrix.css", import.meta.url), "utf8");
   assert.match(
-    html(6),
-    /grid-template-columns:34px minmax\(0, 1fr\) 144px 64px 64px 64px 64px 64px 64px"/,
+    css,
+    /\.mx-colbtn__badge \{[^}]*position: absolute;[^}]*left: 16px;[^}]*bottom: -3px;[^}]*color: var\(--ink-mute\);/,
   );
-  assert.match(html(6), /--mx-col-w:64px/);
-  assert.equal(776 - 34 - 144 - 6 * 64, 214);
+  assert.match(css, /\.mx-colbtn__icon \{[^}]*position: relative;/);
+  // 角标垫机面底色（目录还不存在时的虚线框从它底下过）；按带角标的列排序时箭头往上让开，不碰角标
+  assert.match(css, /\.mx-colbtn__badge \{[^}]*background: var\(--face\);/);
+  assert.match(css, /\.mx-colbtn:has\(\.mx-colbtn__badge\) \.mx-sort \{[^}]*top: -3px;/);
 });
 
-test("格宽：4 格以内 88、5 格 76、6 格 64；单一位置与多位置下名称列都至少 200", async () => {
-  const { agentColumnWidth, placeWidths } = await import("../src/Matrix.tsx");
-  assert.deepEqual(
-    [1, 2, 3, 4, 5, 6].map((n) => agentColumnWidth(n)),
-    [88, 88, 88, 88, 76, 64],
-  );
-  for (const n of [4, 5, 6]) {
-    const agents = n * agentColumnWidth(n);
-    assert.ok(776 - 34 - 144 - agents >= 200, `单一位置 ${n} 格`);
-    const { place, origin } = placeWidths(n);
-    assert.ok(776 - 34 - place - origin - agents >= 200, `多位置 ${n} 格`);
+/// DESIGN「面板宽度」（#482 按内容定宽、#494 列宽 ③ 收紧版）：名称列、生效范围按内容；余量先给名称列（至多内容宽 + 80），
+/// 剩下的均分给 agent 列（44 起、至多 64），再有余（含取整零头）留在右边。放不下时先收生效范围（至少 72），最后截名称
+test("#494 列宽 ③：余量先给名称列（至多 +80），再均分给 agent 列（至多 64），再有余留右边；8 列最小窗口名称列不小于 200", async () => {
+  const { matrixLayout } = await import("../src/Matrix.tsx");
+  const at = (width: number, n: number, nameContent: number, placeContent = 144, selectW = 0) =>
+    matrixLayout(n, {
+      hasPlace: true,
+      width,
+      nameContent,
+      placeContent,
+      selectW,
+    });
+  // 画板 spacing-3t（Skills 全部，名称内容 238、生效范围 144）：窗口 1100（面板 834）/ 1440（面板 1174）× 2 / 5 / 8 列
+  const cases: [number, number, number, number, number][] = [
+    // 面板, 列数, 名称列, 格宽, 右边空
+    [834, 2, 318, 64, 210],
+    [834, 5, 318, 64, 18],
+    [834, 8, 304, 44, 0],
+    [1174, 2, 318, 64, 550],
+    [1174, 5, 318, 64, 358],
+    [1174, 8, 318, 64, 166],
+  ];
+  for (const [panel, n, name, col, right] of cases) {
+    const got = at(panel, n, 238);
+    assert.equal(got.name, name, `${panel} × ${n} 名称列`);
+    assert.deepEqual(got.agents.widths, Array(n).fill(col), `${panel} × ${n} 格宽`);
+    assert.equal(panel - got.total, right, `${panel} × ${n} 右边空`);
+  }
+  // 取整的零头留在右边，各列等宽：面板 900、8 列，名称 318 后剩 52，每列 +6，零头 4
+  const odd = at(900, 8, 238);
+  assert.deepEqual(odd.agents.widths, Array(8).fill(50));
+  assert.equal(900 - odd.total, 4);
+  // 最小窗口 8 列：名称列内容多宽都不小于 200，表格不超过面板；选择行左段（English 约 301）也放得下
+  for (const content of [150, 230, 400]) {
+    const small = at(834, 8, content);
+    assert.ok(small.name >= 200, `最小窗口名称列 ${small.name}（内容 ${content}）`);
+    assert.ok(small.total <= 834);
+    const sel = at(834, 8, content, 144, 301);
+    assert.ok(sel.name >= 200 && sel.name + sel.place! >= 301, `选择行 ${sel.name}`);
+  }
+  // 生效范围按内容（下限是列名宽，由 `placeContentWidth` 给），至多 144：再长的截断、全名在提示框里
+  assert.equal(at(1174, 8, 238, 86).place, 86);
+  assert.equal(at(1174, 8, 238, 232).place, 144);
+  // 放不下时先收生效范围（到 72）、保住名称列 246，最后才截名称列
+  const tight = at(776, 9, 300);
+  assert.equal(tight.place, 100);
+  assert.equal(tight.name, 246);
+  assert.equal(at(700, 9, 300).place, 72);
+  // 量不到内容（测试里没有 DOM、第一次渲染）：名称列按 246、生效范围按 144
+  const unknown = matrixLayout(1, { hasPlace: true, width: 2000 });
+  assert.equal(unknown.place, 144);
+  assert.equal(unknown.name, 246 + 80);
+  assert.equal(matrixLayout(1, { hasPlace: false, width: 1200 }).place, null);
+});
+
+test("#503 列宽：Skills 有存放位置列——不吃余量；放不下先收存放位置、再收生效范围到 72、最后截名称（≥ 200）；只差几 px 从名称让出", async () => {
+  const { matrixLayout } = await import("../src/Matrix.tsx");
+  const at = (width: number, n: number, nameContent = 238, locationContent = 118, selectW = 0) =>
+    matrixLayout(n, {
+      hasPlace: true,
+      width,
+      nameContent,
+      placeContent: 144,
+      selectW,
+      hasLocation: true,
+      locationContent,
+      locationMin: 70,
+    });
+  const cols = (l: ReturnType<typeof at>) => [l.name, l.place, l.location, l.agents.widths[0]];
+  // 有余量（窗口 1440，面板 1174，8 列）：名称 +80，agent 列到 64，存放位置不加，余下 48 留右
+  const roomy = at(1174, 8);
+  assert.deepEqual(cols(roomy), [318, 144, 118, 64]);
+  assert.equal(1174 - roomy.total, 48);
+  // 刚好：34 + 238 + 144 + 118 + 8 × 44 = 886
+  const exact = at(886, 8);
+  assert.deepEqual(cols(exact), [238, 144, 118, 44]);
+  assert.equal(exact.total, 886);
+  // ① 只收存放位置：差 36（超过让出的阈值 32）
+  assert.deepEqual(cols(at(850, 8)), [238, 144, 82, 44]);
+  // ② 存放位置收到下限 70 之后收生效范围
+  assert.deepEqual(cols(at(800, 8)), [238, 106, 70, 44]);
+  // 最小窗口（面板 834）8 列：存放位置 70、生效范围 140，名称保住内容宽
+  assert.deepEqual(cols(at(834, 8)), [238, 140, 70, 44]);
+  assert.deepEqual(cols(at(834, 8, 360)), [306, 72, 70, 44]);
+  // 窗口 1100 下 MCP 宽 776 的情形：同样先收存放位置、生效范围，名称不低于 200
+  for (const content of [150, 238, 400]) {
+    for (const panel of [776, 834]) {
+      const l = at(panel, 8, content);
+      assert.ok(l.name >= 200, `面板 ${panel} 名称 ${l.name}（内容 ${content}）`);
+      assert.ok(l.total <= panel, `面板 ${panel} 表格 ${l.total}`);
+    }
+  }
+  // ③ 最后截名称
+  assert.deepEqual(cols(at(760, 8)), [232, 72, 70, 44]);
+  // 名称不低于 200：再窄就超出面板，不再截
+  const floor = at(700, 8);
+  assert.equal(floor.name, 200);
+  assert.ok(floor.total > 700);
+  // 例外：存放位置只差 ≤ 32 就写全时从名称让出（`WeiboAP · 1776` 写全），名称仍 ≥ 200
+  assert.deepEqual(cols(at(870, 8)), [222, 144, 118, 44]);
+  assert.deepEqual(cols(at(862, 8)), [214, 144, 118, 44]);
+  assert.deepEqual(cols(at(861, 8)), [213, 144, 118, 44], "差 25 ≤ 32：让出");
+  assert.deepEqual(cols(at(853, 8)), [238, 144, 85, 44], "差 33：照收列顺序截");
+  assert.deepEqual(cols(at(832, 8, 200)), [200, 144, 102, 44], "名称让了就低于 200：不让");
+  // 存放位置上限 144；量不到时按 144
+  assert.equal(at(1174, 8, 238, 300).location, 144);
+  assert.equal(at(1174, 8, 238, 0).location, 144);
+  // 选择行左段横跨名称 + 生效范围 + 存放位置：三列合起来放不下时名称列加宽（只用余量）
+  assert.equal(at(1174, 8, 238, 118, 600).name, 338);
+  // 没有存放位置（MCP）：照旧，location 为 null
+  const mcp = matrixLayout(8, { hasPlace: true, width: 834, nameContent: 238, placeContent: 144 });
+  assert.equal(mcp.location, null);
+  assert.equal(mcp.name, 304);
+});
+
+test("#503 只差几 px 从名称让出：目标是短形宽（每行写全 `来源名 · keep`、不重名的写全），不是整列内容宽", async () => {
+  const { matrixLayout } = await import("../src/Matrix.tsx");
+  const at = (width: number, nameContent = 238, short = 108) =>
+    matrixLayout(8, {
+      hasPlace: true,
+      width,
+      nameContent,
+      placeContent: 114,
+      hasLocation: true,
+      // 全写 `WeiboAP · 1776847465710_d5z6cowep` 封顶 144；短形 `WeiboAP · 1776` 108；最窄 `W… · 1776` 83
+      locationContent: 144,
+      locationMin: 83,
+      locationShort: short,
+    });
+  const cols = (l: ReturnType<typeof at>) => [l.name, l.place, l.location];
+  // 面板 834、8 列：存放位置收到 96，比短形差 12 ≤ 32 → 名称让出 12，存放位置 108（写全 `WeiboAP · 1776`）
+  assert.deepEqual(cols(at(834)), [226, 114, 108]);
+  // 差 25 ≤ 32：也让
+  assert.deepEqual(cols(at(834, 238, 121)), [213, 114, 121]);
+  // 差 33：照收列顺序，不让
+  assert.deepEqual(cols(at(834, 238, 129)), [238, 114, 96]);
+  // 已够短形宽（收到 120 ≥ 108）：不让，名称保住内容宽
+  assert.deepEqual(cols(at(858)), [238, 114, 120]);
+  // 让了名称就低于 200：不让
+  assert.deepEqual(cols(at(796, 200)), [200, 114, 96]);
+  // 存放位置已收到下限 83、生效范围收到 72，名称截到 219：离短形差 25，但让了名称就低于 200，不让
+  assert.deepEqual(cols(at(760)), [219, 72, 83]);
+});
+
+test("#503 存放位置格：区分片段就是这一行的生效范围时只写来源名（生效范围列已写着），别处的同名照旧三段", async () => {
+  const { default: DomainView } = await import("../src/DomainView.tsx");
+  const { mergeSkillPages } = await import("../src/skillsView.ts");
+  const { setHome } = await import("../src/pathText.ts");
+  setHome("/h");
+  try {
+    const CB = "project:/h/CardBox";
+    const sources = [
+      { id: "u", label: "通用仓库", path: "/h/.agents/skills", kind: { type: "universal" } },
+      {
+        id: "p",
+        label: "通用仓库",
+        path: "/h/CardBox/.agents/skills",
+        kind: { type: "projectStore", project: "/h/CardBox" },
+      },
+      {
+        id: "w1",
+        label: "WeiboAP",
+        path: "/h/W/agent_1776847465710_d5z6cowep/skills",
+        kind: { type: "manual" },
+      },
+      {
+        id: "w2",
+        label: "WeiboAP",
+        path: "/h/W/agent_1787120334561_k2m9xq/skills",
+        kind: { type: "manual" },
+      },
+    ].map((s) => ({ ...s, skills: [] }));
+    const row = (sourceId: string, skill: string) => ({ sourceId, skill, own: false, cells: [] });
+    const pages = [
+      {
+        key: "global",
+        label: "用户级",
+        targets: [],
+        rows: [row("u", "pdf"), row("w1", "weibo"), row("w2", "weibo")],
+        broken: [],
+      },
+      // CardBox 这一页里还订阅了用户级的通用仓库：那一行的片段不是本行的生效范围，照旧写
+      {
+        key: CB,
+        label: "CardBox",
+        targets: [],
+        rows: [row("p", "docx"), row("u", "xlsx"), row("w1", "reply")],
+        broken: [],
+      },
+    ];
+    const view = mergeSkillPages(pages as never);
+    const html = render(DomainView, {
+      overview: { domains: pages, sources },
+      view,
+      rows: view.rows,
+      emptyText: "",
+      stateOf: () => "missing",
+      hiddenRows: new Set<string>(),
+      dupReadout: new Map<string, string>(),
+      onDupHover: () => undefined,
+      onKeepThis: () => undefined,
+      orphans: [],
+      onClearOrphan: () => undefined,
+      filterText: "",
+      onFilterText: () => undefined,
+      onClearFilter: () => undefined,
+      onReveal: () => undefined,
+      onCopyPath: () => undefined,
+      onManageSources: () => undefined,
+      selected: new Set<string>(),
+      onSelectionChange: () => undefined,
+      onCell: () => undefined,
+      onBatch: () => undefined,
+      onUndo: () => undefined,
+      canUndo: false,
+      shortcuts: false,
+    } as never);
+    const cellOf = (rowKey: string) => {
+      const at = html.indexOf(`data-row="${rowKey}"`);
+      const cell = html.slice(html.indexOf("mx-row__location", at));
+      return cell.slice(0, cell.indexOf("</span></span>"));
+    };
+    // 用户级那一行的用户级通用仓库、CardBox 那一行的 CardBox 通用仓库：只写 `通用仓库`，提示框里仍是完整路径
+    assert.match(cellOf("global|u|pdf"), /class="mx-origin"[^>]*>通用仓库<\/span>/);
+    assert.match(cellOf("global|u|pdf"), />~\/\.agents\/skills</);
+    assert.match(cellOf(`${CB}|p|docx`), /class="mx-origin"[^>]*>通用仓库<\/span>/);
+    // CardBox 那一行的用户级通用仓库：片段不是本行的生效范围，三段照写
+    assert.match(
+      cellOf(`${CB}|u|xlsx`),
+      /<span class="mx-origin__name">通用仓库<\/span><span class="mx-origin__keep"> · 用户级/,
+    );
+    // 真正同名的不同来源，同在一个生效范围里：照旧三段
+    assert.match(
+      cellOf("global|w1|weibo"),
+      /<span class="mx-origin__name">WeiboAP<\/span><span class="mx-origin__keep"> · 1776/,
+    );
+    // #576：CardBox 只订了其中一处，这个范围里不同名，只写 `WeiboAP`
+    assert.match(cellOf(`${CB}|w1|reply`), /class="mx-origin"[^>]*>WeiboAP<\/span>/);
+  } finally {
+    setHome(null);
   }
 });
 
-test("MCP 列头第二行 LOCAL / PROJECT 经 Cap；没有 `传输` 列（D7：挪进行详情）", () => {
+test("#503 fitColumns 的另一种用法（存放位置页 / 配置文件页）：内容宽不设上限、名称不加 +80、余量全留右；先收生效范围、再收名称", async () => {
+  const { fitColumns } = await import("../src/columnFit.ts");
+  const page = (width: number) =>
+    fitColumns({
+      width,
+      columns: [
+        { id: "name", want: 420 },
+        { id: "scope", want: 180 },
+        { id: "count", want: 60 },
+        { id: "rule", want: 240 },
+      ],
+      shrink: [
+        { id: "scope", to: 80 },
+        { id: "name", to: 60 },
+      ],
+      grow: [],
+    });
+  const roomy = page(1174);
+  assert.deepEqual(roomy.widths, { name: 420, scope: 180, count: 60, rule: 240 });
+  assert.equal(roomy.total, 900, "余量留右");
+  assert.deepEqual(page(800).widths, { name: 420, scope: 80, count: 60, rule: 240 });
+  assert.deepEqual(page(700).widths, { name: 320, scope: 80, count: 60, rule: 240 });
+  // 同宽的一组按列平分余量，取整零头留右
+  const grouped = fitColumns({
+    width: 103,
+    columns: [{ id: "agents", count: 2, want: 10, max: 100 }],
+    shrink: [],
+    grow: ["agents"],
+  });
+  assert.equal(grouped.widths.agents, 51);
+  assert.equal(grouped.total, 102);
+});
+
+test("#494 生效范围列的内容宽：列名（+ 排序箭头 15）与这一页每个位置名（+ 右内边距 8）里最宽的", async () => {
+  const { placeContentWidth } = await import("../src/Matrix.tsx");
+  const measure = (text: string, kind?: "label" | "caption") =>
+    text.length * (kind === "caption" ? 10 : 9);
+  // 列名 4 字 36 + 15 = 51；位置名最长 `weibo_assistant` 15 字 150 + 8 = 158
+  assert.equal(
+    placeContentWidth("生效范围", ["用户级", "weibo_assistant", "用户级"], measure),
+    158,
+  );
+  // 只有用户级：短于列名，取列名宽
+  assert.equal(placeContentWidth("生效范围", ["用户级"], measure), 51);
+  assert.equal(placeContentWidth("生效范围", [], measure), 51);
+  // 格子有行内悬停键（MCP 的 `修改`，拍板 a）：每个位置名后再让出 间距 8 + 键（字 + 左右各 10）
+  assert.equal(placeContentWidth("生效范围", ["用户级"], measure, "修改"), 30 + 8 + 8 + 18 + 20);
+});
+
+test("#468 首字母方块：没有标志的 agent 首字母撞了写两个字母，有标志的不算", async () => {
+  const { agentInitials } = await import("../src/Matrix.tsx");
+  const { hasAgentIcon } = await import("../src/ui/AgentIcon.tsx");
+  const got = agentInitials(
+    [
+      { agentId: "continue", name: "Continue" },
+      { agentId: "crush", name: "Crush" },
+      { agentId: "kode", name: "Kode" },
+      { agentId: "cline", name: "Cline" },
+    ],
+    hasAgentIcon,
+  );
+  assert.deepEqual(
+    [...got],
+    [
+      ["continue", "Co"],
+      ["crush", "Cr"],
+    ],
+  );
+  // MCPJam、Pochi 退回首字母方块；WorkBuddy、Trae 有标志（#468）
+  assert.equal(hasAgentIcon("mcpjam"), false);
+  assert.equal(hasAgentIcon("pochi"), false);
+  assert.equal(hasAgentIcon("workbuddy"), true);
+  assert.equal(hasAgentIcon("trae"), true);
+  assert.equal(hasAgentIcon("trae-cn"), true);
+  // 列 id `<agent>:<哪一处>` 用那个 agent 的标志（`claude-code:local`）；`provider:` 不拆
+  assert.equal(hasAgentIcon("claude-code:local"), true);
+  assert.equal(hasAgentIcon("owner:anthropics"), false);
+});
+
+test("MCP 列头：Claude 一组 Code / Desktop 靠角标区分（终端、显示器，#494；Claude Code 一列，#495），不写小字；没有 `传输` 列（D7：挪进行详情）", () => {
   const html = render(Matrix, {
     ...base,
     dotWords: "mcp" as const,
     columns: [
-      { id: "l", agentId: "claude-code", name: "Claude Code", scope: "local", count: 1, tip: "x" },
       {
-        id: "p",
+        id: "l",
         agentId: "claude-code",
         name: "Claude Code",
-        scope: "project",
+        badge: "terminal" as const,
+        count: 1,
+        tip: "x",
+      },
+      {
+        id: "p",
+        agentId: "claude-desktop",
+        name: "Claude Desktop",
+        badge: "monitor" as const,
         count: 0,
         tip: "y",
       },
     ],
     rows: [],
   });
-  assert.match(
-    html,
-    /class="mx-colbtn__scope"><span class="ss-cap-wrap ss-cap-wrap--label"><span class="ss-cap">local</,
-  );
+  assert.equal(html.match(/class="mx-colbtn__badge"/g)?.length, 2);
+  assert.doesNotMatch(html, /mx-colbtn__scope|>Local<|>Project</);
   assert.doesNotMatch(html, /传输|mx-row__transport/);
 });
 
-test("MCP 行详情第二行 `命令` / `地址`：core 取单份定义（mcp_endpoint，凭据已脱敏）、展开时才读；读回之前不写占位", async () => {
-  const { McpEndpointRow } = await import("../src/McpDiffPanel.tsx");
-  // 静态渲染不跑副作用＝还没读回：这一行什么都不画（不写「读取中」）
-  const pending = render(McpEndpointRow, {
+test("MCP 行详情（#591 / #598）：是什么；目录认得时发布方 · 主页 ↗，不写来历、不带打开 ↗；core 取单份定义（mcp_endpoint，凭据已脱敏）、展开时才读；读回之前不写占位", async () => {
+  const { McpAboutLines } = await import("../src/McpDiffPanel.tsx");
+  // 静态渲染不跑副作用＝还没读回：什么都不画（不写「读取中」），也没有来历一行
+  const pending = render(McpAboutLines, {
     name: "excalidraw",
     locationId: "claude",
-    load: async () => ({ kind: "command" as const, text: "npx -y @excalidraw/mcp" }),
+    load: async () => null,
   });
   assert.equal(pending, "");
+  const panel = readFileSync(new URL("../src/McpDiffPanel.tsx", import.meta.url), "utf8");
+  assert.doesNotMatch(panel, /RevealLink|mcp\.detail\.(from|copies)/);
+  // 第二行只在目录认得时出
+  assert.match(panel, /\{catalog \? \(\s*<div className="mx-detail__readout mcp-about__meta">/);
   const tab = withMcpCopy(readFileSync(new URL("../src/McpTab.tsx", import.meta.url), "utf8"));
-  // 键值三行的顺序：传输 → 命令或地址 → 原件；读的是行的原件那一处
+  // 读的是这一行归属的那一处
   assert.match(
     tab,
-    /mx-kv__key">传输<[^]*<McpEndpointRow\s+name=\{row\.name\}\s+locationId=\{originId\}\s+load=\{api\.mcpEndpoint\}\s+reloadKey=\{overview\}\s+\/>[^]*mx-kv__key">原件</,
+    /<McpAboutLines\s+name=\{row\.name\}\s+locationId=\{originId\}\s+load=\{api\.mcpEndpoint\}\s+reloadKey=\{overview\}\s*\/>/,
   );
-  const panel = withMcpCopy(
-    readFileSync(new URL("../src/McpDiffPanel.tsx", import.meta.url), "utf8"),
-  );
-  assert.match(panel, /endpoint\.kind === "url" \? t\("地址"\) : t\("命令"\)/);
   const api = readFileSync(new URL("../src/api.ts", import.meta.url), "utf8");
   assert.match(api, /invoke<McpEndpoint \| null>\("mcp_endpoint", \{ name, locationId \}\)/);
   const lib = readFileSync(new URL("../src-tauri/src/lib.rs", import.meta.url), "utf8");
@@ -823,10 +1148,11 @@ test("批量撤销按条件给：加上时选中的里这一列原本已有一�
   const mcp = withMcpCopy(readFileSync(new URL("../src/McpTab.tsx", import.meta.url), "utf8"));
   assert.match(mcp, /write\(cells, target\.id, deletable\.length === 0\)/);
   assert.match(mcp, /write\(allAdd, "all", allRemove\.length === 0\)/);
-  // MCP 批量写进项目文件、密钥第一次暴露时那一条多一颗 `加进 .gitignore`，排在 `撤销` 前（同 `去处理 · 撤销`）
+  // MCP 批量写进项目文件、API Key 第一次暴露时那一条多一颗 `改为不提交`（#492），排在 `撤销` 前（同 `去处理 · 撤销`）；
+  // 只剩自动加进 .gitignore 的那条撤销时也给（#495 二轮审查）
   assert.match(
     mcp,
-    /go=\{addKey\}\s*action=\{\s*undo && !reversible \? \{ label: t\("撤销"\), onClick: undo \} : undefined\s*\}/,
+    /go=\{uncommitKey\}\s*action=\{\s*undoable\(\) && !reversible\s*\? \{ label: t\("撤销"\), onClick: undoAll \}\s*: undefined\s*\}/,
   );
 });
 
@@ -848,7 +1174,7 @@ test("原件格与 MCP 的 ● 可点（DESIGN「删除原件」）：skill 先�
   // MCP：`…` 只在会确认时写；别处还有同名定义就直接删、不给撤销（除非这一行各份不一样）
   assert.match(
     mcp,
-    /t\("从\{target\}删除", \{ target: column\.sentence \}\)\}\$\{othersHolding\(page, \[row\.name\], new Set\(\[target\.id\]\)\)\.length > 0 \? "" : "…"\}/,
+    /t\("从\{target\}删除", \{ target: column\.sentence \}\)\}\$\{othersHolding\(page, \[row\.name\], new Set\(placesAt\(row, column\)\.map\(\(l\) => l\.id\)\)\)\.length > 0 \? "" : "…"\}/,
   );
   assert.match(
     mcp,
@@ -865,7 +1191,7 @@ test("原件格与 MCP 的 ● 可点（DESIGN「删除原件」）：skill 先�
   assert.match(mcp, /askDeleteBatch\(table, deletable, target\.id\)/);
   assert.match(mcp, /askDeleteBatch\(table, allRemove, "all"\)/);
   assert.doesNotMatch(mcp, /removeCopies|MCP_OWN_TIP|\.copy\b/);
-  // 能写进的不含 ⦿（点 ⦿ 是删）
+  // 能写进的不含 ●（点 ● 是删）
   assert.match(mcp, /view\.dot !== "linked" && source !== null/);
 });
 
@@ -877,7 +1203,7 @@ test("AC13 多位置：给了 placeLabel，名称后多一列「位置」，面�
   const html = render(Matrix, { ...base, rows, placeLabel: "位置" });
   assert.match(
     html,
-    /class="mx-head__name">[^]*class="mx-head__place"><button type="button" class="mx-headbtn">位置[^]*class="mx-head__origin"/,
+    /class="mx-head__name">[^]*class="mx-head__place"><button type="button" class="mx-headbtn">位置/,
   );
   const placesOf = (markup: string) =>
     [...markup.matchAll(/class="mx-place"[^>]*>([^<]*)</g)].map((m) => m[1]);
@@ -894,32 +1220,44 @@ test("AC13 多位置：给了 placeLabel，名称后多一列「位置」，面�
   }
 });
 
-test("多位置的列宽：地方够时位置 88、来源 144 照常宽，名称列拿余下的；agent 多了才先收来源、再收位置，名称列先保住 246", () => {
+test("多位置的列宽（#494）：生效范围按这一页的位置名与列名定宽；余量先给名称列、再均分给 agent 列；放不下时名称列保住 246", () => {
   const cols = (n: number) =>
     Array.from({ length: n }, (_, i) => ({ ...base.columns[0], id: `c${i}` }));
+  const rows = [
+    { ...base.rows[0], key: "global|u|docx", place: "用户级" },
+    { ...base.rows[0], key: "project:/p/CardBox|u|docx", place: "CardBox" },
+  ];
   const template = (n: number) =>
-    render(Matrix, { ...base, columns: cols(n), placeLabel: "位置" }).match(
+    render(Matrix, { ...base, rows, columns: cols(n), placeLabel: "位置" }).match(
       /grid-template-columns:([^;"]*)/,
     )?.[1];
-  // 2 个 agent（产品负责人实机：中间空一大块、位置与来源却截断）：两列照常宽
-  assert.equal(template(2), "34px minmax(0, 1fr) 88px 144px 88px 88px");
-  // 3 个：名称列恰好 246，两列仍照常宽
-  assert.equal(template(3), "34px minmax(0, 1fr) 88px 144px 88px 88px 88px");
-  assert.equal(776 - 34 - 88 - 144 - 3 * 88, 246);
-  // 4 个：来源先收到 80、位置再收到 72，名称列 238
-  assert.equal(template(4), "34px minmax(0, 1fr) 72px 80px 88px 88px 88px 88px");
-  // 5 格（MCP `全部` 下 Claude 两格 + 3 家）：每格 76，两列都到下限，名称列 210
-  assert.equal(template(5), "34px minmax(0, 1fr) 72px 80px 76px 76px 76px 76px 76px");
-  assert.equal(776 - 34 - 72 - 80 - 5 * 76, 210);
-  // 6 格（Claude 三格 CODE / LOCAL / DESKTOP + 3 家）：每格 64，名称列 206
-  assert.equal(template(6), "34px minmax(0, 1fr) 72px 80px 64px 64px 64px 64px 64px 64px");
-  assert.equal(776 - 34 - 72 - 80 - 6 * 64, 206);
+  // 服务端量字每字 8：`CardBox` 56 + 8 = 64，比列名（16 + 箭头 15）宽，生效范围取 64（不再定 144）
+  assert.equal(template(2), "34px 326px 64px 64px 64px");
+  // 8 个：名称 246 + 80 正好用完余量，agent 列 44
+  assert.equal(template(8), `34px 326px 64px ${"44px ".repeat(7)}44px`);
+  // 10 个：名称列放不下 246，生效范围已比 72 窄不再收，名称列截到 238
+  assert.equal(template(10), `34px 238px 64px ${"44px ".repeat(9)}44px`);
 });
 
-test("AC17 单一位置（没给 placeLabel）：没有位置列，列宽与改版前相同", () => {
+test("#494 生效范围列按这一页所有生效范围的名字定宽（`placeNames`），不随当前选中的范围变；至多 144", () => {
+  const template = (placeNames?: string[]) =>
+    render(Matrix, {
+      ...base,
+      rows: [{ ...base.rows[0], key: "global|u|docx", place: "用户级" }],
+      placeLabel: "位置",
+      ...(placeNames ? { placeNames } : {}),
+    }).match(/grid-template-columns:([^;"]*)/)?.[1];
+  // 只量表里的行：`用户级` 24 + 8 = 32，比列名（16 + 15）宽
+  assert.match(template()!, /^34px \d+px 32px /);
+  // 给了这一页所有生效范围：按最长的 `CardBox` 56 + 8；再长的（每字 8 估：26 字）封顶 144
+  assert.match(template(["用户级", "CardBox"])!, /^34px \d+px 64px /);
+  assert.match(template(["用户级", "a-very-long-project-folder"])!, /^34px \d+px 144px /);
+});
+
+test("AC17 单一位置（没给 placeLabel）：没有位置列", () => {
   const html = render(Matrix, base);
   assert.doesNotMatch(html, /mx-head__place|mx-place/);
-  assert.match(html, /grid-template-columns:34px minmax\(0, 1fr\) 144px 88px 88px/);
+  assert.match(html, /grid-template-columns:34px 326px 64px 64px/);
 });
 
 test("多位置里「这一行的位置没有这一列」：空着不画短横，悬停 / 读屏给原因", () => {
@@ -942,38 +1280,260 @@ test("多位置里「这一行的位置没有这一列」：空着不画短横�
   assert.match(html, /aria-label="docx · Claude Code：CardBox 里没有 Claude Code 的 skill 目录"/);
 });
 
-test("面板随窗口变宽（2026-09-30）：宽度夹在 776 与 1200 之间；多出来的按比例分给名称、位置、来源，agent 列不变", async () => {
-  const { panelWidth, panelColumns, PANEL_MAX } = await import("../src/Matrix.tsx");
+test("面板随窗口变宽（2026-09-30）：宽度夹在 776 与 1200 之间；表格按内容定宽、不超过面板（#482）", async () => {
+  const { panelWidth, PANEL_MAX } = await import("../src/Matrix.tsx");
   assert.equal(PANEL_MAX, 1200);
   assert.equal(panelWidth(0), 776, "还没量到：按最窄");
   assert.equal(panelWidth(700), 776, "比 776 窄：不再收（窗口最窄时本来就放得下）");
   assert.equal(panelWidth(980), 980);
   assert.equal(panelWidth(1600), 1200, "超过上限留白：行太宽时行与列头难对");
-  // 776 时与原来一样
-  assert.deepEqual(panelColumns(2, true, 776), { place: 88, origin: 144 });
-  assert.deepEqual(panelColumns(4, false, 776), { place: null, origin: 144 });
-  // 1200、两个 agent、有位置列：名称 334 / 位置 88 / 来源 144 按比例分 424
-  const wide = panelColumns(2, true, 1200);
-  assert.deepEqual(wide, { place: 154, origin: 252 });
-  const name = 1200 - 34 - 2 * 88 - wide.place! - wide.origin;
-  assert.ok(name > 334 && Math.abs(name / 334 - wide.origin / 144) < 0.02, "三列同比放大");
 });
 
-test("按品牌上限（#261）：MCP `全部` 7 格（Claude 三格 + Kimi 两格 + 另外 2 家）在最小窗口里名称列也有 200；变宽时先还名称列", async () => {
-  const { panelColumns, agentColumnWidth } = await import("../src/Matrix.tsx");
-  // WORKBUDDY 是一个词、折不了行，约 60 宽：格不能再窄于 64
-  assert.equal(agentColumnWidth(7), 64);
-  const nameOf = (n: number, width: number) => {
-    const { place, origin } = panelColumns(n, true, width);
-    return width - 34 - n * agentColumnWidth(n) - place! - origin;
+test("#503 Skills 表加回存放位置列（生效范围后）；MCP 不画（配置文件在右键「在访达中显示配置文件 · 拷贝路径」里）；选择行左段跨名称 + 生效范围 + 存放位置", () => {
+  const src = readFileSync(new URL("../src/Matrix.tsx", import.meta.url), "utf8");
+  assert.doesNotMatch(src, /originLabel|originTip|ORIGIN_COL|mx-head__origin|mx-row__origin/);
+  const dv = readFileSync(new URL("../src/DomainView.tsx", import.meta.url), "utf8");
+  assert.match(dv, /locationLabel=\{sourceNoun\("skills"\)\}/);
+  // #576 画板 1D：抽屉里不写存放位置，只剩说明与「改于 … · N 个文件」；`打开 ↗` 挪到存放位置格（行的 `reveal`）。
+  // #692：认得来源时那一行前面是 `来自 owner/repo ↗`
+  assert.match(
+    dv,
+    /<div className="mx-detail__readout">\s*\{from \? <FromText from=\{from\} \/> : null\}\s*\{from && readout \? " · " : null\}\s*\{readout \?\? null\}\s*<\/div>/,
+  );
+  const skillDetail = dv.slice(
+    dv.indexOf("function SkillDetail("),
+    dv.indexOf("function SkillCopies("),
+  );
+  assert.doesNotMatch(skillDetail, /mx-kv|RevealLink/);
+  assert.match(dv, /reveal: \{ path, onReveal: \(\) => props\.onReveal\(path\) \}/);
+  const mcpTab = readFileSync(new URL("../src/McpTab.tsx", import.meta.url), "utf8");
+  assert.doesNotMatch(mcpTab, /locationLabel=/);
+  // #598：MCP 抽屉不带 `打开 ↗`；路径在右键里，几处各有一份时按位置成子菜单（名字同确认框）
+  assert.doesNotMatch(mcpTab, /originPath|onReveal=/);
+  assert.match(
+    mcpTab,
+    /label: t\("mcp\.menu\.revealConfig"\),\s*items: holders\.map\(\(h\) => \(\{ label: h\.name, run: \(\) => void reveal\(h\.path\) \}\)\)/,
+  );
+  assert.match(
+    mcpTab,
+    /label: t\("mcp\.menu\.copyPath"\),\s*items: holders\.map\(\(h\) => \(\{ label: h\.name, run: \(\) => copyPath\(h\.path\) \}\)\)/,
+  );
+  assert.match(mcpTab, /name: mcpOriginName\(mcpPlaceNameOf\(location\.domain\), location\)/);
+  const css = readFileSync(new URL("../src/Matrix.css", import.meta.url), "utf8");
+  assert.doesNotMatch(css, /data-no-origin|mx-head__origin|mx-row__origin/);
+  assert.match(css, /\.mx-selrow\[data-place\] \.mx-selrow__name \{\s*grid-column: span 2;/);
+  assert.match(css, /\.mx-selrow\[data-location\] \.mx-selrow__name \{\s*grid-column: span 2;/);
+  assert.match(
+    css,
+    /\.mx-selrow\[data-place\]\[data-location\] \.mx-selrow__name \{\s*grid-column: span 3;/,
+  );
+});
+
+test("#503 存放位置列：列头在生效范围后；格子写名字（同名三段），提示框是名字 + 完整路径；按页内名字定宽，不吃余量", () => {
+  const rows = [
+    {
+      ...base.rows[0],
+      key: "global|u|docx",
+      place: "用户级",
+      origin: { id: "u", label: "通用仓库", path: "/h/.agents/skills" },
+    },
+    {
+      ...base.rows[1],
+      key: "global|w|pdf",
+      place: "用户级",
+      origin: {
+        id: "w",
+        label: "WeiboAP · 1776abc",
+        path: "/w/agent_1776abc/skills",
+        parts: { name: "WeiboAP", keep: "1776", tail: "abc" },
+      },
+    },
+  ];
+  const props = { ...base, rows, placeLabel: "生效范围", locationLabel: "存放位置" };
+  const html = render(Matrix, props);
+  assert.match(
+    html,
+    /class="mx-head__place">[^]*?生效范围[^]*?class="mx-head__place mx-head__location"><button type="button" class="mx-headbtn">存放位置/,
+  );
+  assert.match(html, /class="mx-row__place mx-row__location"/);
+  assert.match(
+    html,
+    /class="mx-origin mx-origin--parts"[^>]*><span class="mx-origin__name">WeiboAP<\/span><span class="mx-origin__keep"> · 1776<\/span><span class="mx-origin__tail">abc<\/span>/,
+  );
+  assert.match(html, /\/w\/agent_1776abc\/skills/);
+  // 服务端量字每字 8：名称 246（量不到）+ 80；生效范围列名 `生效范围` 32 + 15 = 47（比 `用户级` 宽）；存放位置 `WeiboAP · 1776abc` 17 字 136 + 8
+  // = 144（上限）；余量先给名称、再给 agent 列（至多 64），存放位置不加
+  assert.match(html, /grid-template-columns:34px 326px 47px 144px 64px 64px/);
+  // 勾了行：选择行左段跨三列
+  const sel = render(Matrix, { ...props, selected: new Set(["global|u|docx"]) });
+  assert.match(sel, /class="mx-grid mx-selrow" style="[^"]*" data-place="" data-location=""/);
+  // 没给 locationLabel（MCP）：没有这一列
+  assert.doesNotMatch(
+    render(Matrix, { ...props, locationLabel: undefined }),
+    /mx-head__location|mx-row__location/,
+  );
+});
+
+test("#503 #576 存放位置列的两个宽：内容宽取列名与全写的名字里最宽的；收它的下限是列名与同名的 `WeiboAP · 1…`（应用名不截）里较宽的", async () => {
+  const { locationWidths, locationText } = await import("../src/Matrix.tsx");
+  const measure = (text: string, kind?: "label" | "caption" | "button") =>
+    Array.from(text).length * (kind === "caption" ? 10 : 9);
+  const weibo = {
+    label: "WeiboAP · 1776847465710_d5z6cowep",
+    parts: { name: "WeiboAP", keep: "1776", tail: "847465710_d5z6cowep" },
   };
-  // 776：位置、来源都收到下限，名称列只剩 142
-  assert.deepEqual(panelColumns(7, true, 776), { place: 72, origin: 80 });
-  assert.equal(nameOf(7, 776), 142);
-  // 最小窗口 1100：侧栏 208 + 机面外距 10 + 内边距 48 后面板 834，多出的 58 全给名称列
-  assert.deepEqual(panelColumns(7, true, 834), { place: 72, origin: 80 });
-  assert.equal(nameOf(7, 834), 200);
-  // 名称列补足 246 之后，余下的照旧三列同比放大：5 格时名称 210 → 先补 36，再分 388
-  assert.deepEqual(panelColumns(5, true, 1200), { place: 142, origin: 158 });
-  assert.equal(nameOf(5, 1200), 486);
+  assert.equal(locationText(weibo), "WeiboAP · 1776847465710_d5z6cowep");
+  // 列名 4 字 36 + 15 = 51；`~/.agents` 9 字 90 + 8；WeiboAP 全写 33 字 330 + 8；`WeiboAP · 1…` 12 字 120 + 8
+  // 短形 `WeiboAP · 1776` 14 字 140 + 8
+  assert.deepEqual(locationWidths("存放位置", [{ label: "~/.agents" }, weibo], measure), {
+    content: 338,
+    short: 148,
+    min: 128,
+  });
+  // 格子悬停出 `打开 ↗`（#576）：内容宽与短形宽的每个名字后再让出 8 + 键宽（字 2 × 10 + 左右 8 + 间 3 + ↗ 10 = 49），
+  // 下限不变（收到下限时键出来名字让位）
+  assert.deepEqual(locationWidths("存放位置", [{ label: "~/.agents" }, weibo], measure, "打开"), {
+    content: 395,
+    short: 205,
+    min: 128,
+  });
+  // 都不同名：短形就是全写，下限是列名宽
+  assert.deepEqual(locationWidths("存放位置", [{ label: "Claude Code" }], measure), {
+    content: 118,
+    short: 118,
+    min: 51,
+  });
+});
+
+test("#482 名称列头与 agent 列头的计数同一条基线：名称、生效范围列头都是一行小字高的 flex 盒", () => {
+  const css = readFileSync(new URL("../src/Matrix.css", import.meta.url), "utf8");
+  assert.match(
+    css,
+    /\.mx-head__name,\s*\.mx-head__place \{[^}]*display: flex;[^}]*align-items: center;[^}]*height: calc\(var\(--size-label\) \* var\(--leading-label\)\);/,
+  );
+  assert.match(
+    css,
+    /\.mx-colbtn__count \{[^}]*height: calc\(var\(--size-label\) \* var\(--leading-label\)\);/,
+  );
+});
+
+test("#482 名称列按这一页的全部行量宽（筛选时列不跳），只在名字 + 记号拼的串变了时量（父组件每次渲染 rows 都是新数组）", async () => {
+  const { nodeText } = await import("../src/Matrix.tsx");
+  // 记号的字从子节点里取，提示框之类的属性不算
+  assert.equal(
+    nodeText(
+      createElement("span", { title: "提示" }, "×", 2, createElement("b", null, " 推荐保留")),
+    ),
+    "×2 推荐保留",
+  );
+  assert.equal(nodeText(undefined), "");
+  const src = readFileSync(new URL("../src/Matrix.tsx", import.meta.url), "utf8");
+  // 量尺画的是 pageRows（没给时 rows），依赖是拼出来的串与「面板量没量到」，不是 rows 数组本身、也不是每像素的宽
+  assert.match(src, /const measured = pageRows \?\? rows;/);
+  assert.match(src, /\}, \[nameKey, fontsReady, measuredOnce\]\);/);
+  assert.match(src, /const measuredOnce = available > 0;/);
+  for (const page of ["DomainView.tsx", "McpTab.tsx"]) {
+    const tsx = readFileSync(new URL(`../src/${page}`, import.meta.url), "utf8");
+    assert.match(tsx, /pageRows=\{pageRows\}/, page);
+  }
+  // 列宽一律按标志与小字定，不为凑宽加宽 agent 列（#482）
+  assert.doesNotMatch(src, /COL_GROW_MAX/);
+});
+
+test("#397 页面头的键带图标：skill 的 `存放位置` 前是带齿轮的文件夹；MCP 的 `配置文件` 前是带齿轮的文件（#503）", async () => {
+  const { SourceKeys } = await import("../src/Matrix.tsx");
+  const { IconFileCog } = await import("../src/ui/index.ts");
+  const skill = render(SourceKeys, { onManage: () => undefined });
+  assert.match(
+    skill,
+    /<button type="button" class="ss-btn"><span class="ss-btn__icon"><svg width="16" height="16" viewBox="0 0 24 24"[^]*?<\/svg><\/span>存放位置<\/button>/,
+  );
+  const mcp = render(SourceKeys, {
+    onManage: () => undefined,
+    manageLabel: "配置文件",
+    manageIcon: createElement(IconFileCog),
+  });
+  assert.match(
+    mcp,
+    /<button type="button" class="ss-btn"><span class="ss-btn__icon"><svg width="16" height="16" viewBox="0 0 24 24"[^]*?<\/svg><\/span>配置文件<\/button>/,
+  );
+});
+
+test("#624 发现页页面头只剩搜索框：`从链接安装` / `从配置安装` 挪到 `我的` 的页面头", async () => {
+  // LocationFrame 的导入不带扩展名，node 直接跑不起来：按源码核对 DiscoverFrame 不再放那颗键
+  const src = readFileSync(new URL("../src/LocationFrame.tsx", import.meta.url), "utf8");
+  const frame = src.slice(src.indexOf("export function DiscoverFrame"));
+  assert.doesNotMatch(frame, /market\.(link|json)\.title|onPaste/);
+  const { PasteKey } = await import("../src/market/PasteInstall.tsx");
+  // 两颗都是添加键（12px `+` + 全名，画板 #624），读屏名就是键上的字，也是点进去那一页的页名
+  const skills = render(PasteKey, { domain: "skills", onClick: () => undefined });
+  const mcp = render(PasteKey, { domain: "mcp", onClick: () => undefined });
+  assert.match(
+    skills,
+    /class="ss-btn ss-btn--add" aria-label="从链接安装"><svg width="12" height="12"[^]*?<\/svg>从链接安装<\/button>/,
+  );
+  assert.match(
+    mcp,
+    /class="ss-btn ss-btn--add" aria-label="从配置安装"><svg width="12" height="12"[^]*?<\/svg>从配置安装<\/button>/,
+  );
+});
+
+test("常显的行内键（alwaysAction）：紧跟名字与记号、排在拉手之前；悬停才出的键不常显；键的点击不冒到名字上", () => {
+  const key = (label: string) => createElement("button", { type: "button" }, label);
+  const row = (over: object) => ({ ...base.rows[0], detail: createElement("i"), ...over });
+  const html = render(Matrix, {
+    ...base,
+    rows: [row({ alwaysAction: key("更新"), hoverAction: key("只留这份") })],
+  });
+  assert.match(html, /mx-rowaction mx-rowaction--always"[^>]*><button[^>]*>更新</);
+  assert.ok(html.indexOf("mx-rowaction--always") < html.indexOf("mx-handle"), "常显键在拉手之前");
+  assert.doesNotMatch(html, /只留这份/, "悬停才出的键，没悬停不画");
+  assert.doesNotMatch(render(Matrix, { ...base, rows: [row({})] }), /mx-rowaction/);
+  // 点键不展开抽屉：槽把点击拦在名字之外
+  let stopped = false;
+  const slot = RowActionSlot({ always: true, children: key("更新") });
+  slot.props.onClick({ stopPropagation: () => (stopped = true) });
+  assert.ok(stopped);
+});
+
+test("#503 存放位置格的 tail：剩的放不下一个数字加 `…` 时整段不画，放得下照旧（截断由省略号收尾）", async () => {
+  const { fitTail } = await import("../src/Matrix.tsx");
+  // 每字 8 量：`WeiboAP · 1776` 14 字 112，`0…` 16
+  const m = (t: string) => t.length * 8;
+  const parts = { name: "WeiboAP", keep: "1776", tail: "847465710_d5z6cowep" };
+  assert.equal(fitTail(parts, 8 + 112 + 15, m).tail, "", "剩 15 < 16：不画");
+  assert.equal(fitTail(parts, 8 + 112 + 16, m).tail, parts.tail, "剩 16：画，放不下的由省略号收尾");
+  assert.equal(fitTail(parts, 144, m).tail, parts.tail);
+  const bare = { ...parts, tail: "" };
+  assert.equal(fitTail(bare, 20, m), bare);
+});
+
+test("#576 存放位置格悬停出 `打开 ↗`：行给了 reveal 才有，悬停这一格（不是整行）才出；三段放不下先截区分片段、应用名不截", () => {
+  const src = readFileSync(new URL("../src/Matrix.tsx", import.meta.url), "utf8");
+  assert.match(
+    src,
+    /hover \? hover\.row === row\.key && hover\.col === LOCATION_COL : activeRow === row\.key/,
+  );
+  assert.match(
+    src,
+    /<RevealLink path=\{row\.reveal\.path\} onReveal=\{row\.reveal\.onReveal\} \/>/,
+  );
+  // 静止时格子里没有键（服务端渲染没有悬停）
+  const rows = [
+    {
+      ...base.rows[0],
+      origin: { id: "u", label: "通用仓库", path: "/h/.agents/skills" },
+      reveal: { path: "/h/.agents/skills/docx", onReveal: () => {} },
+    },
+  ];
+  const html = render(Matrix, { ...base, rows, placeLabel: "生效范围", locationLabel: "存放位置" });
+  assert.match(html, /class="mx-row__place mx-row__location"/);
+  assert.doesNotMatch(html, /mx-reveal/);
+  // 网格分宽：来源名的轨道写全（max-content），区分片段 keep 可截、tail 先截
+  const css = readFileSync(new URL("../src/Matrix.css", import.meta.url), "utf8");
+  assert.match(
+    css,
+    /\.mx-row__location \.mx-origin\.mx-origin--parts \{\s*display: grid;\s*grid-template-columns: max-content minmax\(0, max-content\) minmax\(0, 1fr\);/,
+  );
+  assert.match(css, /\.mx-row__location \.mx-origin__keep \{[^}]*text-overflow: ellipsis;/);
 });

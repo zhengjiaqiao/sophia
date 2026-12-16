@@ -31,5 +31,5 @@ export function makeT(catalog: Record<string, Tree>) {
   };
 }
 
-/// 页面里用的 t：`t(lang, "hero.title1")`、`t(lang, "skills.added", { agent: "Codex" })`
+/// 页面里用的 t：`t(lang, "hero.title1")`、`t(lang, "film.b1a", { count: 70 })`
 export const t = makeT(CATALOG);

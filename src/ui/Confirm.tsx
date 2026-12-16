@@ -1,8 +1,12 @@
-import { useEffect, useId, useRef } from "react";
-import type { ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useRef } from "react";
+import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { t } from "../i18n.ts";
 import { BusySlot } from "./BusySlot.tsx";
 import { Button } from "./Button.tsx";
+import { Details } from "./Details.tsx";
+import { FOCUSABLE, cycleFocus } from "./FloatingLayer.tsx";
+import { inertBehind } from "./FormDialog.tsx";
 
 /// 确认弹窗（DESIGN「页面还是弹层」「材料与工艺 › 对话框」，画板 Feedback「确认」）。
 ///
@@ -19,10 +23,14 @@ import { Button } from "./Button.tsx";
 ///   （`重启` `写进去`）——两颗键都抬起，主次靠墨与纸分开
 /// - **承载后果与安全信息的句子必须留**（`safetyNote`）——那是功能
 /// - 背景点击与 Esc 等同取消
+/// - **焦点与背景**（同填短表单的弹窗，#472）：挂到 `body` 上，应用壳其余部分（`#root`）inert——读屏只读确认框，
+///   菜单、快捷键放不进遮罩后面；Tab 只在框里转圈；收起（Esc、取消、主动作、点遮罩）后焦点回到打开它的那颗键
+///   （打开前焦点在哪，第一次渲染时记下）
 /// - **忙碌**（`busy`，确认之后要等十几秒的事：退出时重启 Codex、Claude）：键区原位换成忙碌刻度 + 这一句
 ///   （`BusySlot`，0.3 秒门槛），确认框留在原处；忙时 Esc、点遮罩都不收起
 /// - **单键**（不给 `onCancel`：只能读完再走的说明，如退出时没做成的那一家）：只有主动作一颗键、焦点在它上面；
 ///   Esc、点遮罩不收起
+/// - **原文**（`details`，单键说明背后的技术原因，#444）：标题前一颗「!」（`Details`，同出错页标题），停上去或点一下出悬浮卡
 ///
 /// **窄面板形态**（`inline`，托盘面板这种放不下居中弹窗、也不该压暗整窗的地方）：在触发它的那一行下面当场展开
 /// 一块凹面（`recess`、`face` 12 圆角、内边距 10 12，无边无投影、无遮罩），标题 13 / 600 `ink` + 一句后果 12
@@ -53,6 +61,14 @@ export interface ConfirmProps {
   inline?: boolean;
   /// 窄面板形态的 id（触发键的 `aria-controls`）
   id?: string;
+  /// 技术原文：标题前的「!」里放它；`onCopy` 同 `Details`
+  details?: { text: string; onCopy: (text: string) => void | Promise<void> };
+  /// 放不下时标题与键区钉住、正文在中间滚（DESIGN-components「确认框 › 高度」的最后一条：先删减，删不动才用）。
+  /// 现在只有修改生效范围的确认框（#498）
+  scrollBody?: boolean;
+  /// 打开时焦点落在哪：`cancel`（默认）`取消`；`checked` 正文里选着的那个单选行（修改生效范围，#663：
+  /// 打开时选着现在所在的那一项，焦点在它上面，上下键换去处）——没有选着的单选行时照旧落在 `取消`
+  initialFocus?: "cancel" | "checked";
 }
 
 export function Confirm({
@@ -68,6 +84,9 @@ export function Confirm({
   busy,
   inline = false,
   id,
+  details,
+  scrollBody = false,
+  initialFocus = "cancel",
 }: ConfirmProps) {
   const titleId = useId();
   /// Esc、点遮罩收起：单键与忙碌时没有这条路
@@ -82,16 +101,45 @@ export function Confirm({
     return () => document.removeEventListener("keydown", onKeyDown);
   }, [dismiss, inline]);
 
-  // 焦点默认在 `取消`（DESIGN-components「确认」）：回车 / 空格等于取消；单键时落在主动作上（第一颗键）。
-  // 收起时焦点还给打开前的地方。程序放的焦点不画框、不唤起提示（inputModality）
+  // 焦点默认在 `取消`（DESIGN-components「确认」）：回车 / 空格等于取消；单键时落在主动作上（第一颗键）；
+  // `initialFocus="checked"` 时落在正文里选着的那个单选行上。
+  // 收起时焦点还给打开它的那颗键：第一次渲染时记下（effect 里再读，可能已被别的 autoFocus 拿走）。
+  // 程序放的焦点不画框、不唤起提示（inputModality）
   const foot = useRef<HTMLDivElement>(null);
+  const opener = useRef(typeof document === "undefined" ? null : document.activeElement);
+  const dialog = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    const before = document.activeElement;
-    foot.current?.querySelector<HTMLButtonElement>("button")?.focus();
+    const before = opener.current;
+    const checked =
+      initialFocus === "checked"
+        ? dialog.current?.querySelector<HTMLElement>('[role="radio"][aria-checked="true"]')
+        : null;
+    (checked ?? foot.current?.querySelector<HTMLButtonElement>("button"))?.focus();
     return () => {
       if (before instanceof HTMLElement && before.isConnected) before.focus();
     };
   }, []);
+
+  // 背景 inert（居中形态；窄面板形态就在面板里，不压别处）。布局阶段挂上 / 摘掉：收起时先放开背景、再还焦点
+  useLayoutEffect(() => {
+    if (inline) return;
+    return inertBehind((id) => document.getElementById(id));
+  }, [inline]);
+
+  // Tab 在框里转圈（同填短表单的弹窗），不走到后面的页面；也不往外冒（叠在别的弹层上时由这一层接住）
+  const onKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (event.key !== "Tab" || !dialog.current) return;
+    event.stopPropagation();
+    const items = Array.from(dialog.current.querySelectorAll<HTMLElement>(FOCUSABLE));
+    const next = cycleFocus(
+      items.length,
+      items.indexOf(document.activeElement as HTMLElement),
+      event.shiftKey,
+    );
+    if (next < 0) return;
+    event.preventDefault();
+    items[next].focus();
+  };
 
   const disabled = Boolean(confirmDisabledReason);
   const size = inline ? "compact" : "row";
@@ -121,9 +169,17 @@ export function Confirm({
 
   const content = (
     <>
-      <div className="ss-confirm__title" id={titleId}>
-        {title}
-      </div>
+      {details ? (
+        // 「!」的读屏名不进对话框的名字：标题字另包一层挂 id
+        <div className="ss-confirm__title ss-confirm__title--details">
+          <Details size="title" text={details.text} onCopy={details.onCopy} />
+          <span id={titleId}>{title}</span>
+        </div>
+      ) : (
+        <div className="ss-confirm__title" id={titleId}>
+          {title}
+        </div>
+      )}
       {children ? <div className="ss-confirm__body">{children}</div> : null}
       {nameplate ? (
         <div className="ss-confirm__nameplate">
@@ -153,13 +209,22 @@ export function Confirm({
     );
   }
 
-  return (
+  const layer = (
     <div className="ss-confirm-layer" role="presentation">
       {/* 遮罩整面压暗：标题已写明对象（删掉 openrouter？） */}
       <div className="ss-confirm-veil ss-confirm-veil--full" onClick={dismiss} />
-      <div className="ss-confirm" role="dialog" aria-modal="true" aria-labelledby={titleId}>
+      <div
+        ref={dialog}
+        className={scrollBody ? "ss-confirm ss-confirm--scroll" : "ss-confirm"}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        onKeyDown={onKeyDown}
+      >
         {content}
       </div>
     </div>
   );
+  // 挂到 body 上（`#root` 之外）：背景 inert 时它自己不跟着 inert，推入页的 transform 也裁不到它
+  return typeof document === "undefined" ? layer : createPortal(layer, document.body);
 }

@@ -3,8 +3,9 @@
 //!
 //! 扫 `crates/*/src` 与 `src-tauri/src` 下的 `.rs`，逐字切出字符串与字符字面量（注释不算），这几类放过：
 //! - 测试：`*tests.rs` 文件、`#[cfg(test)] mod x;` 声明的文件、`#[cfg(test)] mod x { … }` 块——测试断言的就是中文文案
-//! - 日志与终端输出：`eprintln!` / `println!` / `eprint!` / `print!` 与 `log` 的几个宏——写给看日志、
-//!   看命令行的开发者，不是界面（网关命令行 `Sophia gateway …` 由 launchd 拉起，输出进日志）
+//! - 终端输出：`eprintln!` / `println!` / `eprint!` / `print!`——写给看命令行的开发者，不是界面
+//!   （网关命令行 `Sophia gateway …` 的输出）
+//! - `log` 的几个宏：`src-tauri` 放行；`crates/core` 与 `crates/gateway` 的日志格式串要写英文，中文算违规
 //! - 程序员的断言与崩溃消息：`panic!` / `unreachable!` / `todo!` / `assert*!` / `.expect(…)`——不该发生的事，
 //!   出现了也是给修代码的人看
 //!
@@ -14,17 +15,14 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+/// `log` 的几个宏：core 与 gateway 的日志格式串要写英文，只有 src-tauri 放行
+const LOG_CALLS: &[&str] = &["log!", "trace!", "debug!", "info!", "warn!", "error!"];
+
 const ALLOWED_CALLS: &[&str] = &[
     "eprintln!",
     "println!",
     "eprint!",
     "print!",
-    "log!",
-    "trace!",
-    "debug!",
-    "info!",
-    "warn!",
-    "error!",
     "panic!",
     "unreachable!",
     "todo!",
@@ -271,7 +269,8 @@ fn enclosing_calls(code: &[char], at: usize) -> Vec<String> {
 }
 
 /// 一个文件里不该有的中文字面量：`行号: 片段`
-fn violations(src: &str) -> Vec<String> {
+/// `strict_logs`：日志宏里的中文也算（core / gateway）；否则放行（src-tauri）
+fn violations(src: &str, strict_logs: bool) -> Vec<String> {
     let (code, lits) = scan(src);
     let blocks = test_blocks(&code);
     let lines: Vec<&str> = src.lines().collect();
@@ -286,9 +285,10 @@ fn violations(src: &str) -> Vec<String> {
         .filter(|l| !exempt(l.line))
         .filter(|l| !blocks.iter().any(|&(a, b)| l.at >= a && l.at < b))
         .filter(|l| {
-            !enclosing_calls(&code, l.at)
-                .iter()
-                .any(|c| ALLOWED_CALLS.contains(&c.as_str()))
+            !enclosing_calls(&code, l.at).iter().any(|c| {
+                ALLOWED_CALLS.contains(&c.as_str())
+                    || (!strict_logs && LOG_CALLS.contains(&c.as_str()))
+            })
         })
         .map(|l| {
             format!(
@@ -359,7 +359,8 @@ fn 返回给界面的句子都从目录取_生产代码里没有中文字面量(
             .unwrap()
             .to_string_lossy()
             .replace('\\', "/");
-        for v in violations(&fs::read_to_string(f).unwrap()) {
+        let strict_logs = !rel.starts_with("src-tauri/");
+        for v in violations(&fs::read_to_string(f).unwrap(), strict_logs) {
             problems.push(format!("{rel}:{v}"));
         }
     }
@@ -389,7 +390,7 @@ fn h() -> String { "块后面的".into() }
 fn i() -> &'static str { "协议文字" } // i18n-exempt: 发给模型的，不是界面
 fn j() -> &'static str { "没写理由" } // i18n-exempt:
 "##;
-    let found = violations(src);
+    let found = violations(src, false);
     let texts: Vec<&str> = found
         .iter()
         .map(|v| v.split_once(": ").unwrap().1)
@@ -399,4 +400,22 @@ fn j() -> &'static str { "没写理由" } // i18n-exempt:
         ["{} 个 skill", "、", "原始字符串", "块后面的", "没写理由"],
         "{found:?}"
     );
+}
+
+#[test]
+fn 扫描器_core与gateway的日志宏里的中文要报_src_tauri的放行() {
+    let src = r#"
+fn a() { log::warn!("{what} 失败：{detail}"); }
+fn b() { tracing::info!("session={s} 已接上"); }
+fn c() { log::warn!("english only {detail}"); }
+fn d() { eprintln!("命令行输出放过"); }
+fn e() { log::warn!("豁免"); } // i18n-exempt: 协议文字
+"#;
+    let strict: Vec<String> = violations(src, true);
+    let texts: Vec<&str> = strict
+        .iter()
+        .map(|v| v.split_once(": ").unwrap().1)
+        .collect();
+    assert_eq!(texts, ["{what} 失败：{detail}", "session={s} 已接上"]);
+    assert!(violations(src, false).is_empty());
 }

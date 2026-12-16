@@ -24,9 +24,9 @@ body {
 }
 
 .gallery__title {
-  font-family: var(--font-cond);
+  font-family: var(--font-ui);
   font-size: var(--size-title);
-  font-weight: 700;
+  font-weight: var(--weight-title);
 }
 
 .gallery__nav {
@@ -62,9 +62,9 @@ body {
 
 .gallery-family__title {
   margin: 0;
-  font-family: var(--font-cond);
+  font-family: var(--font-ui);
   font-size: var(--size-title);
-  font-weight: 700;
+  font-weight: var(--weight-title);
   line-height: var(--leading-title);
 }
 
@@ -152,6 +152,49 @@ body {
   gap: var(--space-sm);
 }
 
+/* 状态小脸的样张：照用量页读数卡的一行（高 4 的灰条 + 8 + 小脸 + 6 + 百分比，#578），见 usage/UsageWindows.css */
+.gallery-faces {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
+  width: 100%;
+}
+
+.gallery-faces__row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-xs);
+}
+
+.gallery-faces__bar {
+  position: relative;
+  flex: 1;
+  height: 4px;
+  border-radius: var(--radius-gauge);
+  background: var(--gauge-groove);
+  overflow: hidden;
+}
+
+.gallery-faces__bar > i {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background: var(--gauge-fill);
+}
+
+.gallery-faces__pct {
+  flex: none;
+  min-width: 3.75em;
+  margin-left: -2px;
+  font-size: var(--size-caption);
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.gallery-faces--dim {
+  opacity: 0.45;
+}
+
 .gallery-note {
   font-size: var(--size-caption);
   line-height: var(--leading-caption);
@@ -232,28 +275,17 @@ body {
   font-size: var(--size-caption);
 }
 
-.gallery-nav {
-  font-family: var(--font-cond);
-  font-size: var(--size-body);
-  font-weight: 700;
-}
-
-.gallery-label {
-  font-family: var(--font-cond);
-  font-size: var(--size-label);
-  font-weight: 600;
-  color: var(--ink-mute);
-}
-
 .gallery-sentence {
   font-size: var(--size-caption);
   color: var(--ink);
 }
 
-/* surface 底（表格的选择行）：放在它上面的样张 */
+/* surface 底（表格的选择行、行带）：放在它上面的样张；浅键照 surface 底的写法换 paper（#669） */
 .gallery-surface {
   display: inline-flex;
   padding: var(--space-xxs);
   border-radius: var(--radius-control);
   background: var(--surface);
+  --key-quiet-bg: var(--paper);
+  --key-quiet-edge: var(--hairline);
 }

@@ -7,6 +7,7 @@ import {
   checkBase,
   checkCatalogs,
   checkDomains,
+  checkNotFoundPage,
   checkPage,
   flattenCatalog,
   PAGES,
@@ -19,13 +20,15 @@ const ctx = {
   staticTexts: ["装上 Sophia，"],
   downloadHrefs: ["https://github.com/zhengjiaqiao/sophia/releases/latest"],
   providerSub: "选一家就好。70 多家的地址都已填好，填错了当场告诉你。",
+  shareImage: "https://www.sophiakit.com/og/zh-hans.png",
 };
 
 const goodHead = `<html lang="zh-Hans"><head>
-<link rel="alternate" hreflang="en" href="https://sophiakit.com/">
-<link rel="alternate" hreflang="zh-Hans" href="https://sophiakit.com/zh-hans/">
-<link rel="alternate" hreflang="zh-Hant" href="https://sophiakit.com/zh-hant/">
-<link rel="alternate" hreflang="x-default" href="https://sophiakit.com/">
+<link rel="alternate" hreflang="en" href="https://www.sophiakit.com/">
+<link rel="alternate" hreflang="zh-Hans" href="https://www.sophiakit.com/zh-hans/">
+<link rel="alternate" hreflang="zh-Hant" href="https://www.sophiakit.com/zh-hant/">
+<link rel="alternate" hreflang="x-default" href="https://www.sophiakit.com/">
+<meta property="og:image" content="https://www.sophiakit.com/og/zh-hans.png">
 </head>`;
 const goodBody = `<body><h2>装上 Sophia，</h2><p>免费开源 · macOS 14 及以上</p><p>选一家就好。70 多家的地址都已填好，填错了当场告诉你。</p>
 <a href="https://github.com/zhengjiaqiao/sophia/releases/latest">下载</a></body></html>`;
@@ -80,21 +83,30 @@ test("AC9：白名单外的域名指出是哪个；GitHub、自己的域名与 S
 test("R22：HTML 里的 gsap.com 要报（只有许可声明与 GSAP 打包脚本里的字符串可以带它）", () => {
   const bad = goodHead + goodBody + `<script src="https://gsap.com/x.js"></script>`;
   assert.deepEqual(checkPage("index.html", bad, ctx), ["index.html：白名单外的域名 gsap.com"]);
-  assert.deepEqual(checkDomains("THIRD-PARTY-NOTICES.txt", "GSAP, https://gsap.com/standard-license"), []);
+  assert.deepEqual(
+    checkDomains("THIRD-PARTY-NOTICES.txt", "GSAP, https://gsap.com/standard-license"),
+    [],
+  );
   const chunk = "warn(`GSAP target ${t} not found. https://gsap.com`)";
   assert.deepEqual(checkDomains("_astro/ending.abc.js", chunk), []);
   // 别的脚本、样式里仍然不行
-  assert.deepEqual(checkDomains("_astro/other.js", "fetch('https://gsap.com/x')"), ["_astro/other.js：白名单外的域名 gsap.com"]);
-  assert.deepEqual(checkDomains("_astro/a.css", "@import 'https://gsap.com/x.css'"), ["_astro/a.css：白名单外的域名 gsap.com"]);
+  assert.deepEqual(checkDomains("_astro/other.js", "fetch('https://gsap.com/x')"), [
+    "_astro/other.js：白名单外的域名 gsap.com",
+  ]);
+  assert.deepEqual(checkDomains("_astro/a.css", "@import 'https://gsap.com/x.css'"), [
+    "_astro/a.css：白名单外的域名 gsap.com",
+  ]);
 });
 
-test("R22：域名精确匹配，白名单域名的子域也要报（cdn.github.com、www.sophiakit.com）", () => {
-  assert.deepEqual(checkDomains("index.html", `<script src="https://cdn.github.com/x.js"></script>`), [
-    "index.html：白名单外的域名 cdn.github.com",
-  ]);
-  assert.deepEqual(checkDomains("a.js", "https://www.sophiakit.com/ https://sophiakit.com/"), [
-    "a.js：白名单外的域名 www.sophiakit.com",
-  ]);
+test("R22：域名精确匹配，白名单域名的子域、主域名都要报（cdn.github.com、cdn.sophiakit.com、sophiakit.com）", () => {
+  assert.deepEqual(
+    checkDomains("index.html", `<script src="https://cdn.github.com/x.js"></script>`),
+    ["index.html：白名单外的域名 cdn.github.com"],
+  );
+  assert.deepEqual(
+    checkDomains("a.js", "https://cdn.sophiakit.com/ https://sophiakit.com/ https://www.sophiakit.com/"),
+    ["a.js：白名单外的域名 cdn.sophiakit.com", "a.js：白名单外的域名 sophiakit.com"],
+  );
 });
 
 test("R22：协议相对的 //host/… 也要报；注释里的 // 与白名单内的不误伤", () => {
@@ -106,26 +118,46 @@ test("R22：协议相对的 //host/… 也要报；注释里的 // 与白名单�
 
 test("R2：缺了某个语言的 hreflang 或 x-default 都要报", () => {
   const head = goodHead.replace(/<link rel="alternate" hreflang="zh-Hant"[^>]*>\n/, "");
-  assert.deepEqual(checkPage("index.html", head + goodBody, ctx), ["index.html：缺 hreflang zh-Hant"]);
+  assert.deepEqual(checkPage("index.html", head + goodBody, ctx), [
+    "index.html：缺 hreflang zh-Hant",
+  ]);
 });
 
 test("AC12：最低系统版本要与应用配置一致", () => {
   const stale = goodHead + goodBody.replace("macOS 14", "macOS 13");
-  assert.deepEqual(checkPage("index.html", stale, ctx), ["index.html：缺「macOS 14」（应用最低系统版本）"]);
+  assert.deepEqual(checkPage("index.html", stale, ctx), [
+    "index.html：缺「macOS 14」（应用最低系统版本）",
+  ]);
 });
 
 test("AC14：关掉 JS 也要看到文案与下载链接，缺了指出缺哪个", () => {
   const noText = goodHead + goodBody.replace("装上 Sophia，", "");
-  assert.deepEqual(checkPage("index.html", noText, ctx), ["index.html：静态 HTML 里没有文案「装上 Sophia，」"]);
+  assert.deepEqual(checkPage("index.html", noText, ctx), [
+    "index.html：静态 HTML 里没有文案「装上 Sophia，」",
+  ]);
   const noLink = goodHead + goodBody.replace(/<a href[^>]*>/, "<a>");
   assert.deepEqual(checkPage("index.html", noLink, ctx), [
     "index.html：静态 HTML 里没有下载链接 https://github.com/zhengjiaqiao/sophia/releases/latest",
   ]);
 });
 
+test("#456：字幕的关键词包在 <em> 里也算在；字真的缺了照样报", () => {
+  const c = { ...ctx, staticTexts: ["又是一条好汉。"] };
+  const withEm =
+    goodHead + goodBody.replace("<body>", "<body><p><span>又是一条<em>好汉</em>。</span></p>");
+  assert.deepEqual(checkPage("index.html", withEm, c), []);
+  assert.deepEqual(checkPage("index.html", goodHead + goodBody, c), [
+    "index.html：静态 HTML 里没有文案「又是一条好汉。」",
+  ]);
+});
+
 test("R18：页面文字里出现版本号（0.1.1、v0.2.0）要报；macOS 14、14.4 不算", () => {
   const withText = (s: string) => goodHead + goodBody.replace("下载", s);
-  assert.ok(checkPage("a.html", withText("下载 v0.1.1"), ctx).some((p) => p.includes("版本号") && p.includes("0.1.1")));
+  assert.ok(
+    checkPage("a.html", withText("下载 v0.1.1"), ctx).some(
+      (p) => p.includes("版本号") && p.includes("0.1.1"),
+    ),
+  );
   assert.ok(checkPage("a.html", withText("Sophia 0.2.0"), ctx).some((p) => p.includes("版本号")));
   assert.deepEqual(checkPage("a.html", withText("需要 macOS 14.4"), ctx), []);
 });
@@ -164,14 +196,41 @@ test("#286：带子路径构建时，页面里的站内地址都要带上它（�
 });
 
 test("#286：样式里的 url(/…) 也要带子路径；不带子路径构建、外部地址、协议相对地址、锚点都不算", () => {
-  const css = "a{background:url(/_astro/x.woff2)} b{background:url('/sophia/_astro/y.woff2')} c{background:url(\"/_astro/z.png\")}";
+  const css =
+    "a{background:url(/_astro/x.woff2)} b{background:url('/sophia/_astro/y.woff2')} c{background:url(\"/_astro/z.png\")}";
   assert.deepEqual(checkBase("_astro/a.css", css, "/sophia/"), [
     "_astro/a.css：站内地址 /_astro/x.woff2 没带子路径 /sophia/",
     "_astro/a.css：站内地址 /_astro/z.png 没带子路径 /sophia/",
   ]);
   assert.deepEqual(checkBase("index.html", `<a href="/x/"></a>`, "/"), []);
   assert.deepEqual(
-    checkBase("index.html", `<a href="//github.com/a"></a><a href="#top"></a><a href="https://github.com/x"></a>`, "/sophia/"),
+    checkBase(
+      "index.html",
+      `<a href="//github.com/a"></a><a href="#top"></a><a href="https://github.com/x"></a>`,
+      "/sophia/",
+    ),
     [],
   );
+});
+
+test("#189：缺分享图（og:image 没写或指错图）要报", () => {
+  const bad = goodHead.replace("og/zh-hans.png", "og/en.png") + goodBody;
+  assert.deepEqual(checkPage("zh-hans/index.html", bad, ctx), [
+    "zh-hans/index.html：缺分享图 og:image https://www.sophiakit.com/og/zh-hans.png",
+  ]);
+});
+
+test("#189：404 页查占位符、域名、子路径，并且不收录", () => {
+  const good = `<html><head><meta name="robots" content="noindex"></head><body><a href="/sophia/">回到首页</a></body></html>`;
+  assert.deepEqual(checkNotFoundPage("404.html", good, "/sophia/"), []);
+  const bad = good
+    .replace(`<meta name="robots" content="noindex">`, `<script src="https://cdn.example.com/x.js"></script>`)
+    .replace("/sophia/", "/")
+    .replace("回到首页", "{home}");
+  assert.deepEqual(checkNotFoundPage("404.html", bad, "/sophia/"), [
+    "404.html：残留占位符 {home}",
+    "404.html：白名单外的域名 cdn.example.com",
+    "404.html：站内地址 / 没带子路径 /sophia/",
+    '404.html：404 页缺 <meta name="robots" content="noindex">',
+  ]);
 });

@@ -129,6 +129,7 @@ impl Refresh {
         )
     }
 
+    /// 这一次真取到了新榜单（写进了缓存）为 true；没到时候、被并发的那次合并、失败都是 false
     async fn run<Fut>(
         &self,
         clock: impl Fn() -> u64,
@@ -136,7 +137,8 @@ impl Refresh {
         cached: impl Fn() -> Option<Cached<Vec<SkillHit>>>,
         save: impl FnOnce(Cached<Vec<SkillHit>>),
         fetch: impl FnOnce() -> Fut,
-    ) where
+    ) -> bool
+    where
         Fut: std::future::Future<Output = Result<Vec<SkillHit>, NetFailure>>,
     {
         let generation = guard(&self.attempt).generation;
@@ -145,7 +147,7 @@ impl Refresh {
         {
             let attempt = guard(&self.attempt);
             if attempt.generation != generation || !should_refresh(at, attempt.at, clock(), force) {
-                return;
+                return false;
             }
         }
         let result = fetch().await;
@@ -164,10 +166,12 @@ impl Refresh {
             }),
             Err(error) => Some(error),
         };
+        let saved = failure.is_none();
         let mut attempt = guard(&self.attempt);
         attempt.generation += 1;
         attempt.at = Some(completed_at);
         attempt.failure = failure;
+        saved
     }
 }
 
@@ -196,7 +200,8 @@ async fn fetch(market: &MarketState, url: &str) -> Result<Vec<SkillHit>, NetFail
     parse(&body).ok_or_else(|| NetFailure::unreadable(url, "page has no usable skills list", &body))
 }
 
-pub(super) async fn refresh(market: &MarketState, force: bool, url: &str) {
+/// 取到了新榜单为 true（`Refresh::run`）
+pub(super) async fn refresh(market: &MarketState, force: bool, url: &str) -> bool {
     market
         .popular_refresh
         .run(
@@ -206,7 +211,7 @@ pub(super) async fn refresh(market: &MarketState, force: bool, url: &str) {
             |cached| market.update_cache(|c| c.popular = Some(cached)),
             || fetch(market, url),
         )
-        .await;
+        .await
 }
 
 #[cfg(test)]
@@ -221,6 +226,11 @@ mod tests {
         assert_eq!(hits[0].listing.name, "幻灯片 \"PPT\" \\ 示例 😀");
         assert_eq!(hits[0].listing.installs, 123);
         assert_eq!(hits[1].listing.repo, "other/repo");
+        // 近一周取 `weeklyInstalls` 的最后一位；没有这两个字段的：None、不是官方
+        assert_eq!(hits[0].weekly, Some(12));
+        assert!(hits[0].official);
+        assert_eq!(hits[1].weekly, None);
+        assert!(!hits[1].official);
     }
 
     #[test]
@@ -249,6 +259,16 @@ mod tests {
         let loaded: DiskCache =
             serde_json::from_slice(&serde_json::to_vec(&cache).unwrap()).unwrap();
         assert_eq!(loaded.popular, cache.popular);
+        // 加近一周、官方、仓库摘要之前写的缓存：照样读，新字段取缺省
+        let old: DiskCache = serde_json::from_str(
+            r#"{"popular":{"at":5,"items":[{"listing":{"name":"a","repo":"o/r","path":null,"installs":9},"skillId":"a"}]},"skills":{},"mcp":{},"updates":null}"#,
+        )
+        .unwrap();
+        let item = &old.popular.unwrap().items[0];
+        assert_eq!(item.weekly, None);
+        assert!(!item.official);
+        assert_eq!(item.listing.installs, 9);
+        assert!(old.repos.is_empty());
     }
 
     #[test]

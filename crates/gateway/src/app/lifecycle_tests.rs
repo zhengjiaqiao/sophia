@@ -329,8 +329,47 @@ fn ac10_codex_that_will_not_quit_is_reported_and_quitting_continues() {
     assert_eq!(failures.len(), 1);
     assert_eq!(failures[0].agent, Agent::Codex);
     assert_eq!(failures[0].code, "desktop_busy");
+    assert_eq!(failures[0].step, Some(FamilyStep::Restart));
     assert_eq!(f.read_config(), ORIGINAL);
     assert_eq!(f.router(), None);
+}
+
+/// #444：Codex 设置没写成（父目录没有写入权限）：报「改回」这一步，不去重启 Codex
+#[cfg(unix)]
+#[test]
+fn codex_settings_not_written_back_is_a_restore_failure_and_codex_is_not_restarted() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = codex_on();
+    f.world.lock().unwrap().codex_app_running = true;
+    let config = f.read_config();
+    std::fs::set_permissions(f.codex(), std::fs::Permissions::from_mode(0o555)).unwrap();
+    let failures = f.app.detach_for_quit(|| (), |_| {});
+    std::fs::set_permissions(f.codex(), std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(failures.len(), 1, "{failures:?}");
+    assert_eq!(failures[0].agent, Agent::Codex);
+    assert_eq!(failures[0].step, Some(FamilyStep::Restore));
+    assert_eq!(f.read_config(), config);
+    assert!(f.world.lock().unwrap().codex_events.is_empty());
+}
+
+/// #444：写回后 Codex 设置仍指着路由（我们那行被改成跨行写法，移不掉）：同样是「改回」没做成，不重启
+#[test]
+fn codex_still_pointing_at_the_router_is_a_restore_failure() {
+    let f = codex_on();
+    f.world.lock().unwrap().codex_app_running = true;
+    let line = "openai_base_url = \"http://127.0.0.1:47328/v1\"";
+    let config = f.read_config();
+    assert!(config.contains(line));
+    f.write_config(&config.replace(
+        line,
+        "openai_base_url = \"\"\"\nhttp://127.0.0.1:47328/v1\"\"\"",
+    ));
+    let failures = f.app.detach_for_quit(|| (), |_| {});
+    assert_eq!(failures.len(), 1, "{failures:?}");
+    assert_eq!(failures[0].agent, Agent::Codex);
+    assert_eq!(failures[0].code, "conflict");
+    assert_eq!(failures[0].step, Some(FamilyStep::Restore));
+    assert!(f.world.lock().unwrap().codex_events.is_empty());
 }
 
 /// 两家都没开：退出什么都不动

@@ -53,6 +53,17 @@ pub const SETTINGS: Item = item(
     || sophia_core::t!("shell.menu.settings"),
     Some("CmdOrCtrl+,"),
 );
+/// 「从链接安装…」「从配置安装…」：`我的` 页面头同名的键（#624），不给快捷键
+pub const INSTALL_LINK: Item = item(
+    "install-link",
+    || sophia_core::t!("shell.menu.installLink"),
+    None,
+);
+pub const INSTALL_CONFIG: Item = item(
+    "install-config",
+    || sophia_core::t!("shell.menu.installConfig"),
+    None,
+);
 pub const ADD_SOURCE: Item = item(
     "add-source",
     || sophia_core::t!("shell.menu.addSource"),
@@ -98,10 +109,12 @@ pub const QUIT: Item = item(
 );
 
 /// 全部自定义项：收到菜单事件时只认这张表里的 id（右键菜单等别处的项不转发）
-pub const ITEMS: [&Item; 10] = [
+pub const ITEMS: [&Item; 12] = [
     &ABOUT,
     &CHECK_UPDATE,
     &SETTINGS,
+    &INSTALL_LINK,
+    &INSTALL_CONFIG,
     &ADD_SOURCE,
     &ADD_PROJECT,
     &SWITCH_PROJECT,
@@ -116,8 +129,7 @@ pub const ITEMS: [&Item; 10] = [
 #[serde(rename_all = "camelCase")]
 pub struct Destination {
     pub id: String,
-    /// 侧栏上的字的文案键（`shell.dest.*`）：拉丁结构词原样小写写（`skills` `mcp`），中文原样（`模型`）；
-    /// 菜单项在 `dest_item` 里取文案后转大写
+    /// 侧栏上的字的文案键（`shell.dest.*`）：`Skills` `MCP` `模型`，侧栏与菜单都原样显示
     pub label_key: String,
     /// 快捷键（`CmdOrCtrl+N`），按 id 写死，不随先后变
     pub shortcut: String,
@@ -132,13 +144,12 @@ pub fn destinations() -> Vec<Destination> {
     serde_json::from_str(DESTINATIONS_JSON).expect("src/shell/destinations.json 格式不对")
 }
 
-/// 一个目的地的菜单项：命令 `dest-<id>`，名字＝侧栏上显示的字（拉丁词大写，`SKILLS` `MCP` `模型`），
-/// 快捷键取表里的。原生菜单用系统字体、没有 `Cap`，所以在这里直接转大写——
-/// 与前端 `destinationMenuItems` 同一条规则（DESIGN「应用菜单」：名字与界面上同一个命令同名）
+/// 一个目的地的菜单项：命令 `dest-<id>`，名字＝侧栏上显示的字（原样，`Skills` `MCP` `模型`），
+/// 快捷键取表里的——与前端 `destinationMenuItems` 同一条规则（DESIGN「应用菜单」：名字与界面上同一个命令同名）
 pub fn dest_item(d: &Destination) -> (String, String, String) {
     (
         format!("dest-{}", d.id),
-        sophia_core::i18n::t(&d.label_key, &[]).to_uppercase(),
+        sophia_core::i18n::t(&d.label_key, &[]),
         d.shortcut.clone(),
     )
 }
@@ -243,6 +254,8 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         .item(&custom(app, &QUIT)?)
         .build()?;
     let file = SubmenuBuilder::new(app, sophia_core::t!("shell.menu.file"))
+        .item(&custom(app, &INSTALL_LINK)?)
+        .item(&custom(app, &INSTALL_CONFIG)?)
         .item(&custom(app, &ADD_SOURCE)?)
         .item(&custom(app, &ADD_PROJECT)?)
         .separator()
@@ -403,10 +416,15 @@ mod tests {
         assert_eq!(acc(&BACK), Some("CmdOrCtrl+["));
         assert_eq!(acc(&SWITCH_PROJECT), Some("CmdOrCtrl+P"));
         assert_eq!(acc(&QUIT), Some("CmdOrCtrl+Q"));
+        // 从链接 / 配置安装不给快捷键（#624 画板拍板：⇧⌘M 与 ⌘M 最小化只差一个 ⇧）
+        assert_eq!(acc(&INSTALL_LINK), None);
+        assert_eq!(acc(&INSTALL_CONFIG), None);
         // 要再操作一步的项带省略号
         for i in [
             &SETTINGS,
             &CHECK_UPDATE,
+            &INSTALL_LINK,
+            &INSTALL_CONFIG,
             &ADD_SOURCE,
             &ADD_PROJECT,
             &SWITCH_PROJECT,
@@ -421,7 +439,7 @@ mod tests {
         assert_eq!(
             items,
             vec![
-                ("dest-skills".into(), "SKILLS".into(), "CmdOrCtrl+1".into()),
+                ("dest-skills".into(), "Skills".into(), "CmdOrCtrl+1".into()),
                 ("dest-mcp".into(), "MCP".into(), "CmdOrCtrl+2".into()),
                 ("dest-models".into(), "模型".into(), "CmdOrCtrl+3".into()),
                 ("dest-usage".into(), "用量".into(), "CmdOrCtrl+4".into()),

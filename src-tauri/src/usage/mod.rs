@@ -9,6 +9,8 @@ mod menubar;
 mod system;
 
 use crate::AppState;
+use notify::RecommendedWatcher;
+use notify_debouncer_mini::Debouncer;
 use sophia_core::store::Store;
 use sophia_core::usage::connect::ConnectState;
 use sophia_core::usage::{AgentId, UsageSettings, UsageState, UsageSubject, MAX_MENU_BAR_ITEMS};
@@ -25,8 +27,10 @@ pub struct UsageShared {
     settings: Mutex<UsageSettings>,
     /// 调度最近一次读到的电源状态：过期变淡的阈值要与调度实际的间隔一致
     power: Mutex<sophia_core::usage::PowerState>,
-    /// 「连接 Claude 用量」（票 #208）：托盘与用量页共用一份；只在 macOS 上有
+    /// 「登录 Claude Code」（#608）：托盘与用量页共用一份；只在 macOS 上有
     connector: Option<Arc<Connector<RealConnect>>>,
+    /// 盯着登录与凭据文件的监视（#607）；丢弃即停止。只在 macOS 上有
+    _watcher: Mutex<Option<Debouncer<RecommendedWatcher>>>,
 }
 
 impl UsageShared {
@@ -35,6 +39,11 @@ impl UsageShared {
             .as_ref()
             .map(|c| c.state())
             .unwrap_or_default()
+    }
+
+    /// 点「登录 Claude Code」那一刻上次登录的账号（#687）：刚登上时比对换没换账号
+    fn connect_prior(&self) -> Option<sophia_core::usage::LastAccount> {
+        self.connector.as_ref().and_then(|c| c.prior())
     }
 }
 
@@ -57,6 +66,7 @@ pub fn setup(app: &tauri::App) -> Result<(), String> {
     let settings = store.load_settings().map(|s| s.usage).unwrap_or_default();
     let restored = store.load_usage_readings().unwrap_or_default();
     let memo = store.load_usage_memo().unwrap_or_default();
+    let providers = store.load_usage_providers().unwrap_or_default();
     let (handle, rx) = Handle::channel();
     #[cfg(target_os = "macos")]
     let connector = Some(Arc::new(Connector::new(real_connect(
@@ -65,12 +75,17 @@ pub fn setup(app: &tauri::App) -> Result<(), String> {
     )?)));
     #[cfg(not(target_os = "macos"))]
     let connector = None;
+    #[cfg(target_os = "macos")]
+    let watcher = watch_files(&usage_account()?, handle.clone());
+    #[cfg(not(target_os = "macos"))]
+    let watcher = None;
     app.manage(UsageShared {
         handle,
         state: Mutex::new(UsageState::default()),
         settings: Mutex::new(settings.clone()),
         power: Mutex::new(Default::default()),
         connector,
+        _watcher: Mutex::new(watcher),
     });
 
     #[cfg(target_os = "macos")]
@@ -85,20 +100,28 @@ pub fn setup(app: &tauri::App) -> Result<(), String> {
             base_dir: dir,
             account: usage_account()?,
         });
-        tauri::async_runtime::spawn(run(rx, fetcher, host, settings, restored, memo));
+        tauri::async_runtime::spawn(run(rx, fetcher, host, settings, restored, memo, providers));
         tauri::async_runtime::spawn(redraw_every_minute(app.handle().clone()));
     }
     #[cfg(not(target_os = "macos"))]
-    drop((rx, store, restored, memo));
+    drop((rx, store, restored, memo, providers));
     Ok(())
 }
 
-/// 真实的「连接 Claude 用量」：进程走到新的一步就发 `usage-changed`（托盘与用量页重读视图）；
-/// 连上后让调度只取 Claude 一次（不等最短间隔），取完才算连接结束
+/// 真实的「登录 Claude Code」：进程走到新的一步就发 `usage-changed`（托盘与用量页重读视图）；
+/// 登上后让调度只取 Claude 一次（不等最短间隔），取完才算登录结束。上次登录的账号取调度最近交出的那份（#687）
 #[cfg(target_os = "macos")]
 fn real_connect(app: AppHandle, handle: Handle) -> Result<RealConnect, String> {
+    let last_app = app.clone();
     Ok(RealConnect {
         account: usage_account()?,
+        last_account: Box::new(move || {
+            lock(&last_app.state::<UsageShared>().state)
+                .agents
+                .iter()
+                .find(|a| a.agent == AgentId::ClaudeCode)
+                .and_then(|a| a.last_account.clone())
+        }),
         on_change: Box::new(move |_state| {
             use tauri::Emitter;
             let state = lock(&app.state::<UsageShared>().state).clone();
@@ -110,6 +133,29 @@ fn real_connect(app: AppHandle, handle: Handle) -> Result<RealConnect, String> {
                 let _ = done.await;
             })
         }),
+    })
+}
+
+/// 盯住登录与凭据（#607）：去抖后哪一类变了就告诉调度一次（重新认账号、重新取数）。
+/// `.claude.json` 只看 `oauthAccount`（Claude Code 平时写的统计不算）；钥匙串里的凭据盯不了，靠定时兜底
+#[cfg(target_os = "macos")]
+fn watch_files(
+    account: &sophia_gateway::usage::Account,
+    handle: Handle,
+) -> Option<Debouncer<RecommendedWatcher>> {
+    use sophia_gateway::usage::watched;
+    use std::collections::{BTreeSet, HashMap};
+    let kinds: HashMap<std::path::PathBuf, watched::Watched> =
+        account.watched_files().into_iter().collect();
+    let files: BTreeSet<_> = kinds.keys().cloned().collect();
+    crate::watch::watch_files(files, watched::fingerprint, move |changed| {
+        let mut sent = BTreeSet::new();
+        for kind in changed.iter().filter_map(|path| kinds.get(path)) {
+            if sent.insert(*kind) {
+                log::info!("用量：盯着的 {kind:?} 文件变了");
+                handle.send(Command::Changed(*kind));
+            }
+        }
     })
 }
 
@@ -180,6 +226,57 @@ impl sophia_gateway::usage::scheduler::Host for TauriHost {
             log::warn!("存用量调度记录失败：{e}");
         }
     }
+
+    fn save_providers(&self, records: &[sophia_core::usage::ProviderRecord]) {
+        // 存不下只是重启后少了提供商的上次读数与记忆，不打断调度
+        if let Err(e) = self.store.save_usage_providers(records) {
+            log::warn!("存提供商额度记录失败：{e}");
+        }
+    }
+}
+
+/// 模型提供商名单变了（提供商页的加、改、删成功之后调，#325）：删掉的提供商从用量设置的 `items` / `perItem`
+/// 里拿掉（在设置锁里读改写，没变不写），再让调度重读名单——新来的按「刷新」档读一次额度，删掉的连同读数、
+/// 记忆一起清掉。出错只记日志：名单本身已经改好了，用量跟不上不该让那一步报错
+pub(crate) fn providers_changed(app: &AppHandle) {
+    let Some(shared) = app.try_state::<UsageShared>() else {
+        return;
+    };
+    let state = app.state::<AppState>();
+    let pruned = {
+        let _settings_guard = state.store.lock_settings();
+        match state.store.load_settings() {
+            Ok(mut all) => {
+                let ids: Vec<String> = all
+                    .model_providers
+                    .providers
+                    .iter()
+                    .map(|p| p.id.clone())
+                    .collect();
+                if all.usage.retain_providers(|id| ids.iter().any(|k| k == id)) {
+                    match state.store.save_settings(&all) {
+                        Ok(()) => Some(all.usage),
+                        Err(e) => {
+                            log::warn!("从用量设置里拿掉删掉的提供商失败：{e}");
+                            None
+                        }
+                    }
+                } else {
+                    None
+                }
+            }
+            Err(e) => {
+                log::warn!("读设置失败，用量设置里的提供商没有跟上：{e}");
+                None
+            }
+        }
+    };
+    // 调度只看刷新档与菜单栏开关，`items` 变了不用告诉它（发 `Settings` 会按「改了设置」把 agent 也取一遍）
+    if let Some(usage) = pruned {
+        *lock(&shared.settings) = usage;
+    }
+    shared.handle.send(Command::Providers);
+    redraw(app);
 }
 
 /// 按当前状态与设置重画菜单栏（设置里关着时恢复成只有图标）。换了界面语言也调它（读数里有字）
@@ -238,6 +335,7 @@ pub fn usage_view(
         power,
         unix_now(),
         &shared.connect_state(),
+        shared.connect_prior().as_ref(),
     ))
 }
 
@@ -250,7 +348,8 @@ pub fn usage_settings(state: tauri::State<'_, AppState>) -> Result<UsageSettings
         .usage)
 }
 
-/// 存用量设置，调度与菜单栏立即生效
+/// 存用量设置，调度与菜单栏立即生效。菜单栏开关与选中的项先按 core 的规则理顺（见 `settle_menu_bar`），
+/// 界面存完重读视图拿到理顺后的值
 #[tauri::command]
 pub fn usage_set_settings(
     app: AppHandle,
@@ -264,7 +363,7 @@ pub fn usage_set_settings(
         .is_some_and(|items| items.len() > MAX_MENU_BAR_ITEMS)
     {
         return Err(sophia_core::tn!(
-            "usage.agents.maxMenuBar",
+            "usage.agents.maxShown",
             MAX_MENU_BAR_ITEMS
         ));
     }
@@ -275,6 +374,9 @@ pub fn usage_set_settings(
         .map_err(|e| crate::cmd_error::data_unread(e))?;
     // 旧版的 `agents` / `perAgent` 以盘上原文为准，原样写回（换回旧版本时照旧读得懂）
     settings.keep_legacy_keys(&all.usage);
+    // 一项都没选 = 关；关着时选上一项就打开；打开开关而一项都没选就选上第一项
+    let usage_state = lock(&shared.state).clone();
+    sophia_core::usage::format::settle_menu_bar(&usage_state, &all.usage, &mut settings);
     all.usage = settings.clone();
     state
         .store
@@ -304,29 +406,39 @@ pub async fn usage_refresh(
     Ok(())
 }
 
-/// 点「连接 Claude 用量」或失败后的「再试一次」（票 #208）。找不到 Claude Code、`allow_install` 为假时
-/// 返回 `needsInstall`（界面先问一句「安装 Claude Code？」，确认后带 `allow_install` 再调）；
-/// 已有一个连接在跑返回 `busy`。过程的每一步经 `usage-changed` 送达。Claude「需要重新登录」时
-/// 登录记录还在也走登录
+/// 点「登录 Claude Code」（#608，前身是票 #208 的「连接 Claude 用量」）：运行 `claude auth login`。
+/// 已有一个登录在跑返回 `busy`；找不到 Claude Code（刚被卸掉之类）返回 `notFound`，并让调度当场再认一次
+/// Claude（界面随之换成「没找到 Claude Code · 安装方法 ↗」）。过程的每一步经 `usage-changed` 送达
 #[tauri::command]
-pub async fn usage_connect(
-    shared: tauri::State<'_, UsageShared>,
-    allow_install: bool,
-) -> Result<ConnectStart, String> {
+pub async fn usage_connect(shared: tauri::State<'_, UsageShared>) -> Result<ConnectStart, String> {
     let Some(connector) = shared.connector.clone() else {
         // 用量只在 macOS 上有（`usage_view` 返回 None，界面不出这颗键），走不到这里
         return Err("usage is only available on macOS".into());
     };
-    let force_login = sophia_core::usage::connect::force_login(&lock(&shared.state));
-    let start = connector.start(allow_install, force_login);
-    if start == ConnectStart::Started {
-        log::info!("开始连接 Claude 用量（需要时安装：{allow_install}，重新登录：{force_login}）");
+    let start = connector.start();
+    match start {
+        ConnectStart::Started => log::info!("开始登录 Claude Code"),
+        ConnectStart::NotFound => {
+            let _ = shared
+                .handle
+                .retry(UsageSubject::Agent(AgentId::ClaudeCode))
+                .await;
+        }
+        ConnectStart::Busy => {}
     }
     Ok(start)
 }
 
-/// Sophia 退出（`RunEvent::Exit`）：给正在跑的连接发取消——正在装就结束安装脚本整组（SIGTERM，2 秒后
-/// SIGKILL），正在登录就结束登录——再等它收尾，最多 [`EXIT_WAIT`]。没在连接时立刻返回
+/// 看过「已登录为 邮箱」了：离开用量页、托盘收起时调（#608 画板 B1），之后那一行收起
+#[tauri::command]
+pub fn usage_connect_seen(shared: tauri::State<'_, UsageShared>) {
+    if let Some(connector) = &shared.connector {
+        connector.seen();
+    }
+}
+
+/// Sophia 退出（`RunEvent::Exit`）：给正在跑的登录发取消——结束登录进程整组（SIGTERM，2 秒后
+/// SIGKILL）——再等它收尾，最多 [`EXIT_WAIT`]。没在登录时立刻返回
 pub fn on_exit(app: &AppHandle) {
     let Some(shared) = app.try_state::<UsageShared>() else {
         return;
@@ -344,16 +456,16 @@ pub fn on_exit(app: &AppHandle) {
     }
     if connector.running() {
         log::warn!(
-            "退出时连接 Claude 用量没能在 {} 秒内收尾",
+            "退出时登录 Claude Code 没能在 {} 秒内收尾",
             EXIT_WAIT.as_secs()
         );
     }
 }
 
-/// 退出时等连接收尾的上限：比结束整组的 SIGTERM 宽限（2 秒）多 1 秒
+/// 退出时等登录收尾的上限：比结束整组的 SIGTERM 宽限（2 秒）多 1 秒
 const EXIT_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
 
-/// 等授权时点「取消」：结束登录，回到点之前的样子（安装中不可取消）
+/// 等授权时点「取消」：结束登录，回到点之前的样子
 #[tauri::command]
 pub fn usage_connect_cancel(shared: tauri::State<'_, UsageShared>) {
     if let Some(connector) = &shared.connector {
@@ -365,7 +477,9 @@ pub fn usage_connect_cancel(shared: tauri::State<'_, UsageShared>) {
 #[tauri::command]
 pub fn usage_connect_reopen(shared: tauri::State<'_, UsageShared>) -> Result<(), String> {
     match &shared.connector {
-        Some(connector) => connector.reopen().map_err(|e| e.to_string()),
+        Some(connector) => connector.reopen().map_err(|e| {
+            crate::cmd_error::failed(&e, &sophia_core::t!("usage.connect.reopenFailed"))
+        }),
         None => Ok(()),
     }
 }

@@ -60,22 +60,14 @@ export async function admin(req: Request, env: Env, now = Date.now()): Promise<R
   const tomorrow = utcDay(now + 86_400_000);
   const q = (sql: string, ...args: unknown[]) => env.DB.prepare(sql).bind(...args);
 
+  // 两层、各类异常的合计读写入时累加好的 daily_kind（见迁移 0002），不逐行拆 counts_json：
+  // 服务器版的查询是同步的，拆几十万行会卡住整个进程
   const [dau, layers, mau, latest, kinds, events] = await env.DB.batch<Row>([
     q("SELECT day, COUNT(*) AS n FROM daily WHERE day >= ?1 GROUP BY day ORDER BY day DESC", since),
-    q(
-      `SELECT d.day AS day, j.path AS layer, SUM(j.value) AS n
-       FROM daily d, json_tree(d.counts_json) j
-       WHERE d.day >= ?1 AND j.type = 'integer' GROUP BY d.day, j.path`,
-      since,
-    ),
+    q("SELECT day, layer, SUM(n) AS n FROM daily_kind WHERE day >= ?1 GROUP BY day, layer", since),
     q("SELECT COUNT(DISTINCT install_id) AS n FROM daily WHERE day >= ?1", since),
     q("SELECT MAX(day) AS day FROM daily WHERE day <= ?1", tomorrow),
-    q(
-      `SELECT substr(j.path, 3) AS layer, j.key AS kind, SUM(j.value) AS n
-       FROM daily d, json_tree(d.counts_json) j
-       WHERE d.day >= ?1 AND j.type = 'integer' GROUP BY j.path, j.key ORDER BY j.path DESC, n DESC`,
-      since,
-    ),
+    q("SELECT layer, kind, SUM(n) AS n FROM daily_kind WHERE day >= ?1 GROUP BY layer, kind ORDER BY layer DESC, n DESC", since),
     q(
       `SELECT signature, COUNT(*) AS n, COUNT(DISTINCT install_id) AS installs, MAX(at) AS last_at,
               (SELECT version FROM event x WHERE x.signature = e.signature ORDER BY x.at DESC LIMIT 1) AS version,
@@ -99,12 +91,12 @@ export async function admin(req: Request, env: Env, now = Date.now()): Promise<R
     : [{ results: [] as Row[] }, { results: [] as Row[] }];
   const latestTotal = byVersion.results.reduce((s, r) => s + Number(r.n), 0);
 
-  // 两层异常按天合计：json_tree 的 path 是 '$.self' / '$.external'
+  // 两层异常按天合计
   const layerByDay = new Map<string, { self: number; external: number }>();
   for (const r of layers.results) {
     const e = layerByDay.get(r.day as string) ?? { self: 0, external: 0 };
-    if (r.layer === "$.self") e.self += Number(r.n);
-    if (r.layer === "$.external") e.external += Number(r.n);
+    if (r.layer === "self") e.self += Number(r.n);
+    if (r.layer === "external") e.external += Number(r.n);
     layerByDay.set(r.day as string, e);
   }
   const layerName = (l: unknown) => (l === "self" ? "Sophia 自身" : l === "external" ? "外部原因" : String(l));

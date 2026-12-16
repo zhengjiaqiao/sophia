@@ -32,6 +32,9 @@ pub struct Entry {
     pub vendor: String,
     pub max_input_tokens: Option<u32>,
     pub supports_images: bool,
+    /// 列表明说支持思考强度：新建条目时写 `supportsReasoning: true`（WorkBuddy 据此勾「思考模式」、给强度选项）。
+    /// 只用于新条目；已有条目里这个勾是用户的，不改
+    pub supports_reasoning: bool,
 }
 
 /// 新加的一条（字段按这个顺序写出）
@@ -47,6 +50,8 @@ struct NewEntry<'a> {
     max_input_tokens: Option<u32>,
     supports_tool_call: bool,
     supports_images: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    supports_reasoning: bool,
 }
 
 /// 写进条目 `url` 的地址：WorkBuddy 要求写到 `/chat/completions` 的完整路径
@@ -177,8 +182,18 @@ pub fn hidden_by_allow_list(bytes: &[u8]) -> Result<bool, Error> {
     Ok(sophia_ids(bytes)?.iter().any(|id| !allowed.contains(id)))
 }
 
+/// [`plan`] 算出的新内容
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Planned {
+    pub bytes: Vec<u8>,
+    /// 写完之后的「`models` 成员是 Sophia 补的」（`WorkBuddyGatewaySettings::added_models`）：
+    /// 从没有 Sophia 条目写起时重新认定，别的时候照传入的
+    pub added_models: Option<bool>,
+}
+
 /// 把 models.json 带到「Sophia 的条目恰是 `entries`（按这个顺序）、都指着 `port` 上的路由、带着令牌 `token`」。
 /// `current`：文件现在的内容（不存在为 None；空白当不存在）。`entries` 为空＝拿掉 Sophia 的全部条目（退出、关掉）。
+/// `added_models`：上次记下的「`models` 成员是 Sophia 补的」，拿空了条目时据此决定切不切这个成员。
 /// 返回新内容；不用改为 None。读不懂（不是合法 JSON、有重复键、模型列表不是数组）→ 错，文件不动。
 /// 用户已经用了同一个 id 的（地址不是路由）那一条留给用户，Sophia 这条不加
 pub fn plan(
@@ -186,7 +201,8 @@ pub fn plan(
     entries: &[Entry],
     port: u16,
     token: &str,
-) -> Result<Option<Vec<u8>>, Error> {
+    added_models: Option<bool>,
+) -> Result<Option<Planned>, Error> {
     let original = current.filter(|bytes| {
         !jsonedit::strip_bom(bytes)
             .iter()
@@ -197,13 +213,27 @@ pub fn plan(
         None if entries.is_empty() => return Ok(None),
         None => b"[]\n".to_vec(),
     };
+    let mut inserted = false;
     let path = match locate(&bytes)? {
         Some(path) => path,
         None if entries.is_empty() => return Ok(None),
         None => {
             bytes = jsonedit::insert(&bytes, ROOT, &[("models", b"[]")], Layout::Pretty)?;
+            inserted = true;
             MODELS
         }
+    };
+    // 从没有 Sophia 条目写起：这次重新认定成员是不是 Sophia 补的；已经写着的照上次记下的
+    let added_models = if !entries.is_empty() && !slots(&bytes, path)?.iter().any(|s| s.sophia) {
+        Some(inserted)
+    } else {
+        added_models
+    };
+    let done = |bytes: Vec<u8>| {
+        (original != Some(bytes.as_slice())).then_some(Planned {
+            bytes,
+            added_models,
+        })
     };
     let url = router_url(port);
     let wanted = |id: &str| entries.iter().any(|entry| entry.id == id);
@@ -217,8 +247,21 @@ pub fn plan(
             _ => drop.push(slot.index),
         }
     }
+    let dropped = !drop.is_empty();
     for index in drop.into_iter().rev() {
         bytes = jsonedit::remove_item(&bytes, path, index)?;
+    }
+    // 全拿掉之后对象写法里只剩空的 `models`：是打开时 Sophia 补上的（文件原来没有这个成员）就一并切掉，
+    // 文件回到打开前的样子（2026-10-08 真机：开了再关，留下 `"models": []`）。用户自己写着 `"models": []` 的留着
+    // （#448）；旧版本写下、没有记号的（None）照旧切掉
+    if entries.is_empty()
+        && dropped
+        && added_models != Some(false)
+        && path == MODELS
+        && slots(&bytes, path)?.is_empty()
+    {
+        bytes = jsonedit::remove(&bytes, MODELS)?;
+        return Ok(done(bytes));
     }
 
     // 2. 新选的追加在末尾（id 已被用户占了的不加）
@@ -239,6 +282,7 @@ pub fn plan(
             max_input_tokens: entry.max_input_tokens,
             supports_tool_call: true,
             supports_images: entry.supports_images,
+            supports_reasoning: entry.supports_reasoning,
         })
         .collect();
     bytes = jsonedit::push(&bytes, path, &added)?;
@@ -291,7 +335,7 @@ pub fn plan(
         }
     }
 
-    Ok((original != Some(bytes.as_slice())).then_some(bytes))
+    Ok(done(bytes))
 }
 
 /// 一条已有的 Sophia 条目：地址、令牌换成现在的；名字还是 Sophia 起的才换。别的字段一律不动

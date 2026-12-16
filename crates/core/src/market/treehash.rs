@@ -106,6 +106,33 @@ pub fn content_sha(dir: &Path) -> io::Result<String> {
     tree_sha_by(dir, Skip::Ignored)
 }
 
+/// 内容指纹（`content_sha`）收进去的每个文件与软链接：相对路径（`/` 分隔）→ 大小（软链接是链接本身的大小）。
+/// 只读目录与元数据、不读文件内容。两处内容指纹相同时这份清单一定相同，所以比指纹之前先比它：对不上就不用读文件了
+pub fn content_sizes(dir: &Path) -> io::Result<BTreeMap<String, u64>> {
+    let mut sizes = BTreeMap::new();
+    sizes_in(dir, "", &mut sizes)?;
+    Ok(sizes)
+}
+
+fn sizes_in(dir: &Path, prefix: &str, sizes: &mut BTreeMap<String, u64>) -> io::Result<()> {
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if Skip::Ignored.skips(&name) {
+            continue;
+        }
+        let rel = format!("{prefix}{name}");
+        // 与 `hash_dir` 同样不跟随软链接；FIFO 之类两边都不收
+        let ty = entry.file_type()?;
+        if ty.is_dir() {
+            sizes_in(&entry.path(), &format!("{rel}/"), sizes)?;
+        } else if ty.is_symlink() || ty.is_file() {
+            sizes.insert(rel, entry.metadata()?.len());
+        }
+    }
+    Ok(())
+}
+
 /// 几种指纹一起算。杂项全排除的那种算不出（正文读不了）才算失败；另两种算不出记 None
 pub fn local_sha(dir: &Path) -> io::Result<LocalSha> {
     Ok(LocalSha {
@@ -353,6 +380,24 @@ mod tests {
         assert!(changed_files(&recorded, &recorded).is_empty());
     }
 
+    /// 文件清单与大小：内容一样的两份清单一样；多一个文件、某个文件长度变了就不一样（这时不用再算指纹）
+    #[test]
+    fn content_sizes_tell_apart_without_reading() {
+        let t = TempTree::new();
+        let a = t.skill("a/pdf");
+        let b = t.skill("b/pdf");
+        assert_eq!(content_sizes(&a).unwrap(), content_sizes(&b).unwrap());
+        assert_eq!(content_sha(&a).unwrap(), content_sha(&b).unwrap());
+
+        std::fs::write(b.join("SKILL.md"), "---\nname: pdf\n---\nlonger body\n").unwrap();
+        assert_ne!(content_sizes(&a).unwrap(), content_sizes(&b).unwrap());
+
+        let c = t.skill("c/pdf");
+        t.dir("c/pdf/scripts");
+        std::fs::write(c.join("scripts/run.py"), "").unwrap();
+        assert_ne!(content_sizes(&a).unwrap(), content_sizes(&c).unwrap());
+    }
+
     /// 排除名单（#108）：Finder 留下的 `.DS_Store`、脚本跑出来的 `__pycache__` / `*.pyc`、嵌套的 `.git`
     /// 等加上去，内容指纹不变，且就等于加之前按 git 原样算的 tree SHA（记下的、远端的都是这一种）；
     /// 大小写不论；只剩杂项的子目录整个不记；名字只是像的照算；改正文才变
@@ -365,6 +410,7 @@ mod tests {
         std::fs::write(d.join("scripts/run.py"), "print(1)\n").unwrap();
         let before = tree_sha(&d).unwrap();
         assert_eq!(content_sha(&d).unwrap(), before);
+        let sizes = content_sizes(&d).unwrap();
 
         std::fs::write(d.join(".DS_Store"), "finder").unwrap();
         std::fs::write(d.join("scripts/.DS_Store"), "finder").unwrap();
@@ -391,6 +437,7 @@ mod tests {
 
         assert_ne!(tree_sha(&d).unwrap(), before, "git 原样算的会变");
         assert_eq!(content_sha(&d).unwrap(), before);
+        assert_eq!(content_sizes(&d).unwrap(), sizes, "清单同样不算杂项");
         // `.gitignore` 有无不影响
         std::fs::remove_file(d.join(".gitignore")).unwrap();
         assert_eq!(content_sha(&d).unwrap(), before);

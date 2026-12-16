@@ -1,8 +1,9 @@
 import { useId } from "react";
 import { t } from "./i18n.ts";
 import type { ProviderPreset } from "./types.ts";
-import { filterPresets, firstPick, presetHost, presetSupported } from "./presetView.ts";
-import { Tag, TextField, Tooltip } from "./ui/index.ts";
+import { enterPick, filterPresets, presetHost, presetSupported } from "./presetView.ts";
+import { providerIconId } from "./providerBrand.ts";
+import { AgentIcon, Tag, TextField, Tooltip } from "./ui/index.ts";
 
 /// 加一家的第一步「选预设」（spec S1，画板 SvjEZCgBMgWqe666nJGXR7 第一张；2026-10-05 产品负责人：不分国内海外，
 /// 一列到底；`自定义地址…` 固定在框底不随名单滚动）。旧的按 agent 的网关表单与全局模型提供商的添加表单共用，
@@ -12,8 +13,6 @@ export function PresetPicker({
   query,
   onQuery,
   onPick,
-  onCustom,
-  label,
   search,
   empty,
 }: {
@@ -22,11 +21,8 @@ export function PresetPicker({
   onQuery: (next: string) => void;
   /// 选了一家能用的
   onPick: (preset: ProviderPreset) => void;
-  /// `自定义地址…`
-  onCustom: () => void;
-  /// 字段标签（`服务商` / `提供商`）
-  label: string;
-  /// 搜索框占位
+  /// 搜索框占位，也是它的读屏名（`搜索提供商`）：这一步不另写「提供商」标签——标题已写「添加模型提供商」、
+  /// 占位也说了，三遍重复（2026-10-08 产品负责人，画板 v65）
   search: string;
   /// 搜不到时的一句
   empty: string;
@@ -35,13 +31,10 @@ export function PresetPicker({
   const shown = filterPresets(presets, query);
   return (
     <div className="gw-form__field">
-      <label className="gw-form__label gw-form__label--top" id={`${fieldId}-preset-label`}>
-        {label}
-      </label>
       <div className="gw-preset">
         <TextField
           id={`${fieldId}-preset`}
-          labelledBy={`${fieldId}-preset-label`}
+          label={search}
           value={query}
           autoFocus
           search
@@ -50,8 +43,10 @@ export function PresetPicker({
           onChange={onQuery}
           onKeyDown={(event) => {
             if (event.key !== "Enter") return;
-            const first = firstPick(shown);
-            if (first !== null) onPick(first);
+            // 输入法正在选字时的回车是上屏，不是选这一家
+            if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+            const only = enterPick(shown);
+            if (only !== null) onPick(only);
           }}
         />
         <div className="gw-preset__box">
@@ -73,6 +68,7 @@ export function PresetPicker({
                     }
                     onClick={() => supported && onPick(p)}
                   >
+                    <AgentIcon id={providerIconId(p.id, presetHost(p))} name={p.name} />
                     <span className="gw-preset__name">
                       {p.name}
                       <span className="gw-preset__host">
@@ -88,18 +84,14 @@ export function PresetPicker({
                 return supported ? (
                   item
                 ) : (
-                  <Tooltip key={p.id} content={t("models.preset.unsupportedTip")}>
+                  // fit="grow"：提示框那一层撑满一行、随框收窄，名字照样截断——默认按内容定宽，比框宽时整张名单能左右滑
+                  // （2026-10-08 真机）
+                  <Tooltip key={p.id} content={t("models.preset.unsupportedTip")} fit="grow">
                     {item}
                   </Tooltip>
                 );
               })
             )}
-          </div>
-          {/* 固定在框底、不随名单滚动 */}
-          <div className="gw-preset__foot">
-            <button type="button" className="gw-preset__item" onClick={onCustom}>
-              <span className="gw-preset__name">{t("models.preset.custom")}</span>
-            </button>
           </div>
         </div>
       </div>

@@ -25,7 +25,6 @@ import { Mono, PushedPage, Tooltip } from "../ui/index.ts";
 import type { InstalledNotice } from "./InstalledToast.tsx";
 import {
   AgentChecks,
-  claudeScopeChoice,
   FieldsBlock,
   InstallBlock,
   InstallFooter,
@@ -35,14 +34,15 @@ import {
   PlaceBlock,
 } from "./InstallParts.tsx";
 import { useInstallFrame, type InstallPageBase } from "./InstallPage.tsx";
+import { needsDocker } from "./discoverView.ts";
 import { connectionParts, installLabel, mcpOrigin } from "./installView.ts";
 import { marketService } from "./service.ts";
 import { useMcpInstall } from "./useInstall.ts";
 
 export interface McpInstallPageProps extends InstallPageBase {
-  /// 精选或官方目录的一项
+  /// 榜单或搜索结果的一项
   entry: McpCatalogEntry;
-  /// 加上了（至少一处）：报告 + 右下那一窗（`✓ 已加到 [图标…] brave-search` + `撤销`）
+  /// 加上了（至少一处）：报告 + 底部居中那一窗（`✓ 已加到 [图标…] brave-search` + `撤销`）
   onDone: (report: McpReport, notice: InstalledNotice) => void;
 }
 
@@ -65,7 +65,7 @@ export function McpInstallPage(props: McpInstallPageProps) {
     agents: props.agents,
     shown: props.shown,
   });
-  // 「同时加进 .gitignore」：有「要填的」时放在那一块最后，没有时放在「给谁用」最后
+  // 「不随仓库提交」：有「要填的」时放在那一块最后，没有时放在「给谁用」最后
   const gitignore =
     state.keyHint !== null || state.keyTracked !== null ? (
       <KeyHintBlock
@@ -95,6 +95,8 @@ export function McpInstallPage(props: McpInstallPageProps) {
       host={props.host ?? FACE}
       covers={props.covers ?? FACE_SCROLL}
       escape={props.escape}
+      returnFocus={props.returnFocus}
+      returnFirst={props.returnFirst}
       footer={
         <InstallFooter
           label={installLabel(1)}
@@ -130,6 +132,8 @@ export function McpInstallPage(props: McpInstallPageProps) {
             <span>{connection.kind}</span>
           </Tooltip>
           {entry.signIn ? <>&nbsp;·&nbsp;{signInNote()}</> : null}
+          {/* 用 Docker 跑的（Registry 里 `oci` 包）：先装好 Docker 才跑得起来（#695） */}
+          {needsDocker(entry.definition) ? <>&nbsp;·&nbsp;{t("market.mcp.dockerNote")}</> : null}
         </p>
         <PlaceBlock places={props.places} value={state.location} onChange={state.setLocation} />
         <InstallBlock label={t("market.install.blockWho")}>
@@ -138,12 +142,6 @@ export function McpInstallPage(props: McpInstallPageProps) {
             checked={state.checked}
             onToggle={state.toggle}
             viewOf={state.viewOf}
-            claudeScope={claudeScopeChoice(
-              props.places,
-              state.location,
-              state.claudeScope,
-              state.setClaudeScope,
-            )}
           />
           {entry.fields.length === 0 ? gitignore : null}
         </InstallBlock>

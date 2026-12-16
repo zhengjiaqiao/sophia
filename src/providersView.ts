@@ -1,14 +1,8 @@
 import { listText, t, tn } from "./i18n.ts";
-import type {
-  ProviderAdded,
-  ProviderDefaultRule,
-  ProviderModelRow,
-  ProviderPreset,
-  ProviderRow,
-} from "./types.ts";
+import type { ProviderAdded, ProviderPreset, ProviderRow } from "./types.ts";
 
-/// 全局模型提供商页的纯逻辑（#252，ADR 0003，画板第 3 屏）：行上的一行字、加完的提示条、「启用模型」浮层顶上那一句、
-/// 名称规则、删除与取消启用的确认。组件只画，不自己拼句子
+/// 全局模型提供商页的纯逻辑（#252，ADR 0003；2026-10-08 起只管连接）：行上的一行字、加完的提示条、
+/// 名称规则、删除的确认、拿不到列表的灰面板。组件只画，不自己拼句子
 
 /// 地址去掉协议头与末尾斜杠（`api.moonshot.cn/v1`）
 export function displayAddress(url: string): string {
@@ -17,54 +11,62 @@ export function displayAddress(url: string): string {
 
 const HAN = /\p{Script=Han}/u;
 
-/// 句中的提供商名：带汉字的加「」（`已加上「我的中转」`），拉丁名与汉字之间留空格（`已加上 Kimi`）
-function named(
-  key: Parameters<typeof t>[0],
-  name: string,
-  params: Record<string, string | number> = {},
-) {
-  // 加了「」的不再按中西文补空格（引号本身就隔开了）
-  if (HAN.test(name)) return t(key, { ...params, name: t("models.providers.cjkName", { name }) });
-  return t(key, { ...params, name });
+/// 提供商行的第二行：`地址 · 获取到 N 个模型`；正在获取（`fetching`）时 `地址 · 正在获取模型`；
+/// 获取失败（`failed`）时只写地址——密钥无效的由页面在后面接 `! 密钥无效`，别的原因下面那块灰面板说，
+/// 不再挂上一次的旧数（画板「提供商列表」）
+export function providerSubline(row: ProviderRow, fetching = false, failed = false): string {
+  if (fetching) return `${displayAddress(row.baseUrl)} · ${t("models.providers.fetching")}`;
+  if (failed) return displayAddress(row.baseUrl);
+  return `${displayAddress(row.baseUrl)} · ${tn("models.providers.fetched", row.total)}`;
 }
 
-/// 提供商行的第二行：`地址 · 已启用 N / 总数（推荐）· 3 个 agent`；超过 20 个一个没开时接 `模型太多，挑几个常用的`
-export function providerSubline(row: ProviderRow): string {
-  let count = t("models.providers.enabledCount", { enabled: row.enabled, total: row.total });
-  if (row.defaultRule === "recommended") count += t("models.providers.recommendedMark");
-  const parts = [displayAddress(row.baseUrl), count];
-  if (row.agents.length > 0) parts.push(tn("models.providers.agents", row.agents.length));
-  if (row.defaultRule === "tooMany" && row.enabled === 0) parts.push(t("models.providers.tooMany"));
-  // 全角括号后面不再空一格（`（推荐）· 3 个 agent`）
-  return parts.join(" · ").replace(/([\uff09\u300d]) ·/g, "$1·");
+/// 加完一家的提示条（R2）：`已加上 Kimi，获取到 4 个模型`；没拿到列表（`total` 为 null）只说 `已加上 Kimi`
+export function addedLead(added: Pick<ProviderAdded, "name">, total: number | null): string {
+  const name = HAN.test(added.name)
+    ? t("models.providers.cjkName", { name: added.name })
+    : added.name;
+  if (total === null) return t("models.providers.added", { name });
+  return tn("models.providers.addedFetched", total, { name });
 }
 
-/// 停在「N 个 agent」上的那句：是哪几个；没有 agent 选它为 null
-export function providerAgentsTip(
+/// 这一行获取失败了没有：上次获取失败（后端记在那一行上），或刚才这一下失败了
+export function fetchFailed(row: ProviderRow, justFailed: boolean): boolean {
+  return justFailed || row.unreachable !== null;
+}
+
+/// 获取失败那块灰面板「!」里的原文：后端记下的优先（改完密钥保存后它已是新的一次，#447 U07-03），
+/// 没有时用刚才这一下拿到的，再没有用后端那一句
+export function fetchDetail(row: ProviderRow, justFailed?: string): string | undefined {
+  return row.unreachableDetail ?? justFailed ?? row.unreachable ?? undefined;
+}
+
+/// 要不要接「无法从这个地址获取模型列表」那块灰面板：获取失败、且不是密钥无效——密钥无效只在第二行地址后面
+/// 写 `! 密钥无效`，不起面板、不放键，行尾的铅笔就是去改密钥的地方（2026-10-08 产品负责人，画板 v66）
+export function fetchPanel(row: ProviderRow, justFailed: boolean): boolean {
+  return fetchFailed(row, justFailed) && !row.keyInvalid;
+}
+
+/// 第二行地址后面接的密钥问题（`· ! 密钥无效`，DESIGN「模型提供商页」）：没有密钥、密钥读不出、密钥无效，
+/// 都接在这里，写法同 `! 密钥无效`——不起面板、不放键，行尾的铅笔就是去改密钥的地方（#472 Q2，取代「灰面板 + 编辑」）。
+/// `!` 里的原文：读不出时是系统原文，无效时是那次请求的原文。正在获取时不说无效（结果马上就变）；没有问题为 null
+export function keyProblem(
   row: ProviderRow,
-  nameOf: (agent: string) => string,
-): string | null {
-  if (row.agents.length === 0) return null;
-  return t("models.providers.agentsTip", { agents: listText(row.agents.map(nameOf)) });
-}
-
-/// 加完一家的提示条（画板第 9 屏 ⑥）：`已启用 2 个模型`（只说这一句，2026-10-08 起不再接加到了哪几家）；一个没启用时
-/// `已加上 OpenRouter`。启用哪些在弹窗里当场看过了，不再复述用了哪条规则、也不再另开「启用模型」
-export function addedLead(added: ProviderAdded): string {
-  if (added.enabled > 0) return tn("models.providers.addedEnabled", added.enabled);
-  return named("models.providers.added", added.name);
+  fetching = false,
+): { text: string; detail: string | null } | null {
+  if (row.key === "missing") return { text: t("models.gateway.noKey"), detail: null };
+  if (row.key === "unreadable") {
+    return {
+      text: row.keyProblem ?? t("models.gateway.keyUnreadable"),
+      detail: row.keyProblemDetail,
+    };
+  }
+  if (row.keyInvalid && !fetching) {
+    return { text: t("models.providers.keyInvalid"), detail: row.unreachableDetail };
+  }
+  return null;
 }
 
 // ===== 添加 / 编辑弹窗（画板第 9 屏） =====
-
-/// 保存失败的原因是不是上面「拉不到模型列表」那块已经说过的那一句（同一份地址与密钥再拉一次，失败原因一样）：
-/// 是就不再另出一块，同一原因只说一处（走查 2026-10-08）
-export function saveErrorRepeats(
-  preview: { status: string; message?: string } | null,
-  error: { message: string },
-): boolean {
-  return preview?.status === "failed" && preview.message === error.message;
-}
 
 /// 弹窗里填的三项
 export interface ProviderDraft {
@@ -132,68 +134,6 @@ export function saveBlocked(input: {
   return keyShapeText(input.key) ?? input.taken;
 }
 
-/// 拉不拉列表、拉哪一份：地址与密钥都填了、密钥像密钥才拉；两者（去首尾空白）一变就是另一份，旧的那份回来也不用
-export function previewKey(baseUrl: string, key: string): string | null {
-  const url = baseUrl.trim();
-  const secret = key.trim();
-  if (url === "" || secret === "" || keyShapeText(secret) !== null) return null;
-  return `${url}\n${secret}`;
-}
-
-/// 勾上追加到末尾、取消拿掉；已经是那个状态就原样
-export function toggleChosen(chosen: readonly string[], id: string, on: boolean): string[] {
-  if (on) return chosen.includes(id) ? [...chosen] : [...chosen, id];
-  return chosen.filter((c) => c !== id);
-}
-
-/// 「启用的模型」下那一句：还是默认那几个时照三种情况说（`按推荐启用了 2 个` / `12 个都启用了` /
-/// `模型太多，默认一个都没启用，挑几个常用的`）；改过只说现在启用了几个
-export function dialogRuleText(
-  preview: { rule: ProviderDefaultRule; enabled: readonly string[] },
-  chosen: readonly string[],
-): string {
-  const unchanged =
-    chosen.length === preview.enabled.length && chosen.every((id) => preview.enabled.includes(id));
-  if (!unchanged) return tn("models.providers.dialogChosen", chosen.length);
-  switch (preview.rule) {
-    case "recommended":
-      return tn("models.providers.dialogRecommended", chosen.length);
-    case "all":
-      return tn("models.providers.dialogAll", chosen.length);
-    case "tooMany":
-      return t("models.providers.dialogTooMany");
-  }
-}
-
-/// 「启用模型」浮层顶上那一句：写明默认用了哪条规则；用户改过之后只说关掉的后果
-export function enableHeadNote(row: ProviderRow): string {
-  switch (row.defaultRule) {
-    case "recommended":
-      return named("models.providers.headRecommended", row.name, { enabled: row.enabled });
-    case "all":
-      return t("models.providers.headAll", { enabled: row.enabled });
-    case "tooMany":
-      return t("models.providers.headTooMany");
-    default:
-      return t("models.providers.headPlain");
-  }
-}
-
-/// 浮层与添加弹窗搜索框的占位：`搜索 Kimi 的 98 个对话模型`
-export function searchPlaceholder(row: Pick<ProviderRow, "name" | "total">): string {
-  return named("models.providers.search", row.name, { total: row.total });
-}
-
-/// 浮层与添加弹窗的搜索：按 id 与显示名，不分大小写；空串＝全部
-export function filterProviderModels<T extends { id: string; displayName?: string | null }>(
-  models: T[],
-  query: string,
-): T[] {
-  const q = query.trim().toLowerCase();
-  if (q === "") return models;
-  return models.filter((m) => [m.id, m.displayName ?? ""].some((s) => s.toLowerCase().includes(q)));
-}
-
 /// 名称为空时的默认名称：地址的主体（主机名去掉 `api.` / `www.` 后的第一段，IP 原样）。
 /// 只给占位与提前查同名用；真正的名字由后端定（core `model_providers::default_name`，同一规则）
 export function defaultNameFor(url: string): string | null {
@@ -243,19 +183,9 @@ export function removeConfirm(
     title: t("models.providers.removeTitle", { name: row.name }),
     body:
       row.agents.length > 0
-        ? t("models.providers.removeBodyUsed", { agents: listText(row.agents.map(nameOf)) })
+        ? tn("models.providers.removeBodyUsed", row.agents.length, {
+            agents: listText(row.agents.map(nameOf)),
+          })
         : t("models.providers.removeBody"),
-  };
-}
-
-/// 取消启用一个模型：有 agent 选了它才确认（点名是哪几个）；没有为 null，直接取消
-export function disableConfirm(
-  model: ProviderModelRow,
-  nameOf: (agent: string) => string,
-): { title: string; body: string } | null {
-  if (model.agents.length === 0) return null;
-  return {
-    title: t("models.providers.disableTitle", { model: model.id }),
-    body: t("models.providers.disableBody", { agents: listText(model.agents.map(nameOf)) }),
   };
 }

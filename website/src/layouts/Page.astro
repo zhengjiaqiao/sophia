@@ -5,7 +5,7 @@ import favicon from "../../../assets/logo/mark.svg";
 import { SITE } from "../site.config.ts";
 import { t, type Lang } from "../i18n.ts";
 import { homeRedirect } from "../lib/homeRedirect.ts";
-import { LANG_COOKIE } from "../lib/langs.ts";
+import { LANG_COOKIE, shareImageOf } from "../lib/langs.ts";
 import Header from "../components/Header.astro";
 import Hero from "../components/Hero.astro";
 import ModelSection from "../components/ModelSection.astro";
@@ -39,6 +39,16 @@ const redirect =
     {SITE.langs.map((l) => <link rel="alternate" hreflang={l.hreflang} href={abs(l.path)} />)}
     <link rel="alternate" hreflang="x-default" href={abs("/")} />
     <link rel="icon" type="image/svg+xml" href={favicon.src} />
+    <!-- 分享卡（#189）：每种语言一张首屏短片的静止帧，1200 × 630，scripts/share-images.ts 生成 -->
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="Sophia" />
+    <meta property="og:title" content={t(lang, "meta.title")} />
+    <meta property="og:description" content={t(lang, "meta.description")} />
+    <meta property="og:url" content={abs(here.path)} />
+    <meta property="og:image" content={abs(shareImageOf(lang))} />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta name="twitter:card" content="summary_large_image" />
   </head>
   <body>
     <div class="site" id="top">

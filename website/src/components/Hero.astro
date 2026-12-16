@@ -1,9 +1,9 @@
 ---
-// 首屏（R6）：左文右短片，页面宽 ≤ 980px 上下叠放；主键下 Apple 芯片版，小字「Intel 版」下 x64。短片见 Film.astro
+// 首屏（R6）：左文右短片，页面宽 ≤ 980px 上下叠放；主键下 Apple 芯片版，小字「Intel 版」下 x64。短片见 HeroFilm.astro（#456）
 import { SITE } from "../site.config.ts";
 import { t, type Lang } from "../i18n.ts";
 import AppleGlyph from "./AppleGlyph.astro";
-import Film from "./Film.astro";
+import HeroFilm from "./HeroFilm.astro";
 
 interface Props {
   lang: Lang;
@@ -30,17 +30,18 @@ const { lang } = Astro.props;
         <span class="cta__alt">{t(lang, "hero.free")} <a href={SITE.downloadHref.x64}>{t(lang, "hero.intel")}</a></span>
       </div>
     </div>
-    <Film lang={lang} />
+    <HeroFilm lang={lang} />
   </div>
 </section>
 
 <style>
   .hero {
-    padding-block: clamp(40px, 5cqi, 80px) 32px;
+    padding-block: clamp(40px, 5cqi, 80px) var(--mk-section);
   }
+  /* 左文 0.85、右短片 1.15（#456 原型：短片舞台比功能区高一档，多给它一点宽） */
   .hero__grid {
     display: grid;
-    grid-template-columns: minmax(0, 0.95fr) minmax(0, 1.15fr);
+    grid-template-columns: minmax(0, 0.85fr) minmax(0, 1.15fr);
     gap: clamp(28px, 4cqi, 56px);
     align-items: center;
   }
@@ -48,11 +49,17 @@ const { lang } = Astro.props;
     .hero__grid {
       grid-template-columns: minmax(0, 1fr);
     }
+    .hero__grid > :global(.hf) {
+      width: min(100%, 640px);
+      justify-self: center;
+    }
   }
   .hero h1 {
     /* 两栏时左栏窄，比 --mk-hero 小一档；画板是 4cqi，实测 1280 宽时第二行放不下会变三行，取 3.8cqi、上限 48px、下限 31px 保住「任何宽度两行」（R6，实测三种语言 360–1440 都是两行） */
-    font: 600 clamp(31px, 3.8cqi, 48px) / 1.18 var(--font-cjk);
+    font: 600 clamp(31px, 3.8cqi, 48px) / 1.18 var(--font-ui);
     letter-spacing: -0.025em;
+    /* 字族同原型（Barlow + 苹方）：只用苹方时西文字形更宽，zh 在 ≥1280 与 110% 缩放下第二行会折成三行；汉字之间不折 */
+    word-break: keep-all;
     margin: 0;
   }
   /* 任何宽度下标题都是两行；第二行退一档灰 */

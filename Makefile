@@ -1,17 +1,10 @@
 SHELL := /bin/bash
-.PHONY: test test-core test-gateway test-app test-web test-site build-site test-server test-public lint lint-public build-web dev build dev-weiboap build-weiboap format
-
-# 不加任何 feature 的默认构建就是公开版。内部版（微博 WeiboAP 适配）一律显式加
-# 这个 feature：漏加只会少一个 harness，立刻能发现；反过来用 --no-default-features
-# 关内部特性，漏加就是把内部路径发出去，收不回来。
-WEIBOAP := --features sophia-core/weiboap,sophia/weiboap
+.PHONY: hooks test test-core test-gateway test-app test-web test-site build-site deploy-site test-server lint build-web dev build format
 
 test: test-core test-gateway test-app lint build-web test-web test-site build-site
 
-# 两种组合都要能编译、能跑
 test-core:
 	cargo test -p sophia-core
-	cargo test -p sophia-core --features weiboap
 
 test-gateway:
 	cargo test -p sophia-gateway
@@ -19,7 +12,6 @@ test-gateway:
 # 应用壳里的纯逻辑（菜单栏面板的定位等）；不启动窗口
 test-app:
 	cargo test -p sophia --lib
-	cargo test -p sophia --lib --features weiboap
 
 test-web:
 	node --test tests/*.test.ts
@@ -36,21 +28,26 @@ test-site: website/node_modules
 build-site: website/node_modules
 	cd website && ASTRO_TELEMETRY_DISABLED=1 npm run typecheck && ASTRO_TELEMETRY_DISABLED=1 npm run build && node scripts/check-site.ts
 
-# 接收服务（server/，Cloudflare Worker）：本地 workerd + D1 跑测试，不连 Cloudflare。不在 make test 里
+# 官网发布（#187）：正式地址构建，发到阿里云服务器与 Cloudflare Pages 两份，再核对两边一致。维护者本机跑，见 docs/website-hosting.md
+deploy-site:
+	website/deploy/deploy.sh publish
+
+# 接收服务（server/）：同一批测试跑两遍——Worker 那一遍在本地 workerd + D1（旧版本还发 workers.dev），
+# 服务器那一遍在 Node + SQLite 文件（ADR 0006），再打一次服务器版的包。不连 Cloudflare、不连服务器。不在 make test 里
 test-server:
-	cd server && npm ci && npx tsc --noEmit && npx vitest run
+	cd server && npm ci && npx tsc --noEmit && npx vitest run && npx vitest run --config vitest.node.config.ts && npm run --silent build:node
 
-# 只跑公开版组合：发布公开版之前的把关，也是 CI 默认作业跑的东西
-test-public: lint-public
-	cargo test -p sophia-core
-
-lint: lint-public
-	cargo clippy --workspace --all-targets $(WEIBOAP) -- -D warnings
-
-lint-public:
+lint:
+	cargo fmt --all -- --check
 	cargo clippy --workspace --all-targets -- -D warnings
 	node scripts/lint-ui.mjs
 	node scripts/lint-shell.mjs
+	npx eslint --max-warnings 0 src
+
+# 提交前的快检（.githooks/pre-commit）：只跑几秒内跑得完的，完整的 make test 留到开 PR 前。
+# 装上：make hooks（git config core.hooksPath .githooks，所有 worktree 共用这一份设置）
+hooks:
+	git config core.hooksPath .githooks
 
 build-web:
 	npm run build
@@ -59,19 +56,16 @@ build-web:
 # （spec 2026-10-03-gateway-in-app 设计 §1）。正式打包（.github/workflows/release.yml）不带它
 DEV_CONFIG := --config src-tauri/tauri.dev.conf.json
 
+# 调试版的上报与反馈发到测试用的接收服务（服务器上的 api-test 实例，与线上分库，server/README.md「测试环境」）。地址只放在维护者本机的
+# ~/.config/sophia/test-report-url，不进仓库：公开仓库里自己编译的拿不到，照旧什么都不发
+TEST_REPORT_URL := $(shell cat $(HOME)/.config/sophia/test-report-url 2>/dev/null)
+
 dev:
-	npm run tauri dev -- $(DEV_CONFIG)
+	SOPHIA_TEST_REPORT_URL=$(TEST_REPORT_URL) npm run tauri dev -- $(DEV_CONFIG)
 
 build:
-	npm run tauri build -- --debug $(DEV_CONFIG)
-
-# 内部版：带 WeiboAP 适配
-dev-weiboap:
-	npm run tauri dev -- $(DEV_CONFIG) $(WEIBOAP)
-
-build-weiboap:
-	npm run tauri build -- --debug $(DEV_CONFIG) $(WEIBOAP)
+	SOPHIA_TEST_REPORT_URL=$(TEST_REPORT_URL) npm run tauri build -- --debug $(DEV_CONFIG)
 
 format:
 	cargo fmt --all
-	npx --no-install prettier --write "src/**/*.{ts,tsx,css}"
+	npx --no-install prettier --write "src/**/*.{ts,tsx,css}" "website/src/**/*.{ts,css}" "website/tests/**/*.ts"

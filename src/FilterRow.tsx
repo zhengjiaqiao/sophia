@@ -1,9 +1,10 @@
 /// 位置页（SKILLS / MCP）的页面头左端与筛选行（spec 2026-09-27-skill-mcp-market R1 R2；DESIGN「位置页 › 页面头」
-/// 「筛选行」「更多 列表」）：
+/// 「筛选行」「末位」）：
 /// - 页面头左端的滑槽 `我的 ｜ 发现`（`FaceTabs`），两页各记各的，状态归壳（shell/nav.ts）；
-/// - `我的` 下页面头下 10 的一行（`FilterRow`）：左 `位置` 胶囊（`全部` `用户级` + 最近活跃的项目 + `更多 ▾`），
-///   右端 `来源：全部 ▾` 下拉（`SourcePicker`，状态归各页，`useSourceFilter`）。这一行不折行。
-/// 带业务状态（项目列表、排序记忆），所以是页面层组件，不进 `src/ui`（DESIGN「不进组件库、在页面层合并的」）。
+/// - `我的` 下页面头下 10 的一行（`FilterRow`）：左 `生效范围` 胶囊（`全部` `用户级` + 最近活跃的项目 + 末位），
+///   右端 `存放位置：全部 ▾` 下拉（`SourcePicker`，状态归各页，`useSourceFilter`）；Skills 页在它左边还有
+///   `来源：全部 ▾`（`FromPicker`，`useFromFilter`，#692）。这一行不折行。
+/// 带业务状态（项目列表、各位置的个数），所以是页面层组件，不进 `src/ui`（DESIGN「不进组件库、在页面层合并的」）。
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { KeyboardEvent, ReactNode } from "react";
 import {
@@ -12,29 +13,43 @@ import {
   FloatingLayer,
   IconChevronDown,
   Menu,
+  MenuChip,
   MenuItem,
   MenuSeparator,
   Mono,
-  SectionLabel,
+  SlotChip,
   Tabs,
   TextField,
+  TipLines,
   Tooltip,
 } from "./ui/index.ts";
-import { isProjectKey, type Face, type Location } from "./shell/nav.ts";
+import { isProjectKey, type Face, type Location, type ProjectKey } from "./shell/nav.ts";
 import {
   MAX_CHIPS,
   chipProjects,
+  dupNotes,
   fitChips,
-  matchProject,
+  listProjects,
+  listSearchable,
   measuredProjects,
+  trackSlot,
   resolveSource,
+  slotView,
   sourceOptions,
   type ScopeProject,
   type SourceOption,
 } from "./scopeView.ts";
-import { PROJECT_SORTS, type ProjectSort } from "./sidebarProjects.ts";
+import {
+  UNKNOWN_FROM,
+  fromKey,
+  fromOptions,
+  fromSearchable,
+  matchFrom,
+  resolveFrom,
+  type FromOption,
+} from "./skillFromView.ts";
+import type { SkillFrom } from "./types.ts";
 import { t, tn } from "./i18n.ts";
-import { shortPath } from "./pathText.ts";
 import "./FilterRow.css";
 
 const faces = (): ReadonlyArray<{ id: Face; label: string }> => [
@@ -49,82 +64,83 @@ export function FaceTabs({ value, onChange }: { value: Face; onChange: (face: Fa
   );
 }
 
-/// 胶囊与右端 `来源` 下拉之间至少留这么宽（同 FilterRow.css 的 `gap`）
-const SOURCE_GAP = 16;
-
 export interface FilterRowProps {
-  /// 按最近活跃排好的项目（位置胶囊取前几个）
+  /// 按最近活跃排好的项目（前面的胶囊取前几个，其余收进末位；⌘P 列全部）
   recent: ReadonlyArray<ScopeProject>;
-  /// 按用户选的排序排好的项目（「更多」列表用）
-  sorted: ReadonlyArray<ScopeProject>;
   location: Location;
   onLocation: (location: Location) => void;
-  sort: ProjectSort;
-  onSort: (sort: ProjectSort) => void;
-  /// 「更多」列表开没开（状态归壳：应用菜单「切换项目…」⌘P 也开它）
-  listOpen: boolean;
-  /// ⌘P 第几次：列表已开着时再按，焦点回到搜索框
-  listFocus: number;
-  onListOpen: (open: boolean) => void;
-  /// 右端：这一页的 `来源` 下拉（`useSourceFilter().picker`）
+  /// 末位记住的项目（#671，状态归壳、跟落点一起存）；不给（安装页）由筛选行自己记，关了就忘
+  slot?: ProjectKey | null;
+  /// 选中的项目收在末位时报上来记住
+  onSlot?: (slot: ProjectKey | null) => void;
+  /// ⌘P「切换项目…」的单子开没开（状态归壳：⌘P 在 `发现` 时先回到 `我的`，筛选行那一刻才出现）；不给就没有（安装页）
+  listOpen?: boolean;
+  /// ⌘P 第几次：单子已开着时再按，焦点回到搜索框
+  listFocus?: number;
+  onListOpen?: (open: boolean) => void;
+  /// 右端：这一页的 `存放位置` 下拉（`useSourceFilter().picker`）
   source?: ReactNode;
   /// 有没有 `全部`（默认有）。安装页的 `位置` 去掉它：装只能装到一个位置（spec R9）
   all?: boolean;
-  /// 行首标签（默认 `位置`）；null＝不画（安装页：上面已有同名的区块小标）
+  /// 行首标签（默认 `生效范围`）；null＝不画（安装页：上面已有同名的节名）
   rowLabel?: string | null;
   /// 悬停项目片的提示框写什么（默认项目的完整路径；安装页写这个位置的完整落点）
   tipOf?: (project: ScopeProject) => string;
+  /// 单子每一项行尾的个数（这一页在这个位置有几行，在当前存放位置筛选下数）；不给就不写（安装页）
+  countOf?: (location: Location) => number;
+  /// 末位单子末尾的 `添加项目…`；不给就没有这一项（安装页）
+  onAddProject?: () => void;
 }
 
-/// 表格上方那一行：`位置` + `全部` `用户级` + 项目 + `更多 ▾` ……… `来源：全部 ▾`。
-/// 位置单选，任何时候都有一颗亮着。项目片至多 6 个，这一行放不下时提前收进 `更多`（在隐藏的量尺里量真实的胶囊）。
+/// 表格上方那一行：`生效范围` + `全部` `用户级` + 项目 + 末位 ……… `存放位置：全部 ▾`。
+/// 位置单选，任何时候都有一颗亮着。前面的项目片至多 6 个、**永远不动**（#671）：放几颗只看这一行的宽，
+/// 末位一律按最大宽预留（在隐藏的量尺里量真实的胶囊）。末位见 `Slot`。
 /// 一个项目都没有时照画 `全部` `用户级`（2026-09-30 产品负责人真机：不画「太空了」；取代 09-29 的「不画」）
 export function FilterRow({
   recent,
-  sorted,
   location,
   onLocation,
-  sort,
-  onSort,
-  listOpen: open,
-  listFocus,
-  onListOpen: setOpen,
+  slot,
+  onSlot,
+  listOpen = false,
+  listFocus = 0,
+  onListOpen,
   source,
   all = true,
   rowLabel = t("skills.filter.place"),
   tipOf = (p) => p.path,
+  countOf,
+  onAddProject,
 }: FilterRowProps) {
-  const selectedProject = isProjectKey(location) ? location : null;
-  const rowRef = useRef<HTMLDivElement>(null);
   const chipsRef = useRef<HTMLDivElement>(null);
-  const sourceRef = useRef<HTMLDivElement>(null);
   const rulerRef = useRef<HTMLDivElement>(null);
-  const [limit, setLimit] = useState(MAX_CHIPS);
-  const ruled = measuredProjects(recent, selectedProject);
+  /// 放得下几个项目片；null＝还没量（先按 6 个画，不据它记末位）
+  const [limit, setLimit] = useState<number | null>(null);
+  const ruled = measuredProjects(recent);
   const ruledKey = ruled.map((p) => `${p.key}\t${p.label}`).join("\n");
   const recentKey = recent.map((p) => p.key).join("\n");
 
-  // 量：整行宽、右端下拉宽、量尺里每一颗胶囊的宽。行变宽窄、字体晚到（量尺变大小）、下拉换了字都重量
+  // 量：胶囊那一格的宽（整行减去右端下拉与间隔，flex 已经分好）、量尺里每一颗胶囊的宽。
+  // 那一格变宽窄（窗口、右端下拉换了字）、字体晚到（量尺变大小）都重量
   useLayoutEffect(() => {
-    const row = rowRef.current;
+    const cell = chipsRef.current;
     const ruler = rulerRef.current;
-    if (!row || !ruler) return;
+    if (!cell || !ruler) return;
     const measure = () => {
       const items = [...ruler.querySelectorAll<HTMLElement>('[role="listitem"]')].map((el) =>
         el.getBoundingClientRect(),
       );
-      // 量尺：（全部、）用户级、候选项目、更多。`fixed` 量到用户级那一颗为止
+      // 量尺：（全部、）用户级、前 6 个项目、`更多 ˅`、名字截到上限的末位。`fixed` 量到用户级那一颗为止
       const lead = all ? 1 : 0;
-      if (items.length !== ruled.length + lead + 2) return;
+      if (items.length !== ruled.length + lead + 3) return;
       const left = ruler.getBoundingClientRect().left;
       const widths = new Map(ruled.map((p, i) => [p.key, items[i + lead + 1].width]));
-      const sourceWidth = sourceRef.current?.getBoundingClientRect().width ?? 0;
       setLimit(
-        fitChips(recent, selectedProject, {
-          width: row.clientWidth - (sourceWidth > 0 ? sourceWidth + SOURCE_GAP : 0),
+        fitChips(recent, {
+          width: cell.clientWidth,
           fixed: items[lead].right - left,
           gap: items[1].left - items[0].right,
-          more: items[items.length - 1].width,
+          slot: Math.max(items[items.length - 2].width, items[items.length - 1].width),
           widthOf: (key) => widths.get(key) ?? 0,
         }),
       );
@@ -132,36 +148,71 @@ export function FilterRow({
     measure();
     if (typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(measure);
-    observer.observe(row);
+    observer.observe(cell);
     observer.observe(ruler);
-    if (sourceRef.current) observer.observe(sourceRef.current);
     return () => observer.disconnect();
-    // 候选与选中变了才换量法；recent 每次渲染是新数组，按内容比
+    // 候选变了才换量法；recent 每次渲染是新数组，按内容比
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ruledKey, recentKey, selectedProject, all, rowLabel]);
+  }, [ruledKey, recentKey, all, rowLabel]);
 
-  const { chips, more } = chipProjects(recent, selectedProject, limit);
-  /// 浮层锚在 `更多` 上；没有 `更多`（项目都露出来了）时锚在亮着的那一颗上（⌘P 打开时）
-  const moreRef = useRef<HTMLSpanElement>(null);
-  // 锚在键本身上：收起时焦点还给它（外面包的 span 拿不到焦点）。挂载后才量得到：⌘P 从 `发现` 过来时
-  // 筛选行与列表同一帧出现，第一次渲染时键还不在
+  const { chips, rest } = chipProjects(recent, limit ?? MAX_CHIPS);
+  // 末位记住的：壳给了就用壳的，不然自己记（安装页）
+  const [ownSlot, setOwnSlot] = useState<ProjectKey | null>(null);
+  const remembered = slot !== undefined ? slot : ownSlot;
+  const view = slotView(rest, location, remembered);
+  // 选中项换了的那一刻，选上的收在末位就记住它（trackSlot）；窗口变宽窄、列表变了不改记着的。
+  // 量好之前不认（先按 6 个画，会把露在前面的当成收起来的）
+  const seen = useRef<string | null>(null);
+  const restKey = rest.map((p) => p.key).join("\n");
+  useEffect(() => {
+    if (limit === null) return;
+    const next = trackSlot({ slot: remembered, seen: seen.current }, recent, rest, location);
+    seen.current = next.seen;
+    if (next.slot === remembered || next.slot === null || !isProjectKey(next.slot)) return;
+    if (onSlot) onSlot(next.slot);
+    else setOwnSlot(next.slot);
+    // rest、recent 每次渲染是新数组，按内容比
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [limit, restKey, recentKey, location, remembered]);
+
+  const notes = useMemo(() => dupNotes(recent), [recent]);
+  // 末位的单子：开没开（只此一处开它）；与 ⌘P 的单子同一时刻只开一个
+  const [restOpen, setRestOpen] = useState(false);
+  const slotRef = useRef<HTMLElement>(null);
+  const toggleRest = () => {
+    if (!restOpen) onListOpen?.(false);
+    setRestOpen(!restOpen);
+  };
+  useEffect(() => {
+    if (listOpen) setRestOpen(false);
+  }, [listOpen]);
+  useEffect(() => {
+    if (view.kind === "none") setRestOpen(false);
+  }, [view.kind]);
+
+  /// ⌘P 的单子锚在亮着的那一颗上（末位选中时是它的名字）。挂载后才量得到：⌘P 从 `发现` 过来时
+  /// 筛选行与单子同一帧出现，第一次渲染时键还不在
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
   useLayoutEffect(() => {
-    if (!open) return;
+    if (!listOpen) return;
     setAnchor(
-      moreRef.current?.querySelector<HTMLElement>("button") ??
-        chipsRef.current?.querySelector<HTMLElement>('button[aria-pressed="true"]') ??
+      chipsRef.current?.querySelector<HTMLElement>('button[aria-pressed="true"]') ??
         chipsRef.current,
     );
-  }, [open, more.length, location]);
+  }, [listOpen, location, limit]);
 
   const pathTip = (path: string) => (
     <Mono path inherit>
       {path}
     </Mono>
   );
+  const pick = (picked: Location) => {
+    onLocation(picked);
+    setRestOpen(false);
+    onListOpen?.(false);
+  };
   return (
-    <div className="filter-row" ref={rowRef}>
+    <div className="filter-row">
       <div className="filter-row__chips" ref={chipsRef}>
         <ChipRow
           label={rowLabel ?? undefined}
@@ -177,7 +228,8 @@ export function FilterRow({
             {t("skills.scope.user")}
           </Chip>
           {chips.map((p) => (
-            <Tooltip key={p.key} content={pathTip(tipOf(p))}>
+            // fit：万一这一行还是放不下，胶囊自己截断，不撑出列表项、压到后一颗上（#671 量宽问题）
+            <Tooltip key={p.key} content={pathTip(tipOf(p))} fit="shrink">
               <Chip
                 selected={location === p.key}
                 onClick={() => isProjectKey(p.key) && onLocation(p.key)}
@@ -186,21 +238,19 @@ export function FilterRow({
               </Chip>
             </Tooltip>
           ))}
-          {more.length > 0 ? (
-            <span ref={moreRef} className="filter-row__more">
-              <Chip selected={false} onClick={() => setOpen(!open)}>
-                {t("skills.filter.more")}
-                <IconChevronDown className="filter-row__chevron" />
-              </Chip>
-            </span>
-          ) : null}
+          {view.kind === "none" ? null : (
+            <Slot
+              view={view}
+              open={restOpen}
+              slotRef={slotRef}
+              tip={(p) => <TipLines main={p.label} detail={pathTip(tipOf(p))} />}
+              onPick={pick}
+              onToggle={toggleRest}
+            />
+          )}
         </ChipRow>
       </div>
-      {source ? (
-        <div className="filter-row__source" ref={sourceRef}>
-          {source}
-        </div>
-      ) : null}
+      {source ? <div className="filter-row__source">{source}</div> : null}
       {/* 量尺：同一种胶囊排成一行，不占位、看不见、读屏与键盘都到不了 */}
       <div className="filter-row__ruler" ref={rulerRef} aria-hidden="true" inert>
         <ChipRow label={rowLabel ?? undefined} wrap={false}>
@@ -209,134 +259,249 @@ export function FilterRow({
           {ruled.map((p) => (
             <Chip key={p.key}>{p.label}</Chip>
           ))}
-          <Chip>
-            {t("skills.filter.more")}
-            <IconChevronDown className="filter-row__chevron" />
-          </Chip>
+          <MenuChip expanded={false}>{t("skills.filter.more")}</MenuChip>
+          <SlotChip
+            name=""
+            selected={false}
+            open={false}
+            chevronLabel={t("skills.filter.otherProject")}
+            measure
+          />
         </ChipRow>
       </div>
-      {open && anchor ? (
+      {restOpen && slotRef.current && view.kind !== "none" ? (
+        <ProjectList
+          anchor={slotRef.current}
+          focusRequest={0}
+          label={t("skills.filter.restProjects")}
+          projects={rest}
+          notes={notes}
+          searchable={listSearchable(rest.length)}
+          placeholder={tn("skills.filter.searchProjectCount", rest.length)}
+          location={location}
+          countOf={countOf}
+          onPick={pick}
+          onAdd={
+            onAddProject
+              ? () => {
+                  setRestOpen(false);
+                  onAddProject();
+                }
+              : undefined
+          }
+          onClose={() => setRestOpen(false)}
+        />
+      ) : null}
+      {listOpen && anchor ? (
         <ProjectList
           anchor={anchor}
           focusRequest={listFocus}
-          projects={sorted}
-          selected={selectedProject}
-          sort={sort}
-          onSort={onSort}
-          onPick={(key) => {
-            if (isProjectKey(key)) onLocation(key);
-            setOpen(false);
-          }}
-          onClose={() => setOpen(false)}
+          label={t("skills.filter.switchProject")}
+          projects={recent}
+          notes={notes}
+          searchable
+          placeholder={tn("skills.filter.switchProjectCount", recent.length)}
+          location={location}
+          countOf={countOf}
+          onPick={pick}
+          onClose={() => onListOpen?.(false)}
         />
       ) : null}
     </div>
   );
 }
 
-/// 「更多」浮层：搜索框 + 排序 + 全部项目（名字 + 短路径，悬停完整路径）。没有添加、没有移除：项目在设置「生效范围」里加、勾不勾。
-/// 焦点落在搜索框；↓ 进入列表、回车选中第一条；列表里方向键移动（Menu 自带）；Esc 与点外面收起（FloatingLayer）
+/// 末位（#671，DESIGN「位置页 › 末位」）：`更多 ˅`（MenuChip）或项目名 + ˅（SlotChip，两个点击区），长相与键盘在 ui 里
+function Slot({
+  view,
+  open,
+  slotRef,
+  tip,
+  onPick,
+  onToggle,
+}: {
+  view: Exclude<ReturnType<typeof slotView>, { kind: "none" }>;
+  open: boolean;
+  slotRef: { current: HTMLElement | null };
+  tip: (project: ScopeProject) => ReactNode;
+  onPick: (key: ProjectKey) => void;
+  onToggle: () => void;
+}) {
+  const anchorRef = (el: HTMLElement | null) => {
+    slotRef.current = el;
+  };
+  if (view.kind === "more") {
+    return (
+      <MenuChip expanded={open} onClick={onToggle} anchorRef={anchorRef}>
+        {t("skills.filter.more")}
+      </MenuChip>
+    );
+  }
+  const { project, selected } = view;
+  return (
+    <SlotChip
+      name={project.label}
+      selected={selected}
+      open={open}
+      chevronLabel={t("skills.filter.otherProject")}
+      tip={tip(project)}
+      onPick={() => isProjectKey(project.key) && onPick(project.key)}
+      onToggle={onToggle}
+      anchorRef={anchorRef}
+    />
+  );
+}
+
+/// 单子里能点的一项（项目与末尾的 `添加项目…`）
+const ITEM = '[role^="menuitem"]:not(:disabled)';
+
+/// 项目单子（照右端 `存放位置` 下拉的一张单子）：两处用——末位的（只列没露出来的项目，末尾分隔 + `添加项目…`）
+/// 与 ⌘P「切换项目…」的（列全部项目，顶上常有搜索框）。行尾个数，当前项行尾 ✓；一行一个名字，
+/// 重名的名字后跟灰字上一级文件夹，完整路径只在悬停提示框里（往下出，不盖搜索框）。
+/// 焦点：有搜索框落在搜索框（↓ 进入单子、回车选第一项），没有就落在当前项；单子里方向键移动（Menu 自带）；
+/// Esc 与点外面收起（FloatingLayer）
 export function ProjectList({
   anchor,
   focusRequest,
+  label,
   projects,
-  selected,
-  sort,
-  onSort,
+  notes,
+  searchable,
+  placeholder,
+  location,
+  countOf,
   onPick,
+  onAdd,
   onClose,
 }: {
   anchor: HTMLElement;
-  /// ⌘P 在列表已经开着时再按：焦点回到搜索框
+  /// ⌘P 在单子已经开着时再按：焦点回到搜索框（没有搜索框时回到当前项）
   focusRequest: number;
+  /// 浮层与单子的读屏名
+  label: string;
   projects: ReadonlyArray<ScopeProject>;
-  selected: string | null;
-  sort: ProjectSort;
-  onSort: (sort: ProjectSort) => void;
-  onPick: (key: string) => void;
+  /// 重名的灰字（按全部项目算）
+  notes: ReadonlyMap<string, string>;
+  searchable: boolean;
+  placeholder: string;
+  location: Location;
+  countOf?: (location: Location) => number;
+  onPick: (location: Location) => void;
+  /// 末尾的 `添加项目…`；不给就没有
+  onAdd?: () => void;
   onClose: () => void;
 }) {
   const [query, setQuery] = useState("");
   const listRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
-  // 浮层第一帧是隐藏的（等量好位置），`autoFocus` 落不到隐藏的输入框上：隔一帧再聚焦（同 Menu）
+  const shown = listProjects(projects, searchable ? query : "", notes);
+  // 浮层第一帧是隐藏的（等量好位置），聚焦落不到隐藏的元素上：隔一帧再聚焦（同 Menu）
   useEffect(() => {
-    const frame = requestAnimationFrame(() => searchRef.current?.focus());
+    const frame = requestAnimationFrame(() =>
+      (
+        searchRef.current ??
+        listRef.current?.querySelector<HTMLElement>(
+          '[role="menuitemradio"][aria-checked="true"]:not(:disabled)',
+        ) ??
+        listRef.current?.querySelector<HTMLElement>(ITEM)
+      )?.focus(),
+    );
     return () => cancelAnimationFrame(frame);
   }, [focusRequest]);
-  const shown = projects.filter((p) => matchProject(p, query));
+  /// 回车选第一个匹配的项目
+  const first = shown.find((p) => isProjectKey(p.key))?.key ?? null;
   const onKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
     if (e.key === "ArrowDown") {
       e.preventDefault();
-      listRef.current?.querySelector<HTMLElement>("[role=menuitemradio]")?.focus();
-    } else if (e.key === "Enter" && shown.length > 0) {
+      listRef.current?.querySelector<HTMLElement>(ITEM)?.focus();
+    } else if (e.key === "Enter" && first !== null && isProjectKey(first)) {
       e.preventDefault();
-      onPick(shown[0].key);
+      onPick(first);
     }
   };
   return (
-    <FloatingLayer
-      trigger={anchor}
-      onClose={onClose}
-      label={t("skills.filter.switchProject")}
-      className="scope-list"
-    >
-      <div className="scope-list__search">
-        <TextField
-          search
-          value={query}
-          onChange={setQuery}
-          label={t("skills.filter.searchProject")}
-          placeholder={tn("skills.filter.searchProjectCount", projects.length)}
-          inputRef={searchRef}
-          onKeyDown={onKeyDown}
-        />
-      </div>
-      <div className="scope-list__head">
-        <SectionLabel
-          action={
-            <span className="scope-list__sort">
-              {PROJECT_SORTS.map((s) => (
-                <Chip key={s.id} selected={s.id === sort} onClick={() => onSort(s.id)}>
-                  {t(s.labelKey)}
-                </Chip>
-              ))}
-            </span>
-          }
-        >
-          {t("skills.filter.project")}
-        </SectionLabel>
-      </div>
+    <FloatingLayer trigger={anchor} onClose={onClose} label={label} className="scope-list">
+      {searchable ? (
+        <div className="scope-list__search">
+          <TextField
+            search
+            value={query}
+            onChange={setQuery}
+            label={t("skills.filter.searchProject")}
+            placeholder={placeholder}
+            inputRef={searchRef}
+            onKeyDown={onKeyDown}
+          />
+        </div>
+      ) : null}
       <div ref={listRef}>
-        <Menu label={t("skills.filter.project")}>
-          {shown.map((p) => (
-            <Tooltip
-              key={p.key}
-              content={
-                <Mono path inherit>
-                  {p.path}
-                </Mono>
-              }
-              placement="top"
-            >
-              <MenuItem
-                kind="radio"
-                checked={p.key === selected}
-                sub={<Mono path>{shortPath(p.path)}</Mono>}
-                onSelect={() => onPick(p.key)}
+        <Menu label={label}>
+          {shown.map((p) =>
+            isProjectKey(p.key) ? (
+              <Tooltip
+                key={p.key}
+                content={
+                  <Mono path inherit>
+                    {p.path}
+                  </Mono>
+                }
+                placement="bottom"
+                fit="grow"
               >
-                {p.label}
-              </MenuItem>
-            </Tooltip>
-          ))}
+                <MenuItem
+                  kind="radio"
+                  checked={location === p.key}
+                  count={countOf?.(p.key)}
+                  note={notes.get(p.key)}
+                  onSelect={() => isProjectKey(p.key) && onPick(p.key)}
+                >
+                  {p.label}
+                </MenuItem>
+              </Tooltip>
+            ) : null,
+          )}
+          {onAdd ? (
+            <>
+              {shown.length > 0 ? <MenuSeparator /> : null}
+              <MenuItem onSelect={onAdd}>{t("shell.menu.addProject")}</MenuItem>
+            </>
+          ) : null}
         </Menu>
       </div>
     </FloatingLayer>
   );
 }
 
-/// 筛选行右端的 `来源` 下拉：`来源：` + 当前值（`ink`）+ `˅`，平贴、手靠近出 `surface` 底；
-/// 点开是单选菜单（`全部` + 分隔 + 这个位置里有的来源，右侧带条数），右沿对齐触发处
+/// 筛选行右端下拉的触发处（`存放位置：全部 ˅` 与 `来源：全部 ˅` 共用）：键名（`ink-mute`）+ 当前值（`ink`）+ `˅`，
+/// 平贴、手靠近出 `surface` 底
+function FilterTrigger({
+  keyText,
+  value,
+  open,
+  onToggle,
+}: {
+  keyText: string;
+  value: string;
+  open: boolean;
+  onToggle: (at: HTMLElement) => void;
+}) {
+  return (
+    <button
+      type="button"
+      className={`filter-source${open ? " is-open" : ""}`}
+      aria-haspopup="menu"
+      aria-expanded={open}
+      onClick={(e) => onToggle(e.currentTarget)}
+    >
+      <span className="filter-source__key">{keyText}</span>
+      <span className="filter-source__value">{value}</span>
+      <IconChevronDown className="filter-source__chevron" />
+    </button>
+  );
+}
+
+/// 筛选行右端的 `存放位置` 下拉（代码里沿用旧名 source）：`存放位置：` + 当前值 + `˅`；
+/// 点开是单选菜单（`全部` + 分隔 + 这个位置里有的存放位置，右侧带条数），右沿对齐触发处
 export function SourcePicker({
   options,
   value,
@@ -355,20 +520,12 @@ export function SourcePicker({
   };
   return (
     <>
-      <button
-        type="button"
-        className={`filter-source${anchor ? " is-open" : ""}`}
-        aria-haspopup="menu"
-        aria-expanded={anchor !== null}
-        onClick={(e) => {
-          const at = e.currentTarget;
-          setAnchor((prev) => (prev ? null : at));
-        }}
-      >
-        <span className="filter-source__key">{t("skills.filter.sourceKey")}</span>
-        <span className="filter-source__value">{value ?? t("skills.filter.all")}</span>
-        <IconChevronDown className="filter-source__chevron" />
-      </button>
+      <FilterTrigger
+        keyText={t("skills.filter.sourceKey")}
+        value={value ?? t("skills.filter.all")}
+        open={anchor !== null}
+        onToggle={(at) => setAnchor((prev) => (prev ? null : at))}
+      />
       {anchor ? (
         <FloatingLayer
           trigger={anchor}
@@ -423,5 +580,182 @@ export function useSourceFilter(labels: ReadonlyArray<string> | null) {
     /// 回到 `全部`（装完提示的「去处理」：要看的那一行不能被来源筛掉）
     clear: () => setPicked(null),
     picker: <SourcePicker options={options} value={value} onChange={setPicked} />,
+  };
+}
+
+/// Skills 筛选行的 `来源` 下拉（#692，DESIGN「位置页 › 筛选行」）：在 `存放位置` 左边，同一个触发处。
+/// 单子：`全部`（不写数）｜分隔｜各来源（按个数降序、同数按名字，行尾个数）｜最后 `未知` + 灰字 `无法识别来源`。
+/// 来源（含 `未知`）超过 8 个时顶上出搜索框，照末位的单子：钉在顶上、打开即落在搜索框，↓ 进单子、回车选第一项
+export function FromPicker({
+  options,
+  value,
+  onChange,
+}: {
+  options: ReadonlyArray<FromOption>;
+  /// null＝全部
+  value: string | null;
+  onChange: (key: string | null) => void;
+}) {
+  const [anchor, setAnchor] = useState<HTMLElement | null>(null);
+  const close = () => setAnchor(null);
+  const current = options.find((o) => o.key === value);
+  const shown =
+    current === undefined
+      ? t("skills.filter.all")
+      : current.key === UNKNOWN_FROM
+        ? t("skills.filter.fromUnknown")
+        : current.label;
+  return (
+    <>
+      <FilterTrigger
+        keyText={t("skills.filter.fromKey")}
+        value={shown}
+        open={anchor !== null}
+        onToggle={(at) => setAnchor((prev) => (prev ? null : at))}
+      />
+      {anchor ? (
+        <FromList
+          anchor={anchor}
+          options={options}
+          value={value}
+          onPick={(key) => {
+            onChange(key);
+            close();
+          }}
+          onClose={close}
+        />
+      ) : null}
+    </>
+  );
+}
+
+function FromList({
+  anchor,
+  options,
+  value,
+  onPick,
+  onClose,
+}: {
+  anchor: HTMLElement;
+  options: ReadonlyArray<FromOption>;
+  value: string | null;
+  onPick: (key: string | null) => void;
+  onClose: () => void;
+}) {
+  const searchable = fromSearchable(options);
+  const [query, setQuery] = useState("");
+  const listRef = useRef<HTMLDivElement>(null);
+  const searchRef = useRef<HTMLInputElement>(null);
+  const unknownName = t("skills.filter.fromUnknown");
+  const unknownNote = t("skills.filter.fromUnknownNote");
+  /// 行上看得见的字：搜索只匹配它
+  const visible = (o: FromOption) =>
+    o.key === UNKNOWN_FROM ? `${unknownName} ${unknownNote}` : o.label;
+  const searching = searchable && query.trim() !== "";
+  const shown = searching ? options.filter((o) => matchFrom(visible(o), query)) : options;
+  // 有搜索框时打开即落在搜索框（浮层第一帧隐藏，隔一帧再聚焦，同 ProjectList）；没有时由 Menu 落在当前项
+  useEffect(() => {
+    if (!searchable) return;
+    const frame = requestAnimationFrame(() => searchRef.current?.focus());
+    return () => cancelAnimationFrame(frame);
+  }, [searchable]);
+  const onKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      listRef.current?.querySelector<HTMLElement>(ITEM)?.focus();
+    } else if (e.key === "Enter" && searching && shown.length > 0) {
+      e.preventDefault();
+      onPick(shown[0].key);
+    }
+  };
+  const label = t("skills.filter.byFrom");
+  return (
+    <FloatingLayer
+      trigger={anchor}
+      onClose={onClose}
+      label={label}
+      align="end"
+      className={searchable ? "scope-list" : undefined}
+    >
+      {searchable ? (
+        <div className="scope-list__search">
+          <TextField
+            search
+            value={query}
+            onChange={setQuery}
+            label={t("skills.filter.searchFrom")}
+            placeholder={tn("skills.filter.searchFromCount", options.length)}
+            inputRef={searchRef}
+            onKeyDown={onKeyDown}
+          />
+        </div>
+      ) : null}
+      <div ref={listRef}>
+        <Menu label={label} autoFocus={!searchable}>
+          {/* 搜索时只列匹配的来源：`全部` 不是一个来源，回车要选到第一个匹配的 */}
+          {searching ? null : (
+            <>
+              <MenuItem kind="radio" checked={value === null} onSelect={() => onPick(null)}>
+                {t("skills.filter.all")}
+              </MenuItem>
+              <MenuSeparator />
+            </>
+          )}
+          {shown.map((o) =>
+            o.key === UNKNOWN_FROM ? (
+              <MenuItem
+                key={o.key}
+                kind="radio"
+                checked={value === o.key}
+                count={o.count}
+                note={unknownNote}
+                onSelect={() => onPick(o.key)}
+              >
+                {unknownName}
+              </MenuItem>
+            ) : (
+              <MenuItem
+                key={o.key}
+                kind="radio"
+                checked={value === o.key}
+                count={o.count}
+                onSelect={() => onPick(o.key)}
+              >
+                {o.label}
+              </MenuItem>
+            ),
+          )}
+        </Menu>
+      </div>
+    </FloatingLayer>
+  );
+}
+
+/// Skills 页的来源筛选（#692）：`froms` 是当前生效范围、存放位置筛选下每一行的来源（认不出的给 null），
+/// 还没读回来时给 null。不管筛选框。选过的来源不在了（换了生效范围、存放位置）回到 `全部`、记着的也忘掉（同 `useSourceFilter`）；
+/// 一个认得的来源都没有时不画这颗（`picker` 为 null）
+export function useFromFilter(froms: ReadonlyArray<SkillFrom | null | undefined> | null) {
+  const [picked, setPicked] = useState<string | null>(null);
+  const loaded = froms !== null;
+  const fromsKey = froms?.map((f) => (f ? `${f.label}\t${f.github}` : "")).join("\n") ?? "";
+  const options = useMemo(
+    () => fromOptions(froms ?? []),
+    // 每次渲染是新数组，按内容比
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [fromsKey],
+  );
+  const value = resolveFrom(picked, options);
+  useEffect(() => {
+    if (loaded && picked !== null && value === null) setPicked(null);
+  }, [loaded, picked, value]);
+  return {
+    /// 此刻生效的来源（`fromKey`）；null＝全部
+    value,
+    /// 这一行留不留
+    keeps: (from: SkillFrom | null | undefined) => value === null || fromKey(from) === value,
+    /// 回到 `全部`（去处理：要看的那一行不能被来源筛掉）
+    clear: () => setPicked(null),
+    picker:
+      options === null ? null : <FromPicker options={options} value={value} onChange={setPicked} />,
   };
 }

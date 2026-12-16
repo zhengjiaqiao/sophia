@@ -1,11 +1,11 @@
-/// 从链接安装（spec R6，画板 07；DESIGN「发现与安装 › 从链接安装 · 粘贴 MCP 配置」）：`粘贴链接` 推入这一页。
+/// 从链接安装（spec R6，画板 07；DESIGN「发现与安装 › 从链接安装 · 粘贴 MCP 配置」）：发现页的 `从链接安装` 推入这一页（键与页名同字，2026-10-09 #397）。
 ///
 /// ```
 /// ←  从链接安装
 /// [https://github.com/anthropics/skills                                    ]
 /// anthropics/skills · main · 找到 17 个 skill
 /// 装哪几个 · 17 个里选了 3 ─────────────────────────
-/// ☐ 全部可装的  16 个                      （钉在顶上；三态，同表头全选框）
+/// ☐ 全部可安装的  16 个                      （钉在顶上；三态，同表头全选框）
 /// ☑ docx                                 （仓库内路径 skills/docx 悬停名字时出）
 /// …（能装的在前，装过的沉底；自己滚，露 6 行半）
 /// ☐ pdf      用户级的通用仓库里已经有 pdf  在访达中显示 ↗
@@ -16,7 +16,7 @@
 /// 从 codeload.github.com 下载 · main                 [取消] [安装 3 个]
 /// ```
 ///
-/// - 进来时剪贴板里是 GitHub 链接就直接填好
+/// - 进来时剪贴板里是 GitHub 链接就直接填好；焦点落在输入框里，占位符是一句带例子的话（#644 方案 C），框下不另加引导
 /// - 认不出的链接当即说 `只认 GitHub 上的仓库或文件夹链接`，不发请求；认得出的停 400ms 再去读
 /// - 只找到一个 skill：这一页就是它的安装页（标题换成 `安装 pdf`，正文同安装页，输入框留在上面可以改）
 /// - 都在一页里选完：列表、位置、给谁用，贴底 `安装 M 个`
@@ -35,6 +35,7 @@ import {
   InstallScroll,
   PickList,
   PickRow,
+  PickRisk,
   PlaceBlock,
 } from "./InstallParts.tsx";
 import { SkillInstallBody, useInstallFrame, type InstallPageBase } from "./InstallPage.tsx";
@@ -42,11 +43,14 @@ import {
   linkUnrecognized,
   downloadLine,
   installLabel,
+  isLeaveEscape,
   linkState,
   looksLikeGithub,
   parseGithubLink,
   pickAllState,
   pickHeader,
+  pickName,
+  pickNotice,
   pickOrder,
   skillInstallBlock,
 } from "./installView.ts";
@@ -56,7 +60,7 @@ import { usePageCommand } from "../shell/menuBus.ts";
 import { useClipboardPrefill, useDebounced, useSkillInstall } from "./useInstall.ts";
 
 export interface LinkPageProps extends InstallPageBase {
-  /// 装上了（至少一个）：结果 + 右下那一窗
+  /// 装上了（至少一个）：结果 + 底部居中那一窗
   onDone: (outcome: InstallOutcome, notice: InstalledNotice) => void;
   /// 输入框里先放什么（样张、测试）；不给就看剪贴板
   initial?: string;
@@ -77,6 +81,7 @@ export function LinkPage(props: LinkPageProps) {
   const [text, setText] = useState(props.initial ?? "");
   const textRef = useRef(text);
   textRef.current = text;
+  const inputRef = useRef<HTMLInputElement>(null);
   useClipboardPrefill(service, looksLikeGithub, setText, () => textRef.current.trim() === "");
 
   // 认得出才去读（停 400ms）；认不出不发请求
@@ -156,6 +161,7 @@ export function LinkPage(props: LinkPageProps) {
       toast: done.toast,
       undoId: done.outcome.undoId,
       handle: done.handle,
+      land: done.land,
     });
     page.leave();
   };
@@ -200,9 +206,16 @@ export function LinkPage(props: LinkPageProps) {
           onChange={setText}
           label={t("market.link.inputLabel")}
           placeholder={t("market.link.inputPlaceholder")}
+          inputRef={inputRef}
           mono
           spellCheck={false}
           autoComplete="off"
+          onKeyDown={(e) => {
+            if (isLeaveEscape(e) && props.escape !== false) {
+              e.preventDefault();
+              page.leave();
+            }
+          }}
         />
       </div>
       {status}
@@ -217,6 +230,9 @@ export function LinkPage(props: LinkPageProps) {
       host={props.host ?? FACE}
       covers={props.covers ?? FACE_SCROLL}
       escape={props.escape}
+      returnFocus={props.returnFocus}
+      returnFirst={props.returnFirst}
+      initialFocus={() => inputRef.current}
       footer={
         <InstallFooter
           line={found ? downloadLine(found) : ""}
@@ -246,7 +262,7 @@ export function LinkPage(props: LinkPageProps) {
           <>
             {found && skills.length > 1 ? (
               <>
-                <InstallBlock label={pickHeader(skills.length, picked.length)}>
+                <InstallBlock label={pickName()} count={pickHeader(skills.length, picked.length)}>
                   <PickList label={t("market.link.pickLabel")}>
                     <PickRow
                       pinned
@@ -260,12 +276,20 @@ export function LinkPage(props: LinkPageProps) {
                     {ordered.map((s) => {
                       const item = state.itemFor(s.path);
                       const blocked = item?.blocked ?? null;
+                      // 本地已有同名的（#511）：照样能勾，那一句写风险提醒 / 内容相同
+                      const notice = pickNotice(
+                        item,
+                        state.preview?.plan.storePhrase ?? "",
+                        state.preview?.plan.agentDirs,
+                        state.requestedFor(state.namesOf(picked)),
+                        state.rows,
+                      );
                       return (
                         <PickRow
                           key={s.path}
                           label={s.name}
                           name={s.name}
-                          checked={selected.includes(s.path)}
+                          checked={picked.includes(s.path)}
                           onChange={(on) =>
                             setSelected((prev) =>
                               on ? [...prev, s.path] : prev.filter((p) => p !== s.path),
@@ -273,6 +297,13 @@ export function LinkPage(props: LinkPageProps) {
                           }
                           tip={<Mono inherit>{s.path}</Mono>}
                           blocked={blocked}
+                          detail={
+                            notice?.tone === "risk" ? (
+                              <PickRisk>{notice.text}</PickRisk>
+                            ) : (
+                              notice?.text
+                            )
+                          }
                           action={
                             blocked && item ? (
                               <Button variant="quiet" onClick={() => service.reveal(item.dest)}>

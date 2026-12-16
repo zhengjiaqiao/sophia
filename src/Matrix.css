@@ -1,13 +1,12 @@
 /* 位置页的表格（Matrix.tsx，DESIGN「位置页：skills ｜ mcp」「表格（组件）」「选择行」）。
-   面板最窄 776 = 复选 34 + 名称 246 + 来源 144 + 4 × 88，随窗口变宽到 1200（多出来的按比例分给名称、位置、来源）；多位置时名称后插位置 72、来源让到 80（原来的尾列 24 给了拉手在行尾时，2026-09-25 拉手挪到名字后，尾列并进来源列）；行高 34；表头底 1px hairline、
+   面板最窄 776，随窗口变宽到 1200；表格按内容定宽、不超过面板，剩下的空白留在表格右边（#482，Matrix.tsx matrixLayout：
+   agent 列按标志与小字定宽、带小字的品牌两边多留 10，名称列按这一页全部行的内容 200–360，生效范围 144；放不下先收间空、再收生效范围到 72）；行高 34；表头底 1px hairline、
    行与行 1px row-line（V4 没有墨色结构线）。色值一律 var(--…)，唯一来源是 tokens.css。 */
 @import "./tokens.css";
 
 /* 吸顶的落点：页面头（上距 15 + 高 34）之下；页面头本身的吸顶归壳（App.css 的 page-head--location）*/
 .mx {
   --mx-top: 49px;
-  /* 名字前的拉手列：拉手 18 + 6 */
-  --mx-handle-col: 24px;
   padding-bottom: var(--space-huge);
 }
 
@@ -33,14 +32,9 @@
   max-width: 100%;
 }
 
-/* 新手提示条的插槽（来源筛选下、表头上；空态上）：外距由灰面板（NoticePanel 的进出用法）自带（收起时归 0），插槽不另加 */
+/* 表格上方提示的队位（来源筛选下、表头上；空态上，#418 一次只露一条）：外距由灰面板（NoticePanel 的进出用法）自带（收起时归 0），插槽不另加 */
 .mx-hint {
   width: var(--mx-w, 776px);
-}
-
-/* 失效链接的常驻提示（OrphanNotice）：灰面板一节（满宽，样子归组件），不能关；到新手提示条或表头 12 */
-.mx-orphan-notice {
-  margin: 0 0 var(--space-sm);
 }
 
 /* 来源筛选下的那一条不带上外距（NoticePanel flush）：开着时（data-hint="open"，与提示条的高度动画同一帧）
@@ -86,13 +80,7 @@
   height: 19px;
 }
 
-/* 列头「名称」与选择行的 `已选 N 个` 让出拉手列（18 + 6），与各行的名字对齐 */
-.mx-head__name,
-.mx-selrow__name {
-  padding-left: var(--mx-handle-col);
-}
-
-/* 列头文字：label 12 / 600 ink-mute，汉字字距 0；只排序 */
+/* 列头文字：label 13 / 500 ink-mute，汉字字距 0；只排序 */
 .mx-headbtn {
   display: inline-flex;
   align-items: center;
@@ -104,7 +92,7 @@
   color: var(--ink-mute);
   font-family: var(--font-ui);
   font-size: var(--size-label);
-  font-weight: 600;
+  font-weight: var(--weight-label);
   line-height: var(--leading-label);
   cursor: default;
 }
@@ -113,18 +101,19 @@
   color: var(--ink);
 }
 
-/* `名称 58` 的计数：12 tabular ink-faint（Barlow 的等宽数字，不换等宽字族） */
+/* `名称 58` 的计数：13 tabular ink-faint（Barlow 的等宽数字，不换等宽字族） */
 .mx-namecount {
   font-weight: 400;
   font-variant-numeric: tabular-nums;
   color: var(--ink-faint);
 }
 
-.mx-head__place,
-.mx-head__origin {
+/* 名称、生效范围列头与 agent 列头的计数一排同高、同一条基线（#482：名称原来包在块里，行框底下多出下伸，高约 1.5） */
+.mx-head__name,
+.mx-head__place {
   display: flex;
   align-items: center;
-  height: 19px;
+  height: calc(var(--size-label) * var(--leading-label));
   white-space: nowrap;
 }
 
@@ -133,12 +122,13 @@
   justify-content: center;
   align-self: stretch;
   align-items: flex-end;
-  /* 列宽定死（88，格多时 76 / 64）：名字长过列宽时在列内折行，不撑出列外 */
+  /* 列宽由 Matrix.tsx matrixLayout 定（各列等宽 44–64）：不撑出列外 */
   min-width: 0;
 }
 
-/* agent 列头三层：16px 图标 / 名字（Condensed 12 / 600 ink，经 Cap 大写）/ 计数（12 tabular ink-faint）；
-   MCP 项目位置里同一个 agent 的两处在名字下多一行 LOCAL / PROJECT（ink-faint） */
+/* agent 列头（#468、#494 列头 B′）：每列都画自己的 16px 品牌标志 / 计数（tabular ink-faint），不写名字——全名在提示框与
+   读屏名里；同一品牌占几列时标志右下角挂一枚 11px 角标（.mx-colbtn__badge）区分，不写小字。两排各自定高、所有列同高：
+   标志一排 22（16 + 边 2 + 下距 4）、计数一排一行高 */
 .mx-colbtn {
   position: relative;
   display: inline-flex;
@@ -151,32 +141,36 @@
   border-radius: 0;
   background: none;
   color: var(--ink);
-  font-family: var(--font-cond);
+  font-family: var(--font-ui);
   text-align: center;
   cursor: default;
 }
 
 .mx-colbtn__icon {
+  position: relative;
   display: inline-flex;
   box-sizing: border-box;
+  height: 18px;
   margin-bottom: var(--space-xxs);
   border: 1px solid transparent;
   border-radius: var(--radius-mark);
 }
 
-.mx-colbtn__name,
-.mx-colbtn__scope {
-  font-size: var(--size-label);
-  font-weight: 600;
-  line-height: var(--leading-label);
-}
-
-.mx-colbtn__scope {
-  color: var(--ink-faint);
+/* 同品牌几列的角标（#494 列头 B′，画板 board-heads-b2）：11px、线宽 1.0 的 lucide 小图标，ink-mute，挂在标志框右下角
+   外侧——左沿贴着标志的右沿、底比标志框低 3，不压标志笔画、不占宽、不出列（列至少 44）；标志照旧对准下面的格子点 */
+.mx-colbtn__badge {
+  position: absolute;
+  left: 16px;
+  bottom: -3px;
+  /* 垫一块机面底色：目录还不存在时标志外的虚线框（.is-missing）从角标底下穿过，不压在角标笔画上。画板是 2px 圆角，
+     规范的圆角档里没有 2，取刻线档 1 */
+  border-radius: 1px;
+  background: var(--face);
+  color: var(--ink-mute);
 }
 
 .mx-colbtn__count {
-  min-height: 19px;
+  height: calc(var(--size-label) * var(--leading-label));
   font-family: var(--font-ui);
   font-size: var(--size-label);
   line-height: var(--leading-label);
@@ -184,56 +178,20 @@
   color: var(--ink-faint);
 }
 
-/* 这一列的目录还不存在：图标外一圈虚线（虚线＝目标不在，加上第一个时会自动创建）、名字 ink-faint、计数空 */
+/* 这一列的目录还不存在：图标外一圈虚线（虚线＝目标不在，加上第一个时会自动创建）；计数照写，0 也写（#612） */
 .mx-colbtn.is-missing .mx-colbtn__icon {
   border: 1px dashed var(--ctl-edge);
-}
-
-.mx-colbtn.is-missing .mx-colbtn__name {
-  color: var(--ink-faint);
-}
-
-/* 合组列头（MCP 的 Claude：CLAUDE 下分 CODE / DESKTOP）：图标 + 名字共用，居中于这几格；下面一条 1px ctl-border
-   结构线横跨这几格；线下每格一个小标（同 .mx-colbtn__scope，ink-faint）+ 计数，各自排序 */
-.mx-head__group {
-  display: flex;
-  flex-direction: column;
-  align-self: end;
-  min-width: 0;
-}
-
-.mx-headgroup__top {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  font-family: var(--font-cond);
-  color: var(--ink);
-}
-
-.mx-headgroup__rule {
-  height: 1px;
-  margin: var(--space-xxs) var(--space-xs);
-  background: var(--ctl-border);
-}
-
-.mx-headgroup__cells {
-  display: flex;
-}
-
-.mx-headgroup__cells > .mx-head__col {
-  flex: 1 1 0;
-}
-
-/* 表里有合组时，其余列在小标的位置留空：一条结构线 + 一行小标那么高，列头同高、计数对齐 */
-.mx-colbtn__slot {
-  display: block;
-  height: calc(1px + 2 * var(--space-xxs) + var(--size-label) * var(--leading-label));
 }
 
 .mx-colbtn .mx-sort {
   position: absolute;
   top: 2px;
   right: -8px;
+}
+
+/* 挂了角标的列（#494）：箭头原位与角标右上角叠 3px，往上让到离角标 2px（右边不能再挪：44 宽的列会出列） */
+.mx-colbtn:has(.mx-colbtn__badge) .mx-sort {
+  top: -3px;
 }
 
 /* 排序 ↑ / ↓ 只在当前的排序依据列常显（默认名称升序也显示）；其余列不画 */
@@ -259,11 +217,11 @@
   outline-offset: -1px;
 }
 
-/* 左段横跨名称 + 来源（多位置时名称 + 位置 + 来源，第三批画板 5A）：那几列在选择行里本来空着，
+/* 左段：多位置时横跨名称 + 位置（第三批画板 5A）：位置列在选择行里本来空着，
    English 的 `3 selected · Cancel · Add to [图标]` 只占名称列放不下；内容仍从名称列左沿排起 */
 .mx-selrow__name {
   display: flex;
-  grid-column: span 2;
+  grid-column: span 1;
   align-items: center;
   gap: var(--space-xxs);
   min-width: 0;
@@ -272,14 +230,38 @@
 }
 
 .mx-selrow[data-place] .mx-selrow__name {
+  grid-column: span 2;
+}
+
+/* Skills 的存放位置列（#503）在生效范围后：左段再多跨一列 */
+.mx-selrow[data-location] .mx-selrow__name {
+  grid-column: span 2;
+}
+
+.mx-selrow[data-place][data-location] .mx-selrow__name {
   grid-column: span 3;
 }
 
-/* `已选 3 个` 13 / 600，与 `取消`（默认键紧凑）间距 10：flex 间距 4 + 这里 6 */
+/* 看不见的量尺（#482，Matrix.tsx selProbe / nameProbe）：不占位、看不见，每行按内容宽排——选择行左段、名称列按它留宽 */
+.mx-probe {
+  position: absolute;
+  top: 0;
+  left: 0;
+  height: 0;
+  overflow: hidden;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.mx-probe__line {
+  width: max-content;
+}
+
+/* `已选 3 个` 13 / 500（#406；之前代码误用 14），与 `取消`（默认键紧凑）间距 10：flex 间距 4 + 这里 6 */
 .mx-selcount {
   margin-right: 6px;
-  font-size: var(--size-caption);
-  font-weight: 600;
+  font-size: var(--size-label);
+  font-weight: 500;
   line-height: var(--leading-caption);
 }
 
@@ -290,19 +272,6 @@
   font-size: var(--size-caption);
   color: var(--ink-mute);
   text-overflow: ellipsis;
-}
-
-/* 选择行「所有 agent」键的一面：动词 + 图标组（16，同提示条的图标组）+ 尾词，间 4 */
-.mx-allkey {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-xxs);
-}
-
-.mx-allkey__icons {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-xxs);
 }
 
 .mx-selrow__col {
@@ -328,7 +297,7 @@
 
 /* 筛选无结果：表头下一句灰字（Note），左沿对齐名字 */
 .mx-note {
-  padding: var(--space-sm) 0 0 calc(34px + var(--mx-handle-col));
+  padding: var(--space-sm) 0 0 34px;
 }
 
 .mx-row {
@@ -349,10 +318,13 @@
   border-bottom-color: transparent;
 }
 
-/* 行带（悬停、键盘焦点、右键菜单开着）与勾选中的行：surface；不出列带（D23） */
+/* 行带（悬停、键盘焦点、右键菜单开着）与勾选中的行：surface；不出列带（D23）。
+   行里的浅键（存放位置格的 `打开 ↗`）键面改 paper、深色加细边（#669，ui.css 浅键 button-quiet 一段） */
 .mx-row.is-hot,
 .mx-row.is-selected {
   background: var(--surface);
+  --key-quiet-bg: var(--paper);
+  --key-quiet-edge: var(--hairline);
 }
 
 /* 页面头管来源的两颗键外的包装：只为拿到被按的键当选位置浮层的锚，不参与排布 */
@@ -360,7 +332,7 @@
   display: contents;
 }
 
-/* 位置格（多位置时才有）：位置名 ink-mute，同来源格一个字号 */
+/* 位置格（多位置时才有）与存放位置格（Skills，#503，同一套 .mx-row__place）：名字 ink-mute、caption 档 */
 .mx-row__place {
   display: flex;
   align-items: center;
@@ -378,30 +350,19 @@
   white-space: nowrap;
 }
 
-/* 生效范围格的行内悬停键（MCP `修改`）：跟在值后面，键不缩，值截断（同来源格的 `打开 ↗`） */
+/* 生效范围格的行内悬停键（MCP `修改`）：跟在值后面，键不缩，值截断（行内悬停键） */
 .mx-placekey {
   display: inline-flex;
   flex-shrink: 0;
 }
 
-/* 写路径的来源格（MCP「配置文件」）：等宽小字；列窄时从右往左排、省略号落在左端，留住文件名
+/* 写路径的来源格（来源管理页 MCP 自己的配置文件）：等宽小字；列窄时从右往左排、省略号落在左端，留住文件名
    （text-align 拉回左对齐，放得下时与别的行一样）。选择器带上 .mx-origin：它在下面，同特异性会盖掉这里 */
 .mx-origin.mx-origin--path {
   direction: rtl;
   text-align: left;
   font-family: var(--font-mono);
   font-size: var(--size-label);
-}
-
-/* 来源格：来源名 ink-mute；悬停出 `打开 ↗` */
-.mx-row__origin {
-  display: flex;
-  align-items: center;
-  gap: var(--space-xs);
-  min-width: 0;
-  padding-right: var(--space-xs);
-  font-size: var(--size-caption);
-  color: var(--ink-mute);
 }
 
 .mx-origin {
@@ -411,27 +372,42 @@
   white-space: nowrap;
 }
 
-/* 同名来源：来源名 + 区分片段两段。放不下只截来源名，区分片段完整保留（ego… · 0.5.0.32） */
-.mx-origin.is-split {
+/* 同名来源的名字（存放位置管理页，#484）：`来源名 · keep tail` 三段一行。有空间就写全；放不下先截 tail
+   （缩的份额按 1000 : 1 几乎全落在它身上），tail 截完再截来源名；能与同名区分的 keep 不缩。不设下限：
+   放得下时各段就是文字本身的宽（最窄窗口 1100 下 keep 总放得下，更窄的强压宽度不另兜底） */
+.mx-origin.mx-origin--parts {
   display: flex;
-  min-width: 0;
 }
 
-.mx-origin__name {
+.mx-origin__name,
+.mx-origin__tail {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.mx-origin__seg {
+.mx-origin__keep {
   flex-shrink: 0;
-  white-space: nowrap;
+  white-space: pre;
 }
 
-/* 孤链行：原件已经不在了，来源格写「不在了」 */
-.mx-origin.is-gone {
-  color: var(--ink-faint);
+/* 表格里的存放位置格（#503）同一套三段，改用网格分宽：来源名的轨道一直写全（#576：只剩 `· agent_…` 时读不出是哪个
+   应用），区分片段只拿剩下的——放不下先截 tail、再截 keep（`WeiboAP · 17…`）。不用上面的 flex：按比例分摊缩减时
+   来源名也会分到零点几 px，提前出省略号（`Weibo…`） */
+.mx-row__location .mx-origin.mx-origin--parts {
+  display: grid;
+  grid-template-columns: max-content minmax(0, max-content) minmax(0, 1fr);
+}
+
+.mx-row__location .mx-origin__keep {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mx-origin__tail {
+  flex-shrink: 1000;
 }
 
 /* 动作链不折行：「打开 ↗」整体一行不缩，旁边的来源名按列宽截断（提示框 fit="shrink" 随它收窄，完整值在提示框里） */
@@ -445,9 +421,9 @@
   visibility: hidden;
 }
 
-/* › 名字 ×2：名称格只放拉手、名字与记号。拉手在名字前自成一列 18 + 6（DrawerHandle 悬停这一行才出、
-   拉开的常显；没有抽屉的行留空），各行名字对齐。行内的动作（只留这份、看差异）在抽屉里——
-   名字只在列宽真不够时才截断，不会被键挤成省略号。面板宽不变，这 24 由名称列让出 */
+/* 名字 ×2 ›：名称格放名字、记号与拉手（间 6），名字左沿紧贴勾选框。DrawerHandle 悬停这一行才出、
+   拉开的常显；没有抽屉的行不占位。行内的动作（只留这份、看差异）在抽屉里——
+   列宽不够时名字先截断（flex-shrink），记号与拉手留在省略号后 */
 .mx-row__name {
   display: flex;
   align-items: center;
@@ -478,25 +454,27 @@
   outline: 0;
 }
 
-/* 名字是这一行的键盘落点（空格加选、回车拉开抽屉）：键盘焦点时 1px ink 外框，同其他控件。
+/* 名字是这一行的键盘落点（空格加选、回车拉开抽屉）：键盘焦点时 1px accent 外框，同其他控件。
    方向键由脚本挪焦点：先用鼠标点过再按方向键时 WebKit 不认 :focus-visible，所以另按 inputModality 认一次 */
 .mx-name:focus-visible,
 html[data-input="keyboard"] .mx-name:focus {
-  outline: 1px solid var(--ink);
+  outline: 1px solid var(--accent);
   outline-offset: 2px;
+  /* 焦点框圆角随控件（#318）；outline 跟着元素自己的圆角走 */
+  border-radius: var(--radius-control);
 }
 
-/* 名字后的记号（`×2` `2 份不一样` `Codex 不支持`）：纯文字 12，不是键；点它与点名字一样拉开抽屉 */
+/* 名字后的记号（`×2` `2 份不一样` `两处都有`）：纯文字 12，不是键；点它与点名字一样拉开抽屉 */
 .mx-mark {
   display: inline-flex;
   align-items: center;
-  /* 几个记号并排（`×2` `有更新`）时与名字后同一个间距 */
+  /* 几个记号并排（`×2` `推荐保留`）时与名字后同一个间距 */
   gap: 6px;
   cursor: default;
 }
 
 /* 行详情（组件层 Drawer 管上下留白、下沿 row-line 与左右让位：左沿对齐名字，右沿让出 agent 列）：
-   几行纵排、间 6，13 ink-mute */
+   几行纵排、间 6，14 ink-faint（说明与读数，#313 R1） */
 .mx-detail {
   display: flex;
   flex-direction: column;
@@ -504,35 +482,15 @@ html[data-input="keyboard"] .mx-name:focus {
   min-width: 0;
   font-size: var(--size-caption);
   line-height: var(--leading-caption);
-  color: var(--ink-mute);
+  color: var(--ink-faint);
 }
 
 .mx-detail__desc {
   white-space: pre-line;
 }
 
-/* 同名行抽屉末尾「N 份不一样」那一段（issue #111）：表本身是差异表 DiffTable（ui.css「差异表」），
-   这里只有段首小标 12 ink-faint（同 MCP 那一段的小标）；与上面几行隔开一点 */
-.mx-copies {
-  margin-top: 2px;
-}
-
-.mx-copies__title {
-  font-family: var(--font-ui);
-  font-size: var(--size-label);
-  line-height: var(--leading-caption);
-  color: var(--ink-faint);
-}
-
-.mx-detail__path {
-  display: flex;
-  align-items: center;
-  gap: var(--space-xs);
-  min-width: 0;
-}
-
-/* MCP 行详情：键值三行，键 12 ink-faint 至少 36（简体两个汉字就是 36；English 的 Transport、Command
-   按最长的键撑开，第三批画板 7A），值 13（传输 / 命令或地址 / 原件） */
+/* MCP 行详情：键值三行，键 13 ink-faint 至少 36（简体两个汉字就是 36；English 的 Transport、Command
+   按最长的键撑开，第三批画板 7A），值 14（传输 / 命令或地址 / 原件） */
 .mx-kv {
   display: grid;
   grid-template-columns: minmax(36px, max-content) minmax(0, 1fr);
@@ -555,6 +513,29 @@ html[data-input="keyboard"] .mx-name:focus {
   color: var(--ink);
 }
 
+/* 路径放得下就不折行（#405）：`打开 ↗` 跟在路径后，这一行放不下时它整颗挪到下一行，路径自己只在比整行还长时才折 */
+.mx-kv__value--path {
+  flex-wrap: wrap;
+}
+
+/* 路径折成几行时，「原件」键和路径第一行对齐，不悬在几行的正中（键 13、值第一行高 24） */
+.mx-kv__key:has(+ .mx-kv__value--path) {
+  align-self: start;
+  padding-top: 2px;
+}
+
+/* 会折行的句子（MCP 抽屉的 `不支持` 原因，#676）：键与值的第一行按基线对齐，不悬在几行的正中 */
+.mx-kv__value--text,
+.mx-kv__key:has(+ .mx-kv__value--text) {
+  align-self: baseline;
+}
+
+/* skill 行详情的「改于 … · N 个文件」（#576 画板 1D：抽屉里只剩说明与这一行）：来历一档，13 ink-faint */
+.mx-detail__readout {
+  font-size: var(--size-label);
+  color: var(--ink-faint);
+}
+
 /* 整格是命中区 */
 .mx-cell {
   position: relative;
@@ -566,13 +547,13 @@ html[data-input="keyboard"] .mx-name:focus {
 }
 
 /* 整格命中：按钮就是一整格（列宽 × 行高 34，含压住行线的那 1）。定宽定高而不是 100%：
-   外面包着提示框与忙碌的锚层，它们随按钮大小，锚点就是这一格。列宽随格数（Matrix.tsx agentColumnWidth：
-   4 格以内 88、5 格 76、6 格及以上 64），面板上写进 --mx-col-w */
+   外面包着提示框与忙碌的锚层，它们随按钮大小，锚点就是这一格。格宽按列（Matrix.tsx matrixLayout），
+   写在每一格上的 --mx-col-w */
 .mx-cellbtn {
   display: flex;
   align-items: center;
   justify-content: center;
-  width: var(--mx-col-w, 88px);
+  width: var(--mx-col-w, 44px);
   height: var(--row-h);
   outline: 0;
 }
@@ -581,7 +562,7 @@ html[data-input="keyboard"] .mx-name:focus {
   cursor: default;
 }
 
-/* 键盘焦点：1px ink 环画在格里的点外 2（不用整格外框——那会压到邻格与行线）。
+/* 键盘焦点：1px accent 环画在格里的点外 2（不用整格外框——那会压到邻格与行线）。
    收掉 StateDotButton 默认的整颗外框：特异性要高过它的 :focus-visible */
 .mx-cell .mx-cellbtn:focus-visible {
   outline: 0;
@@ -599,12 +580,25 @@ html[data-input="keyboard"] .mx-cellbtn:focus::after {
   height: 16px;
   box-sizing: border-box;
   margin: -8px 0 0 -8px;
-  border: 1px solid var(--ink);
+  border: 1px solid var(--accent);
   pointer-events: none;
 }
 
 /* 「只留这份」确认框标题下的两行：留下 / 移到废纸篓 + 那份的完整路径。
    标签列对齐；路径等宽 12、不截断，太长就折行（决定删哪份的依据） */
+/* 删原件确认框里的两个单选（#481，「全部删除 ｜ 只从 Claude Code 删除」，单选行两行形态）：正文那一句下 12，
+   行的悬停底比文字左沿外扩 8（同单选行在别处），所以左右各让出 8 */
+/* 删原件确认框正文的第二句（有人失去它、又有人改用另一份内容不同的同名时，#481）：同正文、上距 4 */
+.mx-deletenote {
+  margin-top: var(--space-xxs);
+}
+
+.mx-deletescope {
+  display: flex;
+  flex-direction: column;
+  margin: var(--space-sm) calc(-1 * var(--space-xs)) 0;
+}
+
 .mx-keeppaths {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
@@ -620,7 +614,7 @@ html[data-input="keyboard"] .mx-cellbtn:focus::after {
   white-space: nowrap;
 }
 
-/* 路径（Mono，随这一格的字号与颜色）：12 ink，太长就折行 */
+/* 路径（Mono，随这一格的字号与颜色）：13 ink，太长就折行 */
 .mx-keeppaths__path {
   font-size: var(--size-label);
   color: var(--ink);
@@ -641,11 +635,21 @@ html[data-input="keyboard"] .mx-cellbtn:focus::after {
   color: var(--ctl-border);
 }
 
-/* MCP 抽屉里「两处都有」时的一行：只留仅自己 / 只留团队共享（默认键紧凑，键间 8） */
+/* 抽屉里「几份只留一份」那段话下面的一行键（KeepChoice：MCP 两处都有、skill 同名两份；MCP 几份不一样的
+   `都改成 X 的` 也用它）：并排、键宽随字，键间 8；放不下时整颗键挪到下一行 */
 .mx-keepone {
   display: flex;
+  flex-wrap: wrap;
   gap: var(--space-xs);
   margin-top: var(--space-xs);
+}
+
+/* 推荐的那颗墨键里的小字「推荐」：比键字轻一档、墨面上的次字（DESIGN「提示框」：次字 ctl-border） */
+.mx-keepone__rec {
+  margin-left: 6px;
+  font-size: var(--size-label);
+  font-weight: var(--weight-count);
+  color: var(--ctl-border);
 }
 
 /* 悬停这一行时紧跟记号出现的一颗键（同名推荐保留那一行的 `只留这份`）：与记号间距 8，不挤名字（名字照旧先截） */
@@ -653,4 +657,10 @@ html[data-input="keyboard"] .mx-cellbtn:focus::after {
   display: inline-flex;
   flex-shrink: 0;
   margin-left: var(--space-xs);
+}
+
+/* 常显的键（有更新的 `更新`，`alwaysAction`） */
+.mx-rowaction--always {
+  /* 紧跟名字与记号（拉手之前）：格间 6 + 2 = 隔 8；名字放不下时名字先截，键保持完整（其余项 flex-shrink 0） */
+  margin-left: 2px;
 }

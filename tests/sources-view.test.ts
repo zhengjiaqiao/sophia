@@ -2,27 +2,17 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import {
-  candidateGroups,
-  duplicateNames,
   listNames,
   mcpCandidateGroups,
-  mcpOwnRemoveReason,
   mcpRemoveConfirmBody,
-  mcpSourceLines,
   mcpSourceName,
-  mcpSourceSubtitle,
   mcpSourcesTitle,
   noMcpSourcesText,
   noSourcesText,
-  ownRemoveReason,
   removeConfirmBody,
   removeConfirmTitle,
-  removeTitle,
   sourceNames,
-  sourceSubtitle,
   sourcesTitle,
-  stuckTip,
-  mcpStuckTip,
 } from "../src/pages/sourcesView.ts";
 import type {
   CandidateSource,
@@ -45,6 +35,7 @@ const sub = (over: Partial<SubscribedSource>): SubscribedSource => ({
   canAutoLink: true,
   autoLink: false,
   autoTargets: [],
+  absentVolume: null,
   ...over,
 });
 
@@ -59,11 +50,10 @@ const cand = (over: Partial<CandidateSource>): CandidateSource => ({
   ...over,
 });
 
-test("页名：专名与汉字之间一个空格，汉字之间不加", () => {
-  assert.equal(sourcesTitle(cardbox), "CardBox 的原件位置");
-  assert.equal(sourcesTitle(global), "用户级的原件位置");
-  assert.equal(noSourcesText(cardbox), "CardBox 还没有原件位置");
-  assert.equal(noSourcesText(global), "用户级还没有原件位置");
+test("页名固定叫「存放位置」，同页面头那颗键（#503）；空态里专名与汉字之间一个空格，汉字之间不加", () => {
+  assert.equal(sourcesTitle(), "存放位置");
+  assert.equal(noSourcesText(cardbox), "CardBox 还没有存放位置");
+  assert.equal(noSourcesText(global), "用户级还没有存放位置");
 });
 
 const WA = "/Users/me/Library/Application Support/WeiboAP";
@@ -90,29 +80,31 @@ test("行名与主视图同一个起名函数：项目自己的仓库写来源�
     [...names],
     [
       ["/cb", "CardBox · 通用仓库"],
+      // 同名来源的区分片段截短（#575 起同表格页；#484 时这一页写全）
       ["a", "WeiboAP · 1776…"],
       ["b", "WeiboAP · 1787…"],
       ["u", "通用仓库"],
     ],
   );
-  // 第二行只写短路径与数量，项目自己的也一样
-  assert.deepEqual(sourceSubtitle(own), {
-    where: "~/CardBox/.agents/skills",
-    count: "12 个 skill",
-  });
-  assert.deepEqual(sourceSubtitle(a), {
-    where: "~/Library/Application Support/WeiboAP/agent_1776847465710_d5z6cowep/skills",
-    count: "29 个 skill",
-  });
 });
 
-test("同名：在两个以上已订阅来源里都有的名字；同一来源里重复不算", () => {
-  const dup = duplicateNames([
-    sub({ skills: ["docx", "pdf"] }),
-    sub({ skills: ["docx", "notion", "notion"] }),
-    sub({ skills: ["xlsx"] }),
+test("同名的 WeiboAP 在 `agent_…/.internal-plugins/skills`：带了 `kind` 不当生效范围，照编号截短（#575）", () => {
+  const at = (id: string, agent: string, kind?: SubscribedSource["kind"]) =>
+    sub({ id, path: `${WA}/${agent}/.internal-plugins/skills`, label: "WeiboAP", kind });
+  const names = sourceNames([
+    at("a", "agent_1776847465710_d5z6cowep", { type: "external" }),
+    at("b", "agent_1787890675056_m9ac9h594", { type: "external" }),
   ]);
-  assert.deepEqual([...dup], ["docx"]);
+  assert.deepEqual([...names.values()], ["WeiboAP · 1776…", "WeiboAP · 1787…"]);
+  // 不带 `kind`（记录里有、这次没发现）时照路径的形状认成生效范围，整段写：core 给 `kind` 就是为了这个
+  const guessed = sourceNames([
+    at("a", "agent_1776847465710_d5z6cowep"),
+    at("b", "agent_1787890675056_m9ac9h594"),
+  ]);
+  assert.deepEqual(
+    [...guessed.values()],
+    ["WeiboAP · agent_1776847465710_d5z6cowep", "WeiboAP · agent_1787890675056_m9ac9h594"],
+  );
 });
 
 test("名字列表：至多 5 个，多了写「等 N 个」", () => {
@@ -122,11 +114,8 @@ test("名字列表：至多 5 个，多了写「等 N 个」", () => {
   assert.equal(listNames([]), "");
 });
 
-test("移除的提示框、禁用原因与确认标题", () => {
-  assert.equal(removeTitle(cardbox, "WeiboAP"), "从 CardBox 移除 WeiboAP（保留原件）");
-  assert.equal(removeTitle(global, "通用仓库"), "从用户级移除通用仓库（保留原件）");
-  assert.equal(ownRemoveReason(cardbox), "它的原件就在 CardBox 里，删除原件后才会消失");
-  assert.equal(removeConfirmTitle(cardbox, "WeiboAP"), "从 CardBox 移除 WeiboAP？");
+test("移除的确认标题", () => {
+  assert.equal(removeConfirmTitle(cardbox, "WeiboAP"), "在 CardBox 取消订阅 WeiboAP？");
 });
 
 test("移除确认正文：skill 与 agent 各自去重；一条都没有时照实说", () => {
@@ -137,81 +126,24 @@ test("移除确认正文：skill 与 agent 各自去重；一条都没有时照�
       link("excalidraw", "Codex"),
       link("notion", "Claude Code"),
     ]),
-    "将从 Claude Code、Codex 中移除这 2 个 skill：excalidraw、notion。",
+    "将从 Claude Code、Codex 中移除这 2 个 skill：excalidraw、notion。文件夹和里面的 skill 都留在原处。",
   );
   // 多于 5 个：等 N 个
   const many = ["a", "b", "c", "d", "e", "f"].map((s) => link(s, "Codex"));
-  assert.equal(removeConfirmBody(many), "将从 Codex 中移除这 6 个 skill：a、b、c、d、e 等 6 个。");
+  assert.equal(
+    removeConfirmBody(many),
+    "将从 Codex 中移除这 6 个 skill：a、b、c、d、e 等 6 个。文件夹和里面的 skill 都留在原处。",
+  );
   // 整个 skill 文件夹就是一条软链：另起一句
   assert.equal(
     removeConfirmBody([link("a", "Codex"), link(null, "Cline")]),
-    "将从 Codex 中移除这 1 个 skill：a。Cline 将无法使用它的所有 skill。",
+    "将从 Codex 中移除这 1 个 skill：a。Cline 将无法使用它的所有 skill。文件夹和里面的 skill 都留在原处。",
   );
-  assert.equal(removeConfirmBody([]), "它的 skill 会从列表中移除，不影响任何 agent。");
+  assert.equal(
+    removeConfirmBody([]),
+    "它的 skill 会从列表中移除，不影响任何 agent。文件夹和里面的 skill 都留在原处。",
+  );
 });
-
-test("添加来源弹窗的分组：其他项目在用的写在哪用，检测到的写短路径，带上 skill 给来源行外露；空组不出现", () => {
-  const groups = candidateGroups({
-    subscribed: [
-      sub({ id: "/sa", path: `${WA}/agent_1776847465710_d5z6cowep/skills`, label: "WeiboAP" }),
-    ],
-    elsewhere: [
-      cand({
-        id: "/w",
-        path: "/w",
-        label: "weibo_mini_program",
-        usedIn: [
-          { key: "project:/a", label: "weibo_assistant" },
-          { key: "project:/b", label: "docs-site" },
-        ],
-      }),
-    ],
-    detected: [
-      cand({
-        id: "/x/codex",
-        path: "/x/codex",
-        label: "Codex",
-        shortPath: "~/.codex/skills",
-        skills: ["a", "b"],
-      }),
-      // 已订阅了一个 WeiboAP：候选里的这个与它同名，带上区分片段
-      cand({
-        id: "/x/wa",
-        path: `${WA}/agent_1787890675056_m9ac9h594/skills`,
-        label: "WeiboAP",
-        shortPath: "~/W/agent_1787890675056_m9ac9h594/skills",
-      }),
-    ],
-  });
-  assert.deepEqual(groups, [
-    {
-      title: "其他项目在用的",
-      items: [
-        {
-          path: "/w",
-          name: "weibo_mini_program",
-          sub: "weibo_assistant、docs-site 在用",
-          skills: [],
-        },
-      ],
-    },
-    {
-      title: "检测到的",
-      items: [
-        { path: "/x/codex", name: "Codex", sub: "~/.codex/skills", skills: ["a", "b"] },
-        {
-          path: `${WA}/agent_1787890675056_m9ac9h594/skills`,
-          name: "WeiboAP · 1787…",
-          sub: "~/W/agent_1787890675056_m9ac9h594/skills",
-          skills: [],
-        },
-      ],
-    },
-  ]);
-  assert.deepEqual(candidateGroups({ subscribed: [], elsewhere: [], detected: [] }), []);
-});
-
-// ===== MCP =====
 
 const mcpSub = (over: Partial<McpSubscribedSource>): McpSubscribedSource => ({
   id: "claude-code",
@@ -226,7 +158,6 @@ const mcpSub = (over: Partial<McpSubscribedSource>): McpSubscribedSource => ({
   autoTargets: [],
   ...over,
 });
-
 const mcpCand = (over: Partial<McpCandidateSource>): McpCandidateSource => ({
   ...mcpSub({}),
   usedIn: [],
@@ -234,82 +165,35 @@ const mcpCand = (over: Partial<McpCandidateSource>): McpCandidateSource => ({
 });
 
 test("MCP 页名与空态", () => {
-  // 页名一律「自动同步」（原「管理来源」，spec 2026-09-30-mcp-config-scope R5）：生效范围在胶囊里
-  assert.equal(mcpSourcesTitle(cardbox), "自动同步");
-  assert.equal(mcpSourcesTitle(global), "自动同步");
+  // 页名一律「配置文件」，同页面头那颗键（#503；原「管理来源」「自动同步」，MCP 界面不说「同步」）：生效范围在胶囊里
+  assert.equal(mcpSourcesTitle(), "配置文件");
   assert.equal(noMcpSourcesText(cardbox), "CardBox 还没有写了 MCP 的配置文件");
 });
 
-test("自动同步页的位置名与表格、确认框同一套中文名（#306）：不写 core 的英文 `Claude Code · User`，WeiboAP 照它的名字", () => {
+test("配置文件页的位置名与表格、确认框同一套中文名（#306）：不写 core 的英文 `Claude Code · User`", () => {
   const at = (id: string, label: string, harnessId: string) =>
     mcpSourceName({ id, label, harnessId });
-  assert.equal(at("claude-code", "Claude Code · User MCPs", "claude-code"), "Claude Code 仅自己");
+  // Claude Code 合成一列（#495）：用户级与项目的 .mcp.json 都叫 Claude Code，项目的本地配置另说
+  assert.equal(at("claude-code", "Claude Code · User MCPs", "claude-code"), "Claude Code");
   assert.equal(
     at("project:/a::claude-code:local", "Claude Code · Local MCPs", "claude-code"),
-    "Claude Code 仅自己",
+    "Claude Code 本地配置",
   );
   assert.equal(
     at("project:/a::claude-code", "Claude Code · Project MCPs", "claude-code"),
-    "Claude Code 团队共享",
+    "Claude Code",
   );
   assert.equal(at("codex", "Codex", "codex"), "Codex");
   assert.equal(at("project:/a::cursor", "Cursor · Project", "cursor"), "Cursor");
   assert.equal(at("claude-desktop", "Claude Desktop", "claude-desktop"), "Claude 桌面应用");
-  assert.equal(at("project:/w/agent_1::weiboap", "WeiboAP", "weiboap"), "WeiboAP");
 });
 
-test("MCP 行上两行字：自己的配置文件名字写路径、第二行写是谁的哪一格；以前订阅的别处照旧写名字与它在哪；数服务", () => {
-  const own = mcpSub({
-    own: true,
-    label: "Claude Code · Local",
-    domain: cardbox.key,
-    place: "CardBox",
-    services: [
-      { name: "a", portable: true },
-      { name: "b", portable: false },
-    ],
-  });
-  assert.deepEqual(mcpSourceLines(own, cardbox), {
-    name: "/h/.claude.json",
-    sub: "Claude Code 仅自己",
-  });
-  assert.deepEqual(mcpSourceSubtitle(own, cardbox), {
-    where: "Claude Code 仅自己",
-    count: "2 个 MCP",
-  });
-  // 以前订阅的别处配置：名字写是谁的哪一格（同表格），第二行写它在哪
-  assert.deepEqual(mcpSourceLines(mcpSub({}), cardbox), {
-    name: "Claude Code 仅自己",
-    sub: "用户级",
-  });
-  assert.deepEqual(mcpSourceSubtitle(mcpSub({}), cardbox), { where: "用户级", count: "0 个 MCP" });
-  // 项目里的团队共享（.mcp.json）：路径只写项目里那段
-  const team = mcpSub({
-    own: true,
-    id: "project:/Users/me/code/CardBox::claude-code",
-    label: "Claude Code · Project",
-    domain: cardbox.key,
-    path: "/Users/me/code/CardBox/.mcp.json",
-  });
-  assert.deepEqual(
-    mcpSourceLines(team, { key: "project:/Users/me/code/CardBox", label: "CardBox" }),
-    {
-      name: "/…/.mcp.json",
-      sub: "Claude Code 团队共享",
-    },
-  );
-});
-
-test("MCP 移除：禁用原因、确认正文（服务与位置各自去重；没有时照实说）、搬不过去的提示", () => {
-  assert.equal(
-    mcpOwnRemoveReason(cardbox),
-    "这是 CardBox 自己的配置，要删除其中的服务，请直接修改这份配置",
-  );
+test("MCP 移除：确认正文（服务与位置各自去重；没有时照实说）", () => {
   const item = (name: string, targetId: string) => ({ name, targetId, location: targetId });
-  const nameOf = (id: string) => (id === "p" ? "Claude Code 团队共享" : "Codex");
+  const nameOf = (id: string) => (id === "p" ? "Claude Code 本地配置" : "Codex");
   assert.equal(
     mcpRemoveConfirmBody([item("docs", "p"), item("docs", "c"), item("search", "p")], nameOf),
-    "将从 Claude Code 团队共享、Codex 中删除这 2 个服务：docs、search。",
+    "将从 Claude Code 本地配置、Codex 中删除这 2 个服务：docs、search。",
   );
   // 位置名是中文结尾时紧贴（中西文空格只加在西文与汉字之间）
   assert.equal(
@@ -317,10 +201,6 @@ test("MCP 移除：禁用原因、确认正文（服务与位置各自去重；�
     "将从 Claude 桌面应用中删除这 1 个服务：docs。",
   );
   assert.equal(mcpRemoveConfirmBody([], nameOf), "它的服务会从列表中移除，没有需要撤回的配置。");
-  assert.equal(
-    stuckTip("internal-tools", "Codex"),
-    "internal-tools 用了只有 Codex 支持的写法，无法原样加到其他 agent",
-  );
 });
 
 test("MCP 添加来源弹窗的分组：其他项目在用的写在哪用，检测到的写在哪（服务数在行右端），带上服务给来源行外露；空组不出现", () => {
@@ -366,26 +246,3 @@ test("MCP 添加来源弹窗的分组：其他项目在用的写在哪用，检�
 
 /// DESIGN「「搬不过去」按目标 agent 判断，不按服务一刀切」：只有几家接得住的服务（用命令生成请求头），
 /// 显示的位置里有一家接得住就不标；一家都接不住才标，并说清是哪几家接不住
-test("MCP 搬不过去按目标 agent 判断：哪儿都搬不过去照旧；只有几家接得住时看这里显示的位置", () => {
-  const loc = (harnessId: string, label: string) => ({ harnessId, label, domain: "global" });
-  const codex = loc("codex", "Codex · User");
-  const cursor = loc("cursor", "Cursor · User");
-  const cursorProject = loc("cursor", "Cursor · Project");
-  const gemini = loc("gemini", "Gemini CLI · User");
-  // 哪儿都搬不过去：沿用原来那句
-  assert.equal(
-    mcpStuckTip({ name: "internal-tools", portable: false }, "Codex · User", [cursor]),
-    stuckTip("internal-tools", "Codex · User"),
-  );
-  // 谁都接得住：不标
-  assert.equal(mcpStuckTip({ name: "docs", portable: true }, "Codex · User", [cursor]), null);
-  const helper = { name: "gh", portable: true, onlyHarnesses: ["claude-code", "codex"] };
-  // 显示的位置里有一家接得住：不标
-  assert.equal(mcpStuckTip(helper, "Claude Code · User", [codex, cursor]), null);
-  // 一家都接不住：标，提示框照 DESIGN 写原因（D24：不支持）
-  assert.equal(
-    mcpStuckTip(helper, "Claude Code · User", [cursor, cursorProject, gemini]),
-    "显示的 agent 都不支持用命令生成请求头",
-  );
-  assert.equal(mcpStuckTip(helper, "Claude Code · User", []), "这里没有能加上 gh 的位置");
-});

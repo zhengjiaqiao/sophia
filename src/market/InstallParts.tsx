@@ -1,7 +1,7 @@
 /// 安装类推入页（安装页 06 / 09、从链接安装 07、粘贴 MCP 配置 10）共用的几块（DESIGN「发现与安装 › 安装页」）：
 /// `生效范围`（复用位置页筛选行的胶囊，去掉 `全部`）+ 结果一句与落点路径、勾选行网格、`要填的` 表单、勾选列表的一行、贴底一行。
 /// 只吃 props；带业务状态的钩子在 `useInstall.ts`。
-import { useRef, useState } from "react";
+import { useId, useRef } from "react";
 import type { MouseEvent, ReactNode } from "react";
 import { t, tRich } from "../i18n.ts";
 import {
@@ -10,16 +10,15 @@ import {
   Button,
   CheckRow,
   Checkbox,
-  Chip,
-  ChipRow,
   FadeViewport,
   FloatingToast,
+  HintMark,
   Mono,
-  Note,
   NoticePanel,
-  SectionLabel,
+  RiskNote,
   Tag,
   TextField,
+  TipLines,
   Toast,
   Tooltip,
   TruncTip,
@@ -27,9 +26,8 @@ import {
 } from "../ui/index.ts";
 import { FilterRow } from "../FilterRow.tsx";
 import type { ScopeProject } from "../scopeView.ts";
-import type { ProjectSort } from "../sidebarProjects.ts";
 import type { ToastText } from "../toastText.ts";
-import type { ClaudeCodeScope, LocationKey, McpFieldSpec } from "../types.ts";
+import type { LocationKey, McpFieldSpec } from "../types.ts";
 import {
   downloadTip,
   fieldTag,
@@ -40,24 +38,30 @@ import {
   navOfLocation,
   type AgentRef,
   type DownloadSource,
+  type PlaceNotice,
+  type RowMark,
 } from "./installView.ts";
+import { asSentence } from "../scopeDialogView.ts";
 import { copyDetails } from "../diagnostics.ts";
 import type { SkillDownloadFailure } from "../netFailure.ts";
 import "./install.css";
 
 /// 下载 skill 失败（spec #248、issue #253）：网络那三类（连不上、超时、限流）是灰面板——左端 `!` 看原文、
 /// 按类说的主句、「开着代理再试一次」；别的（仓库或分支不在、仓库太大、压缩包解压失败）带原文时同一块灰面板、
-/// 不给键（再试一次结果一样，#335），没有原文时照旧一行字，`className` 是那一行的样子
+/// 不给键（再试一次结果一样，#335），没有原文时照旧一行字，`className` 是那一行的样子。
+/// `alwaysRetry`：读的是会变的东西（合集介绍页读仓库的成员，#399），别的原因也给 `再试一次`，一律灰面板
 export function DownloadFailure({
   failure,
   className,
   onRetry,
+  alwaysRetry = false,
 }: {
   failure: SkillDownloadFailure;
   className: string;
   onRetry: () => void;
+  alwaysRetry?: boolean;
 }) {
-  if (!failure.retryWithProxy && !failure.detail)
+  if (!failure.retryWithProxy && !failure.detail && !alwaysRetry)
     return <p className={className}>{failure.message}</p>;
   return (
     <div className="install-failure">
@@ -69,7 +73,9 @@ export function DownloadFailure({
         action={
           failure.retryWithProxy
             ? { label: t("common.net.retryWithProxy"), onClick: onRetry }
-            : undefined
+            : alwaysRetry
+              ? { label: t("common.net.retry"), onClick: onRetry }
+              : undefined
         }
       />
     </div>
@@ -78,19 +84,29 @@ export function DownloadFailure({
 
 /// 位置胶囊要的项目（与位置页筛选行同一份数据，调用方从壳里拿）
 export interface InstallPlaces {
-  /// 按最近活跃排好的项目（胶囊取前几个）
+  /// 按最近活跃排好的项目（胶囊取前几个，其余收进末位）
   recent: ReadonlyArray<ScopeProject>;
-  /// 按用户选的排序排好的项目（「更多」列表）
+  /// 全部项目，修改生效范围的 `其余 N 个` 用。#665 起没有排序切换，与 `recent` 是同一份（都按最近活跃）
   sorted: ReadonlyArray<ScopeProject>;
-  sort: ProjectSort;
-  onSort: (sort: ProjectSort) => void;
 }
 
-/// 区块：区块小标（下 7 一条 hairline）+ 内容
-export function InstallBlock({ label, children }: { label: string; children: ReactNode }) {
+/// 区块：节名（17 / 600，节下不画线，同设置页，#406）+ 内容。
+/// `count`：块名后的计数（`17 个里选了 3`），灰字（`count` 13 / 400 `ink-faint`）
+export function InstallBlock({
+  label,
+  count,
+  children,
+}: {
+  label: string;
+  count?: string;
+  children: ReactNode;
+}) {
   return (
     <section className="install-block">
-      <SectionLabel rule>{label}</SectionLabel>
+      <h2 className="install-block__name">
+        {label}
+        {count ? <span className="install-block__count">{count}</span> : null}
+      </h2>
       <div className="install-block__body">{children}</div>
     </section>
   );
@@ -99,23 +115,23 @@ export function InstallBlock({ label, children }: { label: string; children: Rea
 /// `生效范围`：与 `我的` 筛选行同一种单选胶囊，去掉 `全部`（R9）；悬停项目胶囊，提示框出这个位置的完整落点。
 /// `name`：给了（装一个时是名字，几个时是 null）就在胶囊下写两行——结果一句（13 `ink`：`所有项目都能用` /
 /// `只在 CardBox 中能用`）+ 落点路径（等宽 12 `ink-faint`，常显，#275）；不给（MCP）就不写。
-/// `blocked`：落点已有同名的（`用户级的通用仓库里已经有 pdf` + `在访达中显示 ↗`）
+/// `notice`：落点已有同名的那一句 + `在访达中显示 ↗`（`placeNotice`）——拒绝的、内容相同的一句 13 `ink`；
+/// 内容不同的是风险提醒（句首红三角，#511：按安装就覆盖），有软链接指向它时下一行灰字一句后果
 export function PlaceBlock({
   places,
   value,
   onChange,
   name,
-  blocked,
+  notice,
   onReveal,
 }: {
   places: InstallPlaces;
   value: LocationKey;
   onChange: (key: LocationKey) => void;
   name?: string | null;
-  blocked?: { reason: string; path: string } | null;
+  notice?: PlaceNotice | null;
   onReveal?: (path: string) => void;
 }) {
-  const [open, setOpen] = useState(false);
   const landing =
     name === undefined
       ? null
@@ -124,14 +140,8 @@ export function PlaceBlock({
     <InstallBlock label={t("market.install.blockPlace")}>
       <FilterRow
         recent={places.recent}
-        sorted={places.sorted}
         location={navOfLocation(value)}
         onLocation={(l) => onChange(locationOfNav(l))}
-        sort={places.sort}
-        onSort={places.onSort}
-        listOpen={open}
-        listFocus={0}
-        onListOpen={setOpen}
         all={false}
         rowLabel={null}
         tipOf={(p) => landingTip(p.path, name ?? null)}
@@ -144,149 +154,137 @@ export function PlaceBlock({
           </p>
         </div>
       ) : null}
-      {blocked ? (
+      {notice ? (
         <p className="install-blocked">
           {/* 句后浅键：不垫底，与句子之间一个「 · 」（2026-10-06）；`·` 跟着键走、不留在行尾 */}
           <span>
-            {blocked.reason}
-            {" ·\u00a0"}
-            <Button variant="quiet" inline onClick={() => onReveal?.(blocked.path)}>
-              {t("market.install.reveal")}
-            </Button>
+            {notice.tone === "risk" ? (
+              <RiskNote>
+                {notice.text}
+                {" ·\u00a0"}
+                <Button variant="quiet" inline onClick={() => onReveal?.(notice.path)}>
+                  {t("market.install.reveal")}
+                </Button>
+              </RiskNote>
+            ) : (
+              <>
+                {notice.text}
+                {" ·\u00a0"}
+                <Button variant="quiet" inline onClick={() => onReveal?.(notice.path)}>
+                  {t("market.install.reveal")}
+                </Button>
+              </>
+            )}
           </span>
         </p>
       ) : null}
+      {notice?.consequence ? <p className="install-consequence">{notice.consequence}</p> : null}
     </InstallBlock>
   );
 }
 
-/// 项目位置里 Claude Code 写到哪一格的选择（R8）：位置是用户级时不给（用户级本来就只给自己）
-export function claudeScopeChoice(
-  places: InstallPlaces,
-  location: LocationKey,
-  value: ClaudeCodeScope,
-  onChange: (next: ClaudeCodeScope) => void,
-):
-  { value: ClaudeCodeScope; onChange: (next: ClaudeCodeScope) => void; place: string } | undefined {
-  if (location === "global") return undefined;
-  const place =
-    places.sorted.find((p) => p.key === location)?.label ?? t("market.install.thisProject");
-  return { value, onChange, place };
+/// 勾选列表那一句是风险提醒（#511）：那一句整句读全、折行，不截断（`install-pick__risk`）
+export function PickRisk({ children }: { children: ReactNode }) {
+  return (
+    <span className="install-pick__risk">
+      <RiskNote>{children}</RiskNote>
+    </span>
+  );
 }
 
 /// 一行勾选行此刻的样子：名字后那一句，与不能勾的原因；`path`（MCP）：这个 agent 的配置文件，悬停这一行出
 /// `写入 ~/.codex/config.toml`（第二层，#276；不能勾的行悬停出原因，不出它）
 export interface AgentRowView {
   note?: string;
+  /// 名字后那一句是风险提醒（#511：那里有一份内容不同的同名，勾着就覆盖）
+  warn?: string;
   disabledReason?: string;
   path?: string;
   /// 原因背后的精确值（第二层，等宽）：悬停这一行时在原因或 `写入 <路径>` 下另起一行
   detail?: string;
+  /// 名字后的「!」说明记号键（MCP 部分写不过去，#512）
+  mark?: RowMark;
+}
+
+/// 一行名字后的那几句（读屏用）：复选键有 `aria-label`，行里的字不进可访问名，另挂 `aria-describedby` 念出来（#527）。
+/// 风险提醒只算勾着的；写不过去的原因 / 说明（`note`）照常；「!」记号键的几句在不能勾的行不出
+function rowSay(view: AgentRowView, checked: boolean): string[] {
+  const disabled = view.disabledReason !== undefined;
+  const first = view.warn && checked && !disabled ? view.warn : view.note;
+  return [...(first ? [first] : []), ...(disabled ? [] : (view.mark?.lines ?? []))];
 }
 
 /// `给谁用`：勾选行（勾选框 + agent 图标 + 名字 + 名字后一句），两列或一列（粘贴 MCP 配置：
-/// 放得下原因句）。不能勾的行画成没勾
+/// 放得下原因句）。不能勾的行画成没勾。
+/// 部分写不过去的行名字后一枚「!」说明记号键（`mark`，#512 对齐 #498）：键不能套在行这颗键里，放在行外的槽
+/// （`after`）；这一行另挂 `aria-describedby` 指向同样几句，读屏念到这一行时一并念出。每一行都给槽（没有键时给
+/// null）：检查回来、换生效范围时结构不变，焦点不丢
 export function AgentChecks({
   rows,
   checked,
   onToggle,
   viewOf,
   columns = 2,
-  claudeScope,
 }: {
   rows: ReadonlyArray<AgentRef>;
   checked: ReadonlyArray<string>;
   onToggle: (id: string, on: boolean) => void;
   viewOf: (id: string) => AgentRowView;
   columns?: 1 | 2;
-  /// 位置是项目时：Claude Code 写到哪一格（spec 2026-09-30-mcp-claude-self-team R8）。不给＝不出选择（用户级）
-  claudeScope?: {
-    value: ClaudeCodeScope;
-    onChange: (next: ClaudeCodeScope) => void;
-    place: string;
-  };
 }) {
-  const scoped =
-    claudeScope !== undefined &&
-    checked.includes("claude-code") &&
-    viewOf("claude-code").disabledReason === undefined;
+  const markId = useId();
+  const views = rows.map((a) => ({ a, view: viewOf(a.id) }));
   return (
     <>
       <div className={columns === 1 ? "install-agents install-agents--one" : "install-agents"}>
-        {rows.map((a) => {
-          const view = viewOf(a.id);
+        {views.map(({ a, view }) => {
           const disabled = view.disabledReason !== undefined;
-          const check = (
+          const writesTo = view.path
+            ? tRich("market.mcp.writesTo", { path: <Mono inherit>{view.path}</Mono> })
+            : null;
+          const detail = view.detail ? <Mono inherit>{view.detail}</Mono> : null;
+          // 悬停这一行：`写入 <路径>` 与精确值（能勾的行；不能勾的行由原因与精确值占着）
+          const tip =
+            writesTo && detail ? (
+              <>
+                <div>{writesTo}</div>
+                <div>{detail}</div>
+              </>
+            ) : (
+              (writesTo ?? detail)
+            );
+          const mark = disabled ? undefined : view.mark;
+          // 风险提醒只给勾着的：没勾就不会覆盖。名字由 aria-label 给，里面的提醒读屏念不到，另挂 aria-describedby（#527）
+          const warn = view.warn && checked.includes(a.id) && !disabled ? view.warn : undefined;
+          const described = rowSay(view, checked.includes(a.id)).length > 0;
+          return (
             <CheckRow
               key={a.id}
               size="grid"
               checked={!disabled && checked.includes(a.id)}
               onChange={(on) => onToggle(a.id, on)}
               icon={<AgentIcon id={a.id} name={a.name} />}
-              note={view.note}
+              note={warn ? <RiskNote>{warn}</RiskNote> : view.note}
+              tip={disabled ? undefined : (tip ?? undefined)}
               disabledReason={view.disabledReason}
-              reasonDetail={view.detail ? <Mono inherit>{view.detail}</Mono> : undefined}
+              reasonDetail={detail ?? undefined}
               label={a.name}
+              after={mark ? <HintMark kind="warn" label={mark.label} lines={mark.lines} /> : null}
+              aria-describedby={described ? `${markId}-${a.id}` : undefined}
             >
               {a.name}
             </CheckRow>
           );
-          const writesTo = view.path
-            ? tRich("market.mcp.writesTo", { path: <Mono inherit>{view.path}</Mono> })
-            : null;
-          const detail = view.detail ? <Mono inherit>{view.detail}</Mono> : null;
-          const row =
-            (writesTo || detail) && !disabled ? (
-              <Tooltip
-                key={a.id}
-                content={
-                  writesTo && detail ? (
-                    <>
-                      <div>{writesTo}</div>
-                      <div>{detail}</div>
-                    </>
-                  ) : (
-                    (writesTo ?? detail)
-                  )
-                }
-              >
-                {check}
-              </Tooltip>
-            ) : (
-              check
-            );
-          // 勾选行是一颗键，单选片不能放在它里面：并排放在同一格，紧跟名字
-          return scoped && a.id === "claude-code" ? (
-            <div key={a.id} className="install-scope">
-              {row}
-              <ChipRow
-                listLabel={t("market.install.claudeScopeLabel", { agent: "Claude Code" })}
-                wrap={false}
-              >
-                <Chip
-                  selected={claudeScope.value === "self"}
-                  onClick={() => claudeScope.onChange("self")}
-                >
-                  {t("mcp.claude.selfScope")}
-                </Chip>
-                <Chip
-                  selected={claudeScope.value === "team"}
-                  onClick={() => claudeScope.onChange("team")}
-                >
-                  {t("mcp.claude.teamScope")}
-                </Chip>
-              </ChipRow>
-            </div>
-          ) : (
-            row
-          );
         })}
       </div>
-      {scoped ? (
-        <p className="install-scope__hint">
-          {t("market.install.scopeHint", { place: claudeScope.place, file: ".mcp.json" })}
-        </p>
-      ) : null}
+      {views.map(({ a, view }) => {
+        const lines = rowSay(view, checked.includes(a.id));
+        return lines.length > 0 ? (
+          <span key={a.id} id={`${markId}-${a.id}`} hidden>
+            {lines.join(" ")}
+          </span>
+        ) : null;
+      })}
     </>
   );
 }
@@ -350,7 +348,7 @@ export function FieldsBlock({
   fields: ReadonlyArray<McpFieldSpec>;
   values: Readonly<Record<string, string>>;
   onChange: (key: string, value: string) => void;
-  /// 说明句下面、这一块的最后（「同时加进 .gitignore」）
+  /// 说明句下面、这一块的最后（「不随仓库提交」）
   footer?: ReactNode;
 }) {
   return (
@@ -392,40 +390,58 @@ export function FieldsBlock({
   );
 }
 
-/// 密钥提醒（S19，spec 2026-10-05-skill-mcp-batch2）：往 git 仓库里的项目文件写像密钥的值时，一个默认不勾的
-/// 勾选行「同时加进 .gitignore」。解释不常显，进提示框（悬停这一行、键盘焦点到它时出）：哪几个文件在仓库里、
-/// 不加会怎样、勾上加哪几行（`keyHintTip`）。放在 `要填的` 最后——先填密钥，再决定要不要加；没有那一块时放在
-/// `给谁用` 最后。想自用的人勾一下，想共享给队友的不受影响。
-/// 目标文件已被 git 跟踪的（`tracked`，加进 .gitignore 也挡不住）不出勾选，在同一个位置说一句（现成的 `Note`，
-/// 13 `ink-mute`；产品负责人 2026-10-06）；两种都有时勾选在上、那一句在下
+/// 密钥提醒（S19，spec 2026-10-05-skill-mcp-batch2；#492）：往 git 仓库里的项目文件写像密钥的值时，一个默认不勾的
+/// 勾选行「不随仓库提交」，管给谁用里所有会写项目文件的 agent：Claude Code 勾上改存到本地配置，别的 agent 勾上把各自的
+/// 项目文件加进 .gitignore。解释不常显，进提示框（悬停这一行、键盘焦点到它时出）：不勾会怎样、勾上各家怎么处理
+/// （`keyHintTip`）。放在 `要填的` 最后——先填密钥，再决定要不要；没有那一块时放在 `给谁用` 最后。
+/// 想自用的人勾一下，想共享给队友的不受影响。
+/// 目标文件已被 git 跟踪的（`tracked`，加进 .gitignore 也挡不住）不出勾选，那一句进一枚「!」说明记号键（短词
+/// `含 API Key`，#512 对齐 #498 修改生效范围）：有勾选时跟在勾选行名字后（行外的槽，勾选行另挂 `aria-describedby`
+/// 一并念出），没有勾选时单独放在同一个位置。
+/// 修改生效范围、「保留这份」的确认框也用这一块（原 `ScopeKeyHint`，#512 合在一处）：勾选行的档与紧挨的正文同一档
+/// （DESIGN-components「勾选行 › 字号随场景」）——安装页与修改生效范围跟在 13 / 14 号的字后，小档；「保留这份」紧挨
+/// 15 号的确认框正文，默认档（`size="list"`）
 export function KeyHintBlock({
   checked,
   onChange,
   tip,
   tracked,
+  size = "small",
 }: {
   checked: boolean;
   onChange: (next: boolean) => void;
-  /// 勾选的提示框文字（`keyHintTip`）；没有要提醒的为 null，不出勾选
+  /// 勾选的提示框文字（`keyHintTip` / `scopeKeyHintTip`）；没有要提醒的为 null，不出勾选
   tip: string | null;
-  /// 已被跟踪的那一句（`keyTrackedNote`）；没有为 null
-  tracked: string | null;
+  /// 已被跟踪的那一句（`keyTrackedNote` / `scopeTrackedNote`）；没有为 null
+  tracked?: string | null;
+  size?: "small" | "list";
 }) {
+  const markId = useId();
+  const line = tracked ? asSentence(tracked) : null;
+  const mark =
+    line !== null ? <HintMark kind="warn" label={t("mcp.scope.markKey")} lines={[line]} /> : null;
   return (
     <>
       {tip !== null ? (
         <div className="install-keyhint">
-          <Tooltip content={tip}>
-            <CheckRow size="small" checked={checked} onChange={onChange}>
-              {t("market.install.addGitignore")}
-            </CheckRow>
-          </Tooltip>
+          <CheckRow
+            size={size}
+            checked={checked}
+            onChange={onChange}
+            tip={tip}
+            after={mark}
+            aria-describedby={line !== null ? markId : undefined}
+          >
+            {t("market.install.noCommit")}
+          </CheckRow>
+          {line !== null ? (
+            <span id={markId} hidden>
+              {line}
+            </span>
+          ) : null}
         </div>
-      ) : null}
-      {tracked !== null ? (
-        <div className="install-keyhint-note">
-          <Note>{tracked}</Note>
-        </div>
+      ) : mark ? (
+        <div className="install-keyhint-mark">{mark}</div>
       ) : null}
     </>
   );
@@ -457,7 +473,8 @@ export function PickRow({
   blocked?: string | null;
   /// 行尾动作（`在访达中显示 ↗`）
   action?: ReactNode;
-  /// 悬停名字时的提示框（第二层：从链接安装每行的仓库内路径，等宽）；不能勾的行也出
+  /// 悬停名字时的提示框（第二层：从链接安装每行的仓库内路径，等宽）；不能勾的行也出。
+  /// 名字被截断时提示框先写全名、下一行写它
   tip?: ReactNode;
   /// 钉在列表顶上、不随列表滚走（全选那一行）
   pinned?: boolean;
@@ -470,6 +487,8 @@ export function PickRow({
     // 半选时点行同点框：全选
     onChange(checked !== true);
   };
+  const sayId = useId();
+  const says = Boolean(blocked ?? detail);
   const classes = ["install-pick"];
   if (disabled) classes.push("is-blocked");
   if (pinned) classes.push("is-pinned");
@@ -480,14 +499,24 @@ export function PickRow({
           checked={!disabled && checked}
           onChange={onChange}
           label={label}
+          describedBy={says ? sayId : undefined}
           disabledReason={blocked ?? undefined}
         />
       </span>
-      {/* 没有提示框时包层不占盒（display: contents），名字一列照旧定宽 */}
+      {/* 没有提示框时包层不占盒（display: contents），名字自己是列表网格里的一格。
+          名字超过列宽上限被截断时，悬停名字出全名（有 `tip` 时第二行照旧写它）；没截断时只出 `tip` */}
       <Tooltip content={tip}>
-        <span className="install-pick__name">{name}</span>
+        {typeof name === "string" ? (
+          <TruncTip content={tip ? <TipLines main={name} detail={tip} /> : name} fit="shrink">
+            <span className="install-pick__name">{name}</span>
+          </TruncTip>
+        ) : (
+          <span className="install-pick__name">{name}</span>
+        )}
       </Tooltip>
-      <span className="install-pick__detail">{blocked ?? detail}</span>
+      <span id={says ? sayId : undefined} className="install-pick__detail">
+        {blocked ?? detail}
+      </span>
       {action ? <span className="install-pick__action">{action}</span> : null}
     </div>
   );
@@ -590,21 +619,18 @@ export function InstallFooter({
               <Toast {...failure.toast} onDismiss={onDismissFailure} onClose={onDismissFailure} />
             </FloatingToast>
           ) : null}
-          {busy ? (
-            <BusySlot busy label={busyLabel} className="install-foot__busy">
-              <Button variant="primary" size="row">
+          {/* BusySlot 常驻、busy 走 prop：键忙闲都是同一颗，焦点不丢（#440） */}
+          <BusySlot busy={busy} label={busyLabel} className="install-foot__busy">
+            {block && !busy ? (
+              <Button variant="primary" size="row" disabled disabledReason={block}>
                 {label}
               </Button>
-            </BusySlot>
-          ) : block ? (
-            <Button variant="primary" size="row" disabled disabledReason={block}>
-              {label}
-            </Button>
-          ) : (
-            <Button variant="primary" size="row" onClick={onSubmit}>
-              {label}
-            </Button>
-          )}
+            ) : (
+              <Button variant="primary" size="row" onClick={() => !busy && onSubmit()}>
+                {label}
+              </Button>
+            )}
+          </BusySlot>
         </span>
       </span>
     </div>

@@ -9,10 +9,10 @@
   min-height: var(--control-h);
 }
 
-/* 节名是 `head` 档（Condensed 16 / 600）；汉字落到苹方、字距 0。节名是内容（原样），不经 Cap */
+/* 节名是 `head` 档（Barlow 16 / 600）；汉字落到苹方；原样、字距 0 */
 .ss-section__title {
   margin: 0;
-  font-family: var(--font-cond);
+  font-family: var(--font-ui);
   font-size: var(--size-head);
   font-weight: 600;
   line-height: var(--leading-head);

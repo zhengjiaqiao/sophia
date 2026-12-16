@@ -1,4 +1,4 @@
-//! MCP 的来源订阅：每个位置（全局、某个项目、某个 WeiboAP agent，即域）订阅了哪些配置位置。
+//! MCP 的来源订阅：每个位置（全局、某个项目，即域）订阅了哪些配置位置。
 //!
 //! 与 skill 的 `subscriptions` 同一套：来源是订阅的单位，订阅了的来源，它的**全部**服务都进这个
 //! 位置的列表，没写进的格是 Missing。来源＝一处配置（`Claude Code · User`），用位置 id 记。
@@ -24,7 +24,7 @@ use crate::atomicfile::{self, FileState};
 use crate::fs::normalize;
 use crate::jsonedit::{self, NoDuplicates};
 use crate::models::AutoRun;
-use crate::subscriptions::{distinguishing_segments, DomainName};
+use crate::subscriptions::{distinguishing_segments, DomainName, SyncAgent, SyncAgents};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -78,8 +78,10 @@ pub struct McpSubscribedSource {
     pub source: McpSourceSummary,
     /// 这个位置自己的配置：永远算已订阅，不能移除
     pub own: bool,
-    /// 「以后新出现的自动写进」在这个位置的目标 id；空＝关着
+    /// 「以后新出现的自动写进」在这个位置的目标 id（#646 起由这个范围的勾选推出，开着也可能为空）
     pub auto_targets: Vec<String>,
+    /// 这一行的自动同步开着（#646，默认关）：规则在、开着
+    pub auto_sync: bool,
     /// 这个位置的规则最近一次真正写进去了东西的执行；从没写进过为 `None`（序列化成 `null`）
     pub last_auto: Option<AutoRun>,
 }
@@ -104,6 +106,8 @@ pub struct McpSourceList {
     pub elsewhere: Vec<McpCandidateSource>,
     /// 检测到的其余配置（有服务定义的）
     pub detected: Vec<McpCandidateSource>,
+    /// 节头「自动同步到」的菜单（#646）：这个范围能选的 agent，各自勾没勾
+    pub agents: Vec<SyncAgent>,
 }
 
 /// 移除来源时会拿掉的一项：哪个服务、从哪个位置
@@ -147,7 +151,7 @@ pub fn subscribed(location: &McpLocation, key: &str, subs: &McpSubscriptions) ->
 fn ruled_into(location: &McpLocation, key: &str, rules: &[McpAutoImportRule]) -> bool {
     rules
         .iter()
-        .any(|r| r.source.id == location.id && r.target_domain == key && !r.targets.is_empty())
+        .any(|r| r.source.id == location.id && r.target_domain == key && r.on)
 }
 
 /// 把老数据与新证据写进各位置的订阅记录；返回是否改动过。
@@ -219,10 +223,10 @@ pub fn subscribe(
 }
 
 /// 位置名写法 `Claude Code · User`：去掉 `MCPs` 这类泛称；只有 agent 名的补上作用域
-/// （全局 `User`、项目 `Project`）。WeiboAP 一个 agent 只有一处，不补
+/// （全局 `User`、项目 `Project`）
 pub fn source_label(location: &McpLocation) -> String {
     let base = location.label.trim_end_matches(" MCPs");
-    if base.contains(" · ") || location.harness_id == "weiboap" {
+    if base.contains(" · ") {
         base.to_string()
     } else if location.domain == GLOBAL {
         format!("{base} · User")
@@ -231,7 +235,7 @@ pub fn source_label(location: &McpLocation) -> String {
     }
 }
 
-/// 域的显示名：全局 / 项目（或 WeiboAP agent）文件夹名
+/// 域的显示名：全局 / 项目文件夹名
 pub fn domain_label(key: &str) -> String {
     match key.strip_prefix("project:") {
         Some(path) => Path::new(path)
@@ -292,7 +296,7 @@ fn fill_places(all: &mut [&mut McpSourceSummary]) {
     }
 }
 
-/// 来源管理页：这个位置已订阅的来源，以及 `+ 来源` 的两组候选。只读。
+/// 来源管理页：这个位置已订阅的来源，以及 `+ 来源` 的两组候选。只读。`picks` 是各范围同步到哪几家（#646）。
 ///
 /// 自己的配置只列有服务定义的（或开着规则的）：空的那几处列出来只是一排「0 个 MCP」；
 /// 主视图藏起来的位置（还没建的 `.mcp.json` 等）不当来源。候选同理只列有服务的
@@ -301,6 +305,7 @@ pub fn list(
     overview: &McpOverview,
     subs: &McpSubscriptions,
     rules: &[McpAutoImportRule],
+    picks: &SyncAgents,
 ) -> McpSourceList {
     let here: Vec<&str> = overview
         .locations
@@ -312,7 +317,7 @@ pub fn list(
     let rule_of = |l: &McpLocation| {
         rules
             .iter()
-            .find(|r| r.source.id == l.id && r.target_domain == key)
+            .find(|r| r.source.id == l.id && r.target_domain == key && r.on)
     };
     let targets_of = |l: &McpLocation| -> Vec<String> {
         rule_of(l)
@@ -332,12 +337,13 @@ pub fn list(
         .filter(|l| subscribed(l, key, subs))
         .filter_map(|l| {
             let own = is_own(l, key);
-            let auto_targets = targets_of(l);
-            let listed = !own || (!l.matrix_hidden && has_services(l)) || !auto_targets.is_empty();
+            let auto_sync = rule_of(l).is_some();
+            let listed = !own || (!l.matrix_hidden && has_services(l)) || auto_sync;
             listed.then(|| McpSubscribedSource {
                 source: summary(l, overview),
                 own,
-                auto_targets,
+                auto_targets: targets_of(l),
+                auto_sync,
                 last_auto: rule_of(l).and_then(|r| r.last_auto),
             })
         })
@@ -399,6 +405,7 @@ pub fn list(
         subscribed: subscribed_list,
         elsewhere,
         detected,
+        agents: super::sync::agents(picks, &overview.locations, key),
     }
 }
 
@@ -441,7 +448,7 @@ pub(super) fn same_copy(
 }
 
 /// 移除之前的只读清单：这个来源的服务里，本位置哪几处有一份与它一致的（服务名 × 位置）。
-/// WeiboAP 的数据库不在这里改，不列。自己的配置返回拒绝的原因
+/// 自己的配置返回拒绝的原因
 pub fn plan_remove(
     key: &str,
     source_id: &str,
@@ -451,7 +458,7 @@ pub fn plan_remove(
     let mut items = Vec::new();
     if let Some(source) = source {
         let from = super::parse(source);
-        for target in here.iter().filter(|t| t.harness_id != "weiboap") {
+        for target in here.iter() {
             let parsed = super::parse(target);
             if parsed.issue.is_some() {
                 continue;
@@ -503,9 +510,6 @@ pub fn remove(
     let mut groups: BTreeMap<PathBuf, Vec<(&McpRemovalItem, &McpLocation)>> = BTreeMap::new();
     for item in items {
         match here.iter().copied().find(|l| l.id == item.target_id) {
-            Some(target) if target.harness_id == "weiboap" => {
-                skip_all(&mut report, &[item], super::removal::weibo_message());
-            }
             Some(target) => groups
                 .entry(normalize(&target.path))
                 .or_default()

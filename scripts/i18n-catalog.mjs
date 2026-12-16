@@ -259,7 +259,6 @@ const ALSO_NAMED = {
   "mcp.cell.unsupported": ["service"],
   "mcp.cell.unsupportedField": ["service"],
   "mcp.differ.message": ["service"],
-  "sources.stuck.noPlace": ["service"],
 };
 
 /// 这个键的这个占位符放不放名字

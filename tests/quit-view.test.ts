@@ -8,6 +8,7 @@ import { setLocale, t } from "../src/i18n.ts";
 import {
   quitBusyText,
   quitConfirmText,
+  quitFailureDetail,
   quitFailureText,
   quitNeedsConfirm,
 } from "../src/quitView.ts";
@@ -94,7 +95,12 @@ test("#266 WorkBuddy 里写着 Sophia 的模型：退出要确认，主句点名
     quitConfirmText(preview({ codex: true, claude: true, workbuddy: true })).body,
     "Codex、Claude、WorkBuddy 接入的第三方模型会先移除，下次打开 Sophia 再接回来。Codex 和 Claude 会马上重启，正在进行的对话会中断。",
   );
-  const fail = (agent: "codex" | "workbuddy") => ({ agent, code: "internal", message: "…" });
+  const fail = (agent: "codex" | "workbuddy") => ({
+    agent,
+    step: agent === "codex" ? ("restart" as const) : ("restore" as const),
+    code: "internal",
+    message: "…",
+  });
   assert.deepEqual(quitFailureText([fail("workbuddy")]), {
     title: "从 WorkBuddy 移除 Sophia 加的模型失败",
     body: "Sophia 退出后 WorkBuddy 里 Sophia 加的模型无法使用，重新打开 Sophia 就能恢复。",
@@ -111,7 +117,12 @@ test("忙碌一句跟着 quit-progress 的 step 走", () => {
 });
 
 test("AC10 没做成的说明：Codex / Claude / 两家；都做成为 null", () => {
-  const fail = (agent: "codex" | "claude") => ({ agent, code: "desktop_busy", message: "…" });
+  const fail = (agent: "codex" | "claude") => ({
+    agent,
+    step: "restart" as const,
+    code: "desktop_busy",
+    message: "…",
+  });
   assert.equal(quitFailureText([]), null);
   assert.deepEqual(quitFailureText([fail("codex")]), {
     title: "Codex 重启失败",
@@ -127,6 +138,56 @@ test("AC10 没做成的说明：Codex / Claude / 两家；都做成为 null", ()
   });
 });
 
+test("#444 Codex 没改回（设置没写成、仍指着路由）：不说「已改回」，照 Claude 那句说后果与恢复办法；原文进「!」", () => {
+  const restore = {
+    agent: "codex" as const,
+    step: "restore" as const,
+    code: "internal",
+    message: "配置写入失败",
+  };
+  const claude = {
+    agent: "claude" as const,
+    step: null,
+    code: "desktop_busy",
+    message: "Claude 15 秒内没有退出",
+  };
+  assert.deepEqual(quitFailureText([restore]), {
+    title: "Codex 改回官方模型失败",
+    body: "Sophia 退出后 Codex 暂时无法使用，重新打开 Sophia 就能恢复。",
+  });
+  assert.deepEqual(quitFailureText([restore, claude]), {
+    title: "Codex 和 Claude 改回官方模型失败",
+    body: "Sophia 退出后 Codex 和 Claude 暂时无法使用，重新打开 Sophia 就能恢复。",
+  });
+  // Codex 只是重启失败、Claude 没改回：照旧
+  assert.deepEqual(
+    quitFailureText([
+      { ...restore, agent: "claude" },
+      { ...restore, step: "restart" },
+    ]),
+    {
+      title: "Codex 和 Claude 重启失败",
+      body: "Codex 已改回官方模型，手动重启它就能用。Sophia 退出后 Claude 暂时无法使用，重新打开 Sophia 就能恢复。",
+    },
+  );
+  assert.equal(
+    quitFailureDetail([restore, claude]),
+    "Codex: 配置写入失败\nClaude: Claude 15 秒内没有退出",
+  );
+  assert.equal(quitFailureDetail([{ ...restore, message: "" }]), null);
+  try {
+    setLocale("en");
+    assert.deepEqual(quitFailureText([restore]), {
+      title: "Couldn't switch Codex back to the official models",
+      body: "Codex won't work after Sophia quits. Open Sophia again to restore it.",
+    });
+    setLocale("zh-Hant");
+    assert.equal(quitFailureText([restore, claude])!.title, "Codex 和 Claude 改回官方模型失敗");
+  } finally {
+    setLocale("zh-Hans");
+  }
+});
+
 test("English 与繁體：退出写 Quit / 結束，句子之间 English 留空格", () => {
   try {
     setLocale("en");
@@ -138,8 +199,8 @@ test("English 与繁體：退出写 Quit / 結束，句子之间 English 留空�
     );
     const both = quitFailureText(
       [
-        { agent: "codex", code: "x", message: "" },
-        { agent: "claude", code: "x", message: "" },
+        { agent: "codex", step: "restart", code: "x", message: "" },
+        { agent: "claude", step: null, code: "x", message: "" },
       ],
       "Codex",
     );
@@ -161,7 +222,7 @@ test("Confirm 忙碌：键区原位锁住（过了门槛换成刻度 + 一句）
     onCancel: noop,
     busy: "正在重启 Codex",
   });
-  assert.match(html, /ss-confirm__foot"><span class="ss-locked" aria-busy="true">/);
+  assert.match(html, /ss-confirm__foot"><span class="ss-locked" data-busyslot="" aria-busy="true">/);
   const idle = render(Confirm, {
     title: "退出 Sophia？",
     confirmLabel: "退出",
@@ -181,6 +242,21 @@ test("Confirm 单键：不给 onCancel 就只有主动作一颗键", () => {
   assert.equal((html.match(/<button/g) ?? []).length, 1);
   assert.doesNotMatch(html, />取消</);
   assert.match(html, /ss-btn--primary/);
+});
+
+test("#444 Confirm 单键带原文：标题前一颗「!」（同出错页标题），没有原文不画；退出没做成的框把原文交给它", () => {
+  const html = render(Confirm, {
+    title: "Codex 改回官方模型失败",
+    confirmLabel: "退出",
+    onConfirm: noop,
+    details: { text: "Codex: 配置写入失败", onCopy: noop },
+  });
+  assert.match(html, /ss-confirm__title ss-confirm__title--details/);
+  assert.match(html, /ss-markbtn--title/);
+  assert.match(html, /aria-label="查看错误详情"/);
+  const plain = render(Confirm, { title: "Codex 重启失败", confirmLabel: "退出", onConfirm: noop });
+  assert.doesNotMatch(plain, /ss-markbtn/);
+  assert.match(src("QuitFlow.tsx"), /quitFailureDetail\(stage\.failures\)/);
 });
 
 test("退出流程：菜单 ⌘Q 经 quit-requested 到主窗口（窗口正中），托盘用同一段流程的窄面板；托盘不再直接退出", () => {
@@ -210,27 +286,30 @@ test("退出流程：菜单 ⌘Q 经 quit-requested 到主窗口（窗口正中�
 
 test("AC5 另一个 Sophia 占着端口：不看开关也出待办（Codex 设置已改回、开关是关的），键是再试一次", () => {
   const s = state({ portNotice: { code: "another_sophia", port: 47328 }, wanted: true });
-  assert.deepEqual(routerTodo(s, false, "原话"), {
+  assert.deepEqual(routerTodo(s, false, { reason: "原话" }), {
     message: "另一个 Sophia 正在运行",
     reason: "退出它之后再试一次",
+    detail: null,
     label: "再试一次",
     busy: "正在重新连接",
   });
   assert.equal(showRouterTodo(s, false), true);
 });
 
-test("AC5a 端口都被占：说范围", () => {
+test("AC5a 端口都被占：第一层只说结果，端口范围进「!」（#344）", () => {
   const todo = routerTodo(state({ portNotice: { code: "ports_busy" } }), true, null);
-  assert.equal(todo?.message, "第三方模型用不了");
-  assert.equal(todo?.reason, "本机 47328–47339 端口都被别的程序占用了");
+  assert.equal(todo?.message, "第三方模型无法使用");
+  assert.equal(todo?.reason, "端口被其他程序占用");
+  assert.equal(todo?.detail, "端口 47328–47339 均被占用");
 });
 
 test("无法连接第三方模型（路由没在跑、没有端口说明）：照旧自愈过一次才出，原因是自愈失败的原话；都好时没有", () => {
   const down = state({ enabled: true });
   assert.equal(routerTodo(down, false, null), null);
-  assert.deepEqual(routerTodo(down, true, "原话"), {
+  assert.deepEqual(routerTodo(down, true, { reason: "原话", detail: "port 47328: 原文" }), {
     message: "无法连接第三方模型",
     reason: "原话",
+    detail: "port 47328: 原文",
     label: "重新连接",
     busy: "正在重新连接",
   });
@@ -295,10 +374,7 @@ test("AC17 开机启动是「通用」一节的第三行（外观之后、`Skill
   );
   assert.equal(t("settings.general.section"), "通用");
   assert.equal(t("settings.startup.autostart"), "开机启动");
-  assert.equal(
-    t("settings.startup.autostartNote"),
-    "登录后自动打开，只出现在菜单栏；不开的话，重启电脑后要先打开 Sophia，第三方模型才能用",
-  );
+  assert.equal(t("settings.startup.autostartNote"), "登录后在菜单栏运行，第三方模型开机就能用");
 });
 
 test("AC19 文案里不再有后台服务、退出不受影响的说法", () => {
@@ -315,8 +391,4 @@ test("AC19 文案里不再有后台服务、退出不受影响的说法", () => 
       );
     }
   }
-  assert.equal(
-    t("tray.closeHint.message"),
-    "要退出，点菜单栏图标里的「退出」。退出后第三方模型会停用。",
-  );
 });

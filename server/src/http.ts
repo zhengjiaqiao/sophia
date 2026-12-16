@@ -16,6 +16,13 @@ export const json = (body: unknown, status = 200, headers: Record<string, string
 export const errorResponse = (e: HttpError) => json({ error: e.code }, e.status, e.headers);
 
 export const badRequest = (code = "bad_request") => new HttpError(400, code);
+
+/** 客户端 IP：Worker 上由 Cloudflare 填，服务器版由外壳换成 nginx 给的 X-Real-IP。只当限流、限额的键 */
+export const clientIp = (req: Request) => req.headers.get("CF-Connecting-IP") ?? "no-ip";
+
+/** 按 IP 每天的限额用完了：429，Retry-After 到下一个 UTC 0 点 */
+export const dailyQuota = (now: number) =>
+  new HttpError(429, "daily_quota", { "retry-after": String(Math.ceil((86_400_000 - (now % 86_400_000)) / 1000)) });
 export const tooLarge = () => new HttpError(413, "too_large");
 
 /**

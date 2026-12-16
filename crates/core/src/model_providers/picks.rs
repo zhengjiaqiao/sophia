@@ -5,16 +5,21 @@
 //!   顺序就是这个 agent 模型菜单里的顺序（Codex 按它重编排序值，Claude 桌面应用按它写模型列表）。
 //! - 能接第三方模型的 agent 是一张表（[`MODEL_AGENTS`]）：认哪几种上游协议、官方模型能不能选。
 //!   加一个 agent 就是往表里加一行（WorkBuddy：官方模型它自己管、只读）。
-//! - 启用与选是两步（2026-10-08，ADR 0003 修订）：在提供商那里启用只进它的已启用名单，不默认选进任何 agent；
+//! - 提供商只管连接（spec 2026-10-08-models-rework R1）：获取到的对话模型全部可选，不默认选进任何 agent；
 //!   agent 要用，在自己的「选模型」里勾（[`ModelProviders::pick`]）。
 //! - Codex 的官方模型参与排序、可以取消；Codex 升级带来的新官方模型默认选上、排最后（[`ModelProviders::sync_official`]）。
+//! - 「已选」最多 [`PICK_CAP`] 个，官方模型也算（WorkBuddy 自带的那几个固定在最前、不存在这里，也算，
+//!   spec 2026-10-08-models-rework R7）。
 use super::{ModelProviders, ModelRef, Provider, ProviderError};
 use crate::codex_models::catalog::{Model, Published, RoutingProvider};
-use crate::codex_models::settings::provider_slug;
+use crate::codex_models::settings::{provider_slug, UnreachableReason};
 use serde::{Deserialize, Serialize};
 
 /// 官方模型在「已选」里的提供商记号。提供商 id 由名称经 `slug_for` 生成，只有小写字母、数字、`.` `_` `-`，撞不上
 pub const OFFICIAL: &str = "@official";
+
+/// 一个 agent 的「已选」最多几个，官方模型也算（各家菜单再长就没法挑了，spec 2026-10-08-models-rework R7）
+pub const PICK_CAP: usize = 20;
 
 /// 一个 agent 的官方模型在 Sophia 里能做什么
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -69,6 +74,17 @@ pub fn model_agent(id: &str) -> Option<&'static ModelAgent> {
     MODEL_AGENTS.iter().find(|a| a.id == id)
 }
 
+impl ModelAgent {
+    /// 它自己管、固定在「已选」最前面的官方模型（WorkBuddy 自带的）：不存在「已选」里，但算进「已选 N」与上限
+    pub fn fixed_officials(&self) -> &'static [&'static str] {
+        if self.official == Official::ReadOnly {
+            self.official_preview
+        } else {
+            &[]
+        }
+    }
+}
+
 impl ModelRef {
     pub fn new(provider: impl Into<String>, model: impl Into<String>) -> Self {
         Self {
@@ -87,6 +103,22 @@ impl ModelRef {
     }
 }
 
+/// 「已选 N」数哪些：`officials` 是官方目录此刻列出的（只对官方模型能选的 agent 起作用；不知道为 None＝照存着的），
+/// `official_usable` 是官方模型此刻用不用得了（Codex 没登录 OpenAI、Claude 桌面应用开着第三方时为假）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Visibility<'a> {
+    pub officials: Option<&'a [String]>,
+    pub official_usable: bool,
+}
+
+impl Visibility<'static> {
+    /// 照存着的数：官方模型都算
+    pub const STORED: Self = Self {
+        officials: None,
+        official_usable: true,
+    };
+}
+
 /// 一个 agent 的「已选」
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -97,6 +129,9 @@ pub struct AgentPicks {
     /// 用户取消过的还在这里，所以不会被再选回来
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub official_seen: Vec<String>,
+    /// 认不出的成员（以后版本加的）：原样带着写回（#356）
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
 }
 
 /// 这一家能不能被这个 agent 用（协议）
@@ -129,17 +164,13 @@ impl ModelProviders {
         out
     }
 
-    /// 已启用、这个 agent 能用的第三方模型
+    /// 提供商列表里有、这个 agent 能用的第三方模型
     fn third_party_ok(&self, agent: &ModelAgent, r: &ModelRef) -> bool {
-        self.provider(&r.provider).is_some_and(|p| {
-            usable_by(agent, p)
-                && p.models
-                    .iter()
-                    .any(|m| m.model.id == r.model && m.is_enabled())
-        })
+        self.provider(&r.provider)
+            .is_some_and(|p| usable_by(agent, p) && p.models.iter().any(|m| m.model.id == r.model))
     }
 
-    /// 这一项能不能进这个 agent 的「已选」：官方模型看 agent 让不让选，第三方模型要已启用、协议合得上
+    /// 这一项能不能进这个 agent 的「已选」：官方模型看 agent 让不让选，第三方模型要在提供商的列表里、协议合得上
     pub fn pickable(&self, agent: &str, r: &ModelRef) -> bool {
         let Some(agent) = model_agent(agent) else {
             return false;
@@ -155,10 +186,49 @@ impl ModelProviders {
         self.picks.entry(agent.to_owned()).or_default()
     }
 
-    /// 勾上（追加到末尾）或取消一项；返回变没变。勾上不能选的 → 错
+    /// 浮层「已选」里此刻看得见的（不含它自己管、固定在最前的）：生效的「已选」，官方模型此刻用不了的不算
+    /// （Codex 没登录 OpenAI、Claude 桌面应用开着第三方）。[`agent_models`] 的「已选」与上限都数它，两边同一个数
+    pub fn visible_picks(&self, agent: &str, seen: Visibility<'_>) -> Vec<ModelRef> {
+        let Some(spec) = model_agent(agent) else {
+            return Vec::new();
+        };
+        let officials = if spec.official == Official::Pickable {
+            seen.officials
+        } else {
+            None
+        };
+        self.effective_picks(agent, officials)
+            .into_iter()
+            .filter(|r| !r.is_official() || seen.official_usable)
+            .collect()
+    }
+
+    /// 「已选 N」：看得见的加上它自己管的固定官方模型（WorkBuddy 自带的）。上限按它算
+    pub fn picked_count(&self, agent: &str, seen: Visibility<'_>) -> usize {
+        let fixed = model_agent(agent).map_or(0, |a| a.fixed_officials().len());
+        self.visible_picks(agent, seen).len() + fixed
+    }
+
+    /// 勾上（追加到末尾）或取消一项，上限按存着的「已选」数（不知道官方模型此刻看不看得见时，如接管）。
+    /// 界面里的勾选经 [`ModelProviders::pick_seen`]，按浮层里看得见的数
     pub fn pick(&mut self, agent: &str, r: &ModelRef, on: bool) -> Result<bool, ProviderError> {
+        self.pick_seen(agent, r, on, Visibility::STORED)
+    }
+
+    /// 勾上（追加到末尾）或取消一项；返回变没变。勾上不能选的 → 错；「已选 N」（`seen` 下看得见的，同浮层）
+    /// 已满 [`PICK_CAP`]（含官方模型）→ 错
+    pub fn pick_seen(
+        &mut self,
+        agent: &str,
+        r: &ModelRef,
+        on: bool,
+        seen: Visibility<'_>,
+    ) -> Result<bool, ProviderError> {
         if on && !self.pickable(agent, r) {
             return Err(ProviderError::NotPickable(r.model.clone()));
+        }
+        if on && !self.picked(agent).contains(r) && self.picked_count(agent, seen) >= PICK_CAP {
+            return Err(ProviderError::PickCap);
         }
         let picks = self.picks_mut(agent);
         let at = picks.picked.iter().position(|p| p == r);
@@ -222,13 +292,21 @@ impl ModelProviders {
     }
 
     /// 恢复默认顺序（#265，画板第 2 屏）：官方的在前、按 `officials`（官方目录）自己的顺序，目录里已经没有的
-    /// 官方项排在官方之末；第三方的按启用先后（`Enabled::seq`），已失效的排最后。不加也不减。返回变没变
+    /// 官方项排在官方之末；第三方的按提供商名单的先后、同一家按获取到的列表顺序，已失效的排最后。
+    /// 不加也不减。返回变没变
     pub fn restore_order(&mut self, agent: &str, officials: &[String]) -> bool {
-        let seq_of = |r: &ModelRef| {
-            self.provider(&r.provider)
-                .and_then(|p| p.models.iter().find(|m| m.model.id == r.model))
-                .and_then(|m| m.enabled)
-                .map_or(u64::MAX, |e| e.seq)
+        let place_of = |r: &ModelRef| {
+            self.providers
+                .iter()
+                .enumerate()
+                .find(|(_, p)| p.id == r.provider)
+                .and_then(|(at, p)| {
+                    p.models
+                        .iter()
+                        .position(|m| m.model.id == r.model)
+                        .map(|i| ((at as u64) << 32) | i as u64)
+                })
+                .unwrap_or(u64::MAX)
         };
         let mut keyed: Vec<((u8, u64), ModelRef)> = self
             .picked(agent)
@@ -238,7 +316,7 @@ impl ModelProviders {
                     let at = officials.iter().position(|slug| *slug == r.model);
                     (0, at.map_or(u64::MAX, |i| i as u64))
                 } else {
-                    (1, seq_of(r))
+                    (1, place_of(r))
                 };
                 (key, r.clone())
             })
@@ -285,7 +363,7 @@ impl ModelProviders {
         true
     }
 
-    /// 此刻真正生效的「已选」：先并入官方模型（`officials` 给了时），再滤掉失效的项——提供商没了、模型没启用、
+    /// 此刻真正生效的「已选」：先并入官方模型（`officials` 给了时），再滤掉失效的项——提供商没了、模型不在列表里、
     /// 协议合不上；官方模型不在 `officials` 里（给了时）或这个 agent 的官方模型不能选。只读，不改存着的
     pub fn effective_picks(&self, agent: &str, officials: Option<&[String]>) -> Vec<ModelRef> {
         let mut list = self.clone();
@@ -309,7 +387,7 @@ impl ModelProviders {
             .collect()
     }
 
-    /// 删掉一家、取消启用一个模型之后：各 agent「已选」里指着它们的项一并拿掉（官方模型不动）
+    /// 删掉一家之后：各 agent「已选」里指着它们的项一并拿掉（官方模型不动）
     pub(super) fn prune_picks(&mut self) {
         let keep: Vec<(String, Vec<ModelRef>)> = self
             .picks
@@ -320,11 +398,9 @@ impl ModelProviders {
                     .iter()
                     .filter(|r| {
                         r.is_official()
-                            || self.provider(&r.provider).is_some_and(|p| {
-                                p.models
-                                    .iter()
-                                    .any(|m| m.model.id == r.model && m.is_enabled())
-                            })
+                            || self
+                                .provider(&r.provider)
+                                .is_some_and(|p| p.models.iter().any(|m| m.model.id == r.model))
                     })
                     .cloned()
                     .collect();
@@ -419,8 +495,11 @@ pub enum Blocked {
     SignedOut,
     /// 接第三方模型时官方模型用不了（Claude 桌面应用）
     OfficialUnavailable,
-    /// 它自己管，在这里改不了（WorkBuddy）
+    /// 它自己管，在这里改不了（WorkBuddy 自带的）
     ReadOnly,
+    /// 官方模型要登录账号才能用，和第三方模型二选一（Claude 桌面应用关着第三方时：现在用的就是官方模型，但 Sophia
+    /// 选不了它们；2026-10-08 真机：原来归进 `ReadOnly` 说「它自己管」，看不懂为什么 Codex 能选、它不能）
+    AccountOnly,
     /// 这家的接口这个 agent 用不了（协议）
     Protocol,
 }
@@ -445,9 +524,18 @@ pub struct ModelGroup {
     pub provider: String,
     /// 提供商名；官方组为空（界面写「官方」）
     pub name: String,
+    /// 从哪个预设建的、地址：界面按它们认这一家的标志（`src/providerBrand.ts`）；官方组为 None 与空串
+    pub preset: Option<String>,
+    pub base_url: String,
     /// 不能选的原因；能选为 None
     pub blocked: Option<Blocked>,
     pub models: Vec<GroupModel>,
+    /// 上次获取模型列表失败的原因（当前语言，同提供商页那一行）；没失败、官方组为 None
+    pub unreachable: Option<String>,
+    pub unreachable_detail: Option<String>,
+    /// 失败原因是密钥被拒（拉列表或真实调用都算，同提供商页那一行的 `key_invalid`）：浮层照提供商页写「! 密钥无效」，
+    /// 出口是去改密钥，不放重拉清不掉的「再试一次」（#446）
+    pub key_invalid: bool,
 }
 
 /// 「已选」里的一项（按顺序）
@@ -459,13 +547,16 @@ pub struct PickedModel {
     pub display_name: String,
     /// 提供商名；官方模型为空
     pub provider_name: String,
+    /// 它自己管、固定在最前的官方模型（WorkBuddy 自带的）：没有 ×、拖不动，也插不到它前面
+    pub fixed: bool,
 }
 
 /// 一个 agent 的选模型视图（模型页那一行与浮层都读它）
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentModels {
-    /// 此刻生效的「已选」，按顺序（按钮上的「已选 N 个模型」、页签「已选 N」、第二行的计数都数它）
+    /// 此刻生效的「已选」，按顺序（按钮上的「已选 N 个模型」、浮层的「已选 N」、第二行的计数都数它）：
+    /// 它自己管的官方模型（WorkBuddy 自带的，`fixed`）排在最前，也算
     pub picked: Vec<PickedModel>,
     pub groups: Vec<ModelGroup>,
     /// 名单里有几家提供商（一家都没有时浮层说「还没有模型提供商」）
@@ -474,7 +565,7 @@ pub struct AgentModels {
 
 /// 某个 agent 的选模型视图。`officials`：Codex 是官方目录里列出的模型；`official_usable`：官方模型此刻用得了没有
 /// （Codex 没登录 OpenAI 时为假；Claude 桌面应用开着第三方模型时为假）。用不了的官方模型不算进「已选」，但记着，
-/// 登录回来照原样恢复
+/// 登录回来照原样恢复。它自己管的官方模型（WorkBuddy 自带的）固定排在「已选」最前、算进去
 pub fn agent_models(
     list: &ModelProviders,
     agent: &str,
@@ -493,21 +584,34 @@ pub fn agent_models(
         agent,
         (spec.official == Official::Pickable).then_some(slugs.as_slice()),
     );
+    // 「已选」与上限（`picked_count`）数同一份
+    let visible = list.visible_picks(
+        agent,
+        Visibility {
+            officials: Some(slugs.as_slice()),
+            official_usable,
+        },
+    );
     let official_name = |slug: &str| {
         officials
             .iter()
             .find(|o| o.id == slug)
             .map_or_else(|| slug.to_owned(), |o| o.display_name.clone())
     };
-    let picked: Vec<PickedModel> = effective
-        .iter()
-        .filter(|r| !r.is_official() || official_usable)
-        .filter_map(|r| {
+    let fixed = spec.fixed_officials().iter().map(|name| PickedModel {
+        model_ref: ModelRef::official(*name),
+        display_name: (*name).to_owned(),
+        provider_name: String::new(),
+        fixed: true,
+    });
+    let picked: Vec<PickedModel> = fixed
+        .chain(visible.iter().filter_map(|r| {
             if r.is_official() {
                 return Some(PickedModel {
                     model_ref: r.clone(),
                     display_name: official_name(&r.model),
                     provider_name: String::new(),
+                    fixed: false,
                 });
             }
             // 「已选」里提供商名单独一列，名字不带撞名后缀
@@ -517,35 +621,41 @@ pub fn agent_models(
                 model_ref: r.clone(),
                 display_name: shown_name(&model.model),
                 provider_name: provider.name.clone(),
+                fixed: false,
             })
-        })
+        }))
         .collect();
 
     let official_block = match spec.official {
         Official::Pickable if official_usable => None,
         Official::Pickable => Some(Blocked::SignedOut),
         // 关着第三方时官方模型就是它自己在用的：它自己管、在这里改不了；开着时才说用不了
-        Official::Unavailable if official_usable => Some(Blocked::ReadOnly),
+        Official::Unavailable if official_usable => Some(Blocked::AccountOnly),
         Official::Unavailable => Some(Blocked::OfficialUnavailable),
         Official::ReadOnly => Some(Blocked::ReadOnly),
     };
-    // 置灰的官方模型照实显示勾没勾（走查 2026-10-07）：它自己管的（WorkBuddy、关着第三方的 Claude）都在它的菜单里，
-    // 勾上；Codex 没登录时显示记着的勾选（没动过的新官方模型已按「默认选上」并进去）；Claude 开着第三方时
-    // 官方模型确实不在菜单里，不勾。都不算进「已选」（上面的 `picked` 只数 Sophia 写进它菜单的）
+    // 置灰的官方模型勾不勾：只有进了「已选」的才勾（2026-10-08 真机：Claude 关着第三方时的官方模型勾着、置灰，
+    // 被读成「已选中」，和「已选 0」打架；取代 10-07「它自己管的都勾上」）。WorkBuddy 自带的在「已选」里（上面的
+    // `fixed`），勾着；Claude 的官方模型在 Sophia 里永远选不了（关着时它自己管、开着时用不了），一律不勾、原因在组头说；
+    // Codex 没登录时显示记着的勾选（没动过的新官方模型已按「默认选上」并进去）
+    let fixed_officials = spec.official == Official::ReadOnly;
     let official_ticked = |r: &ModelRef| match official_block {
         None | Some(Blocked::SignedOut) => effective.contains(r),
-        Some(Blocked::ReadOnly) => true,
-        Some(Blocked::OfficialUnavailable) | Some(Blocked::Protocol) => false,
+        Some(Blocked::ReadOnly) => fixed_officials,
+        Some(Blocked::AccountOnly)
+        | Some(Blocked::OfficialUnavailable)
+        | Some(Blocked::Protocol) => false,
     };
     let mut groups = Vec::new();
     let official_models: Vec<GroupModel> = if officials.is_empty() {
         spec.official_preview
             .iter()
             .map(|name| GroupModel {
-                model_ref: ModelRef::official(""),
+                // 只给名字的官方模型：引用里放名字（浮层按它分得清各项；`pickable` 对这几家的官方模型一律为假）
+                model_ref: ModelRef::official(*name),
                 display_name: (*name).to_owned(),
                 context_window: None,
-                picked: official_block == Some(Blocked::ReadOnly),
+                picked: fixed_officials,
             })
             .collect()
     } else {
@@ -566,14 +676,20 @@ pub fn agent_models(
         groups.push(ModelGroup {
             provider: OFFICIAL.to_owned(),
             name: String::new(),
+            preset: None,
+            base_url: String::new(),
             blocked: official_block,
             models: official_models,
+            unreachable: None,
+            unreachable_detail: None,
+            key_invalid: false,
         });
     }
     for provider in &list.providers {
         let blocked = (!usable_by(spec, provider)).then_some(Blocked::Protocol);
         let models: Vec<GroupModel> = provider
-            .enabled_models()
+            .models
+            .iter()
             .map(|m| {
                 let r = ModelRef::new(&provider.id, &m.model.id);
                 GroupModel {
@@ -587,8 +703,13 @@ pub fn agent_models(
         groups.push(ModelGroup {
             provider: provider.id.clone(),
             name: provider.name.clone(),
+            preset: provider.preset.clone(),
+            base_url: provider.base_url.clone(),
             blocked,
             models,
+            unreachable: provider.unreachable.as_ref().map(|r| r.text()),
+            unreachable_detail: provider.unreachable_detail.clone(),
+            key_invalid: provider.unreachable == Some(UnreachableReason::Auth),
         });
     }
     AgentModels {

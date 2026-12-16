@@ -4,7 +4,6 @@ import {
   AddButton,
   AgentIcon,
   Button,
-  Cap,
   Checkbox,
   Chip,
   ChipRow,
@@ -116,23 +115,24 @@ export function ContainersFamily() {
 
       <Block
         name="SectionLabel"
-        guide="区块小标：Condensed 12 / 600 ink-mute，可选下 7 hairline、右端一颗键｜ 不是节标题、不是表格列头"
+        guide="区块小标：ink-mute、原样、字距 0，可选下 7 hairline、右端一颗键｜ 不是节标题、不是表格列头"
       >
         <Specimen label="只有字（设置 · 关于）" width={360}>
           <SectionLabel>关于</SectionLabel>
         </Specimen>
-        <Specimen label="下线（网关）" width={360}>
-          <SectionLabel rule>网关</SectionLabel>
+        <Specimen label="下线（提供商）" width={360}>
+          <SectionLabel rule>提供商</SectionLabel>
         </Specimen>
-        <Specimen label="下线 + 右端键（网关）" width={480}>
-          <SectionLabel rule action={<AddButton noun="网关" label="添加 网关" onClick={noop} />}>
-            网关
+        <Specimen label="下线 + 右端键（提供商）" width={480}>
+          <SectionLabel
+            rule
+            action={<AddButton noun="提供商" label="添加 提供商" onClick={noop} />}
+          >
+            提供商
           </SectionLabel>
         </Specimen>
-        <Specimen label="拉丁结构词经 Cap（侧栏）" width={180}>
-          <SectionLabel action={<span className="gallery-sort">最近活跃</span>}>
-            <Cap>agent</Cap>
-          </SectionLabel>
+        <Specimen label="拉丁词原样 + 右端排序" width={180}>
+          <SectionLabel action={<span className="gallery-sort">最近活跃</span>}>Agent</SectionLabel>
         </Specimen>
       </Block>
 
@@ -165,12 +165,12 @@ export function ContainersFamily() {
 
       <Block
         name="ListRow"
-        guide="两行列表行，整行可点、下挂抽屉（网关、添加来源候选）｜ 表格行不是它"
+        guide="两行列表行，整行可点、下挂抽屉（提供商、添加来源候选）｜ 表格行不是它"
       >
-        <Specimen label="网关行：收起 · 拉开 · 无法连接（错误）" width={640}>
+        <Specimen label="提供商行：收起 · 拉开 · 无法连接（错误）" width={640}>
           <GatewayRows />
         </Specimen>
-        <Specimen label="网关行 · 悬停（整行可点）" force="hover" width={640}>
+        <Specimen label="提供商行 · 悬停（整行可点）" force="hover" width={640}>
           <div className="gallery-list">
             <ListRow
               title="siliconflow"
@@ -184,6 +184,28 @@ export function ContainersFamily() {
         </Specimen>
         <Specimen label="候选行：勾选格 + 拉手悬停才出" width={640}>
           <CandidateRows />
+        </Specimen>
+        <Specimen label="成员列表：钉顶的全选 · 已完成（绿勾、名字退灰）" width={640}>
+          <div className="gallery-list">
+            <ListRow
+              pinned
+              drawerColumn={false}
+              title="全部可安装的"
+              check={<Checkbox checked onChange={noop} label="全部可安装的" />}
+            />
+            <ListRow
+              drawerColumn={false}
+              title="algorithmic-art"
+              sub="Creating algorithmic art using p5.js with seeded randomness"
+              check={<Checkbox checked onChange={noop} label="algorithmic-art" />}
+            />
+            <ListRow
+              drawerColumn={false}
+              done="已安装"
+              title="docx"
+              sub="Use this skill whenever the user wants to create, read, edit"
+            />
+          </div>
         </Specimen>
       </Block>
 
@@ -241,7 +263,7 @@ export function ContainersFamily() {
           <DiffTable
             fields={["原件"]}
             rows={[
-              { id: "a", place: "~/.agents", values: [<Mono path>~/.agents/skills/pdf</Mono>] },
+              { id: "a", place: "通用仓库", values: [<Mono path>~/.agents/skills/pdf</Mono>] },
               { id: "b", place: "Claude Code", values: [<Mono path>~/.claude/skills/pdf</Mono>] },
             ]}
             actionLabel="只留这份"
@@ -270,9 +292,9 @@ export function ContainersFamily() {
             art="noDirs"
           />
         </Specimen>
-        <Specimen label="来源里还没有 skill · 离开的动作" width={560}>
+        <Specimen label="空文件夹 · 离开的动作" width={560}>
           <Empty
-            description="WeiboAP 里还没有 skill"
+            description="这个文件夹里还没有 skill"
             art="emptyFolder"
             secondary={{ label: "在访达中显示", onClick: noop, leave: true }}
           />
@@ -281,7 +303,7 @@ export function ContainersFamily() {
 
       <Block
         name="Note"
-        guide="一句 13 灰字，可带一颗紧凑键（筛选无结果、还没有网关）｜ 整块空了用 Empty"
+        guide="一句 13 灰字，可带一颗紧凑键（筛选无结果、还没有提供商）｜ 整块空了用 Empty"
       >
         <Specimen label="带键">
           <Note action={{ label: "清除筛选", onClick: noop }}>
@@ -289,7 +311,7 @@ export function ContainersFamily() {
           </Note>
         </Specimen>
         <Specimen label="只有一句">
-          <Note>还没有网关，先加一家</Note>
+          <Note>还没有提供商，先加一家</Note>
         </Specimen>
         <Specimen label="离开的浅键">
           <Note action={{ label: "去发布页", onClick: noop, leave: true }}>下载失败</Note>
@@ -325,7 +347,7 @@ function PushedRound({ footer, onClose }: { footer: boolean; onClose: () => void
       title="CardBox 的来源"
       actions={<AddButton noun="来源" label="添加 来源" onClick={noop} />}
     >
-      <div className="gallery-note">来源 ｜ 位置 ｜ 以后新出现的自动加到（内容由页面给）</div>
+      <div className="gallery-note">来源 ｜ 位置 ｜ 新出现的自动加到（内容由页面给）</div>
     </PushedPage>
   );
 }
@@ -342,7 +364,7 @@ function GatewayRows() {
   const tools = (
     <>
       <IconButton icon={<IconEdit />} title="编辑" onClick={noop} />
-      <IconButton icon={<IconTrash />} title="删掉" onClick={noop} />
+      <IconButton icon={<IconTrash />} title="删除" onClick={noop} />
     </>
   );
   const row = (id: string, sub: ReactNode, extra?: ReactNode) => (

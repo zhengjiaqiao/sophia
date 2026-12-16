@@ -86,17 +86,6 @@ pub enum LinkStyle {
     Relative,
 }
 
-/// 从 harness 自己的数据库里取 agent 显示名
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AgentLabels {
-    /// 未展开的模板，含 `~` 与 `$VAR`
-    pub path: String,
-    pub table: String,
-    pub id_column: String,
-    pub name_column: String,
-}
-
 /// 一个 harness 的目录约定。路径已按当前机器解析
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -109,20 +98,19 @@ pub struct Harness {
     /// 品牌名（`Claude`）：一个品牌在一页里只有一列时，列头写它
     #[serde(default)]
     pub brand_name: String,
-    /// 相对项目根，如 ".claude/skills"
+    /// 相对项目根，如 ".claude/skills"：项目里它自己的文件夹，补链接落在这里
     pub project_dir: Option<String>,
+    /// 用户级它自己的文件夹，补链接落在这里
     pub global_dir: Option<PathBuf>,
-    /// 项目级直接读 .agents/skills
+    /// 用户级读 skill 的全部文件夹（含 `global_dir`），按它自己的先后（同名时谁优先）；
+    /// 「几个候选取第一个存在的」已按当前机器选好（Kimi Code 的通用组，#487）
+    #[serde(default)]
+    pub reads: Vec<PathBuf>,
+    /// 项目里读的全部文件夹（相对项目根，含 `project_dir`），按它自己的先后（#487）
+    #[serde(default)]
+    pub project_reads: Vec<String>,
+    /// 项目级直接读 .agents/skills（`project_reads` 里有它）
     pub universal: bool,
-    /// 每个 agent 一个项目的 skill 目录，通配已展开
-    #[serde(default)]
-    pub agent_dirs: Vec<PathBuf>,
-    /// `global_dir` 由 harness 自己装配：仍是本体位置，但不生成可写列
-    #[serde(default)]
-    pub managed_global_dir: bool,
-    /// agent 目录名 → 显示名的查表方式
-    #[serde(default)]
-    pub agent_labels: Option<AgentLabels>,
 }
 
 /// 本体位置的来源类别
@@ -137,12 +125,8 @@ pub enum SourceKind {
     Universal,
     /// 某 harness 的全局 skill 目录
     HarnessGlobal { harness_id: String },
-    /// 某项目的 skill 仓库；`project_label` 覆盖项目名的显示（harness 的 agent 目录用）
-    ProjectStore {
-        project: PathBuf,
-        #[serde(default)]
-        project_label: Option<String>,
-    },
+    /// 某项目的 skill 仓库
+    ProjectStore { project: PathBuf },
     /// 用户手工添加
     Manual,
     /// harness 目录里指向"任何已知本体位置之外"的软链合成出来的位置
@@ -199,8 +183,6 @@ pub enum TargetScope {
     Project {
         project: PathBuf,
         harness_id: String,
-        #[serde(default)]
-        project_label: Option<String>,
     },
 }
 
@@ -220,6 +202,15 @@ pub struct Target {
     /// 同一品牌几个产品共用这一处、合成一列时，读它的各产品（harness id，表的先后）；只有一个产品读时为空
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub readers: Vec<String>,
+    /// 项目里几个产品读同一个文件夹、用户级各读各的（Trae 与 Trae CN 的 `.trae/skills`，#494）：`全部` 下这一格画进这几个
+    /// 产品（装了的）用户级的那几列，几格指同一处、一起变；别的为空，画在自己那一列
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub user_columns: Vec<String>,
+    /// 这一列的 agent 读 skill 的全部文件夹（含 `path` 自己），按它自己的先后（#487：Cursor 还读
+    /// `~/.agents/skills`、`~/.claude/skills`…）。为空＝只读 `path`。列头提示框列出它们；格子按
+    /// 「任一文件夹里有就是有」判断，见 `skills::cell_facts`
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reads: Vec<PathBuf>,
 }
 
 /// (本体位置, skill, 目标) 交叉点的状态
@@ -244,6 +235,10 @@ pub enum CellState {
     /// Sophia 放的、记录在案的这份原件的副本（`copies`）。对用户它和 `Linked` 一样：
     /// 界面上不出现「副本」，前端按已链画（spec #194 修订 2026-10-06）
     Copied,
+    /// 这一列自己的文件夹里没有，它读的另一个文件夹（`Cell.via`）里有指向这份原件的链接或副本
+    /// （OpenCode 经 `~/.claude/skills` 里 Claude Code 的链接读到，#487）：对用户是「有」，但链接不是这一列的，
+    /// 在这里拿不掉，也不再补一条
+    LinkedVia,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -260,6 +255,24 @@ pub struct Cell {
     /// 副本占着的 Foreign）给的是副本记录里那份原件的真实路径，与软链一样说得出「对应哪份原件」。
     /// Foreign 的提示条要靠它说出「指向哪个本体」，不带出来就只能写成含糊的「指向别处」
     pub points_to: Option<PathBuf>,
+    /// 这个 agent 经它读的另一个文件夹（不是这一列自己的）读到这一行的情形（#487），那个文件夹：
+    /// - Own：原件就在那里，它直接读（Cursor 读 `~/.claude/skills`）
+    /// - LinkedVia：那里有指向这份原件的链接
+    /// - Linked / Copied：这一列自己的链接是重复的，它从那里也读得到这份原件
+    /// - Foreign / Duplicate：挡住它的同名的在那里
+    ///
+    /// 其余为 None
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via: Option<PathBuf>,
+    /// 移除这一格的链接（Linked / Copied 是这一列自己的那条，LinkedVia 是 `via` 里那条）之后，本域里**别的列**中
+    /// 会因此再也读不到这个 skill 的（目标 id，本域列的先后；`skills::availability_change`，#487）。还能从别的文件夹
+    /// 读到的不算。非空时界面先确认再移除；其余状态为空
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unlink_loses: Vec<String>,
+    /// 原件格（Own）：删原件会让别的列（含没显示的 agent）再也读不到它，点了要先确认（#481）。悬停的动词据此带不带 `…`；
+    /// 点下去以体检（`skills::plan_delete_cell`）为准。其余状态为 false
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub delete_asks: bool,
 }
 
 /// 域页表格的一行：一个 (本体位置, skill) 在本域各目标上的状态
@@ -271,6 +284,10 @@ pub struct DomainRow {
     /// 该行的本体位置属于本域
     pub own: bool,
     pub cells: Vec<Cell>,
+    /// 修改生效范围整行禁用的原因（#498，`skill_scope::mark_rows` 扫描后标）：生效范围格的 `修改` 禁用、悬停与按下即说，
+    /// 右键那一项灰着。None：能改（各去处去不去得了在弹窗里说）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope_off: Option<String>,
 }
 
 /// 前端选中的一格：本体位置 id + skill + 目标 id。目标决定域；格不必已出现在表里（引入弹层用）
@@ -296,6 +313,10 @@ pub struct DomainPage {
     /// agent 自己目录里的同名 skill（issue #153），见 `AgentCopy`
     #[serde(default)]
     pub agent_copies: Vec<AgentCopy>,
+    /// 本域里已安装、没显示的 agent 的目标（#487 拍板 A）：不成列；点 ● 删掉了它们文件夹里的链接时，
+    /// 界面按它们的列 id 给它们的「自动加到」记排除（撤销时放回）
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hidden_targets: Vec<Target>,
 }
 
 /// agent 自己目录里的一份同名 skill（issue #153）：某一格因「那里已有同名的」被挡住（`Duplicate`），
@@ -344,6 +365,11 @@ pub struct AutoLink {
     /// 一格没建上的执行不记、不覆盖上一次（见 `skills::record_auto_runs`）。旧文件没有这个字段，读成空
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub last_auto: BTreeMap<String, AutoRun>,
+    /// 用户在存放位置页关掉了「自动同步」的位置（域 key）：之后的默认值（订阅了就开，#638）与升级都不再
+    /// 替它打开。规则跨位置共用一条，所以按位置记；只剩这份记录的规则也要留着（`remove_auto_link_targets`）。
+    /// 旧文件没有这个字段，读成空——分不出从前关掉的与没设过的，一律当没设过
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub off: BTreeSet<String>,
 }
 
 /// 一次自动执行的结果：什么时候（毫秒时间戳）、加上了几格
@@ -380,6 +406,8 @@ struct AutoLinkFile {
     target_baselines: BTreeMap<String, BTreeSet<String>>,
     #[serde(default)]
     last_auto: BTreeMap<String, AutoRun>,
+    #[serde(default)]
+    off: BTreeSet<String>,
 }
 
 /// 旧的整条 `excluded` 按「对当时的所有目标都生效」拆进各目标的名单，老规则的行为不变。
@@ -404,6 +432,7 @@ impl From<AutoLinkFile> for AutoLink {
             baseline: f.baseline,
             target_baselines: f.target_baselines,
             last_auto: f.last_auto,
+            off: f.off,
         }
     }
 }
@@ -432,19 +461,113 @@ pub struct DeleteSourcePlan {
     pub bytes: u64,
     /// 各目标目录里指向它（或它内部）的软链，连同改指时要写的形式
     pub affected: Vec<AffectedLink>,
-    /// 所在 git 仓库的根；None 表示不在仓库里。非 None 时一律不代删
+    /// 所在 git 仓库的根；None 表示不在仓库里。只留这份（`ask` 为 None）时非 None 就不代删（`needs_confirm`）；
+    /// 点原件格不看它：用户明确点了删这一份（DESIGN「删除原件」）
     pub in_git: Option<PathBuf>,
     /// 别处同名的另一个本体；删完把 `affected` 改指到它。None 表示没有别处可指
     pub relink_to: Option<PathBuf>,
+    /// 原件所在目录就是某个 agent 的 skill 目录（这一行是原件格的列）且有 `relink_to` 时：删完在原处
+    /// 补一条指向 `relink_to` 的链接（建不了链接时按现有规则放副本），这个 agent 改用留下的那份（issue #422）。
+    /// `path` 就是原件的位置，`style` 按那个目标算。旧数据没有，按 None
+    #[serde(default)]
+    pub adopt: Option<AffectedLink>,
     /// Sophia 为它放的、记录在案的副本（`copies`）：默认随原件一起删（有 `relink_to` 时改成那一份的副本），
     /// 同一次撤销。从清单里拿掉的副本留下、记录删掉，此后是那个 agent 自己的 skill。
     /// 界面上与链接一起算「哪些 agent 会失去它」（spec #194 修订：不说是副本）。旧数据没有，按空
     #[serde(default)]
     pub copies: Vec<PathBuf>,
+    /// 删完（连同改指、补链接、清链接、副本的处理）之后，传进来的各列里再也读不到这个名字的 skill 的（目标 id，#487，
+    /// `skills::availability_change`）：确认框的「将无法使用它」只说它们。还能从别的文件夹读到同名的不算
+    #[serde(default)]
+    pub lost: Vec<String>,
+    /// 删完之后才读得到这个名字的列（目标 id）：原来读不到、改指或补上的链接落在它读的文件夹里
+    #[serde(default)]
+    pub gained: Vec<String>,
+    /// 删完改用别处同名那一份的列（目标 id）：前后都读得到、读到的是这次改指或补上的那一项，加上 `gained`。
+    /// 确认框的「将改用」只说它们，界面不另算
+    #[serde(default)]
+    pub moved: Vec<String>,
     /// 目录里普通文件最新的修改时间（Unix 毫秒）。只读事实，给「改于 9月20日」用；
     /// 没有文件或读不到时为 None。旧数据里没有这个字段，反序列化按 None
     #[serde(default)]
     pub modified: Option<u64>,
+    /// 「只从 Claude Code 删除」（`skills::plan_delete_cell` 的 `only`，ADR 0005）时原件挪去的地方：同一生效范围
+    /// 通用仓库（`.agents/skills`）里的同名处。有它时 `relink_to` 与它相同：别处指向原件的链接改指过来，那里原有的
+    /// 一条指向原件的链接由原件本身顶替。None：不挪（进废纸篓；通用仓库里已有同名同内容的就共用那一份，见 `relink_to`）。
+    /// 只在服务端用，不发给前端
+    #[serde(skip)]
+    pub move_to: Option<PathBuf>,
+    /// 执行前要不要用户先确认（`needs_confirm`）：点原件格时由 `skills::plan_delete_cell` 定（别的 agent 会失去它、
+    /// 或是「只从某个 agent 删除」）；None 是其余调用方（只留这份）：在仓库里就要确认。只在服务端用
+    #[serde(skip)]
+    pub ask: Option<bool>,
+    /// 体检时各条受影响的链接写着的目标（`entry_kind` 读出的绝对路径）：改指前核对仍是那一条（没变才改）。
+    /// 只在服务端用，不发给前端
+    #[serde(skip)]
+    pub link_dests: std::collections::BTreeMap<PathBuf, PathBuf>,
+    /// 挪原件时各 agent 应读的 skill 目录（记路径本身，不要求当时存在，`skills::scan_dirs`）：撤销前在这里找有没有新链接指向挪过去的那一份。只在服务端用
+    #[serde(skip)]
+    pub scan_dirs: Vec<PathBuf>,
+}
+
+impl DeleteSourcePlan {
+    /// 执行前要用户先确认（ADR 0005）：`ask` 定了按它，没定（只留这份）时在仓库里就要。
+    /// `sync::delete_source_as` 在没确认时拒绝：闸门在 core，不靠前端改计划
+    pub fn needs_confirm(&self) -> bool {
+        self.ask.unwrap_or(self.in_git.is_some())
+    }
+}
+
+/// 点原件格时确认框要说的事（`skills::plan_delete_cell`，#481，ADR 0005）。名单是目标 id，按列的先后，
+/// 含已安装没显示的 agent；都来自 `skills::availability_change`，界面不另算
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CellDeleteReasons {
+    /// 也直接读原件所在文件夹、删除后再也读不到它的别的 agent（「也读取这个文件夹」）
+    pub also_read: Vec<String>,
+    /// 经软链接（或 Sophia 放的副本）用它、删除后再也读不到它的别的 agent（「的软链接指向这里」）
+    pub link_here: Vec<String>,
+    /// 原件在通用仓库（`.agents/skills`）里：没有「只从某个 agent 删除」
+    pub in_store: bool,
+    /// 「只从被点的 agent 删除」做得到时（原件挪进同一生效范围的通用仓库后，只有被点的这一个 agent 不再有它）
+    pub only: Option<OnlyDelete>,
+    /// 别处有同名原件、内容与这一份不同时（删完改指过去、原处补链接，#481 拍板 A）：会改用那一份的 agent
+    #[serde(default)]
+    pub switch: Option<SwitchTo>,
+}
+
+impl CellDeleteReasons {
+    /// 有别的 agent 会失去它
+    pub fn loses(&self) -> bool {
+        !self.also_read.is_empty() || !self.link_here.is_empty()
+    }
+
+    /// 要先确认：有别的 agent 会失去它，或会改用内容不同的另一份
+    pub fn asks(&self) -> bool {
+        self.loses() || self.switch.is_some()
+    }
+}
+
+/// 删完会改用别处那一份内容不同的同名原件（#481 拍板 A）
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SwitchTo {
+    /// 会改用那一份的 agent（目标 id，`DeleteSourcePlan.moved`，含原处补链接的被点 agent）
+    pub agents: Vec<String>,
+    /// 那一份的路径（界面认出它在哪个存放位置）
+    pub to: PathBuf,
+    /// 那一份在通用仓库（`.agents/skills`）里
+    pub to_store: bool,
+}
+
+/// 「只从 Claude Code 删除」的后果
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OnlyDelete {
+    /// 原件挪进通用仓库后才开始读得到它的 agent（目标 id）
+    pub gained: Vec<String>,
+    /// 通用仓库里已有同名同内容的一份：不挪，改用那一份，原件进废纸篓
+    pub share: bool,
 }
 
 /// 一次扫描的完整结果
@@ -454,6 +577,20 @@ pub struct Overview {
     pub domains: Vec<DomainPage>,
     /// 供引入弹层列出全部已发现的本体位置
     pub sources: Vec<Source>,
+    /// 各 skill 原件从哪里装的（#692「来源」，`market::provenance::mark` 扫描后填）：键是 `Skill.path`，
+    /// 只有认得的才在里面
+    #[serde(default)]
+    pub installed_from: BTreeMap<PathBuf, SkillFrom>,
+}
+
+/// 一个 skill 是从哪里装的（#692「来源」）：Sophia 的安装记录或 `npx skills` 的 lock 指着的就是这个文件夹
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillFrom {
+    /// 界面上写的：GitHub 上的是 `owner/repo`；别处的是 lock 里的 `source` 去掉协议、账号、`.git` 之后
+    pub label: String,
+    /// 在 GitHub 上（`label` 就是 `owner/repo`）：抽屉里的 `来自 … ↗` 打开仓库页；别处的只写字、不给外链
+    pub github: bool,
 }
 
 #[cfg(test)]
@@ -464,15 +601,13 @@ mod tests {
     #[test]
     fn source_kind_serializes_with_type_tag() {
         let kind = SourceKind::ProjectStore {
-            project: PathBuf::from("/Users/me/agents/agent_1788"),
-            project_label: Some("WeiboAP · agent_1788".into()),
+            project: PathBuf::from("/Users/me/proj"),
         };
         assert_eq!(
             serde_json::to_value(&kind).unwrap(),
             json!({
                 "type": "projectStore",
-                "project": "/Users/me/agents/agent_1788",
-                "projectLabel": "WeiboAP · agent_1788"
+                "project": "/Users/me/proj"
             })
         );
     }
@@ -482,15 +617,13 @@ mod tests {
         let scope = TargetScope::Project {
             project: PathBuf::from("/Users/me/proj"),
             harness_id: "claude-code".into(),
-            project_label: None,
         };
         assert_eq!(
             serde_json::to_value(&scope).unwrap(),
             json!({
                 "type": "project",
                 "project": "/Users/me/proj",
-                "harnessId": "claude-code",
-                "projectLabel": null
+                "harnessId": "claude-code"
             })
         );
     }
@@ -509,12 +642,15 @@ mod tests {
         // 前端 `src/types.ts` 的 Cell 接口要有 pointsTo
         assert_eq!(
             serde_json::to_value(Cell {
+                unlink_loses: Vec::new(),
+                delete_asks: false,
                 source_id: "/a".into(),
                 skill: "x".into(),
                 target_id: "claude-code".into(),
                 path: PathBuf::from("/h/.claude/skills/x"),
                 state: CellState::Foreign,
                 points_to: Some(PathBuf::from("/b/skills/x")),
+                via: None,
             })
             .unwrap(),
             json!({
@@ -549,6 +685,9 @@ mod tests {
             json!("deleteSource")
         );
         let plan = DeleteSourcePlan {
+            lost: vec!["claude-code".into()],
+            gained: Vec::new(),
+            moved: Vec::new(),
             path: PathBuf::from("/a/skills/x"),
             entries: 3,
             bytes: 17,
@@ -564,8 +703,16 @@ mod tests {
             ],
             in_git: None,
             relink_to: Some(PathBuf::from("/b/skills/x")),
+            adopt: Some(AffectedLink {
+                path: PathBuf::from("/a/skills/x"),
+                style: LinkStyle::Absolute,
+            }),
             copies: vec![PathBuf::from("/h/.continue/skills/x")],
             modified: Some(1_758_326_400_000),
+            move_to: Some(PathBuf::from("/h/.agents/skills/x")),
+            ask: Some(true),
+            link_dests: Default::default(),
+            scan_dirs: Vec::new(),
         };
         assert_eq!(
             serde_json::to_value(&plan).unwrap(),
@@ -579,7 +726,11 @@ mod tests {
                 ],
                 "inGit": null,
                 "relinkTo": "/b/skills/x",
+                "adopt": {"path": "/a/skills/x", "style": "absolute"},
                 "copies": ["/h/.continue/skills/x"],
+                "lost": ["claude-code"],
+                "gained": [],
+                "moved": [],
                 "modified": 1_758_326_400_000u64
             })
         );
@@ -599,35 +750,6 @@ mod tests {
         assert_eq!(
             serde_json::to_value(ActionKind::UpdateCopy).unwrap(),
             json!("updateCopy")
-        );
-    }
-
-    #[test]
-    fn harness_agent_labels_use_camel_case_and_default_to_absent() {
-        let harness: Harness = serde_json::from_value(json!({
-            "id": "weiboap",
-            "displayName": "WeiboAP",
-            "projectDir": null,
-            "globalDir": "/g",
-            "universal": false
-        }))
-        .unwrap();
-        assert!(!harness.managed_global_dir);
-        assert_eq!(harness.agent_labels, None);
-        let labels = AgentLabels {
-            path: "~/Library/Application Support/WeiboAP/agents.db".into(),
-            table: "agents".into(),
-            id_column: "id".into(),
-            name_column: "name".into(),
-        };
-        assert_eq!(
-            serde_json::to_value(&labels).unwrap(),
-            json!({
-                "path": "~/Library/Application Support/WeiboAP/agents.db",
-                "table": "agents",
-                "idColumn": "id",
-                "nameColumn": "name"
-            })
         );
     }
 
@@ -672,6 +794,7 @@ mod tests {
             baseline: Some(BTreeSet::from(["y".to_string()])),
             target_baselines: BTreeMap::new(),
             last_auto: BTreeMap::new(),
+            off: BTreeSet::new(),
         };
         let value = serde_json::to_value(&rule).unwrap();
         assert_eq!(

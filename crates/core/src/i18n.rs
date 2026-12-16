@@ -177,14 +177,6 @@ const AREAS_EN: &[&str] = &[
     include_str!("../../../locales/en/usage.json"),
 ];
 
-/// 内部版专用的句子单放一份：只在 weiboap feature 下编进二进制，公开版产物里没有它的字节。次序同上
-#[cfg(feature = "weiboap")]
-const WEIBOAP: [&str; 3] = [
-    include_str!("../../../locales/zh-Hans/weiboap.json"),
-    include_str!("../../../locales/zh-Hant/weiboap.json"),
-    include_str!("../../../locales/en/weiboap.json"),
-];
-
 type Catalog = HashMap<String, Message>;
 
 fn parse(lang: Lang, files: &[&str]) -> Catalog {
@@ -206,13 +198,7 @@ fn catalogs() -> &'static [Catalog; 3] {
     static CATALOGS: OnceLock<[Catalog; 3]> = OnceLock::new();
     CATALOGS.get_or_init(|| {
         let areas = [AREAS_ZH_HANS, AREAS_ZH_HANT, AREAS_EN];
-        Lang::ALL.map(|lang| {
-            #[allow(unused_mut)]
-            let mut files = areas[lang.index()].to_vec();
-            #[cfg(feature = "weiboap")]
-            files.push(WEIBOAP[lang.index()]);
-            parse(lang, &files)
-        })
+        Lang::ALL.map(|lang| parse(lang, areas[lang.index()]))
     })
 }
 
@@ -323,6 +309,69 @@ pub fn tn(key: &str, count: u64, params: &[(&str, &dyn Display)]) -> String {
     render(key, Some(count), params)
 }
 
+/// 模板里占位符之间的字面段（占位符的认法同 `format`）
+fn literal_pieces(template: &str) -> Vec<&str> {
+    let mut pieces = Vec::new();
+    let mut start = 0;
+    let mut at = 0;
+    while let Some(open) = template[at..].find('{').map(|o| at + o) {
+        let after = &template[open + 1..];
+        match after.find('}').map(|c| &after[..c]) {
+            Some(name)
+                if !name.is_empty() && name.chars().all(|c| c.is_alphanumeric() || c == '_') =>
+            {
+                pieces.push(&template[start..open]);
+                start = open + name.len() + 2;
+                at = start;
+            }
+            _ => at = open + 1,
+        }
+    }
+    pieces.push(&template[start..]);
+    pieces
+}
+
+/// 这句是不是由这个模板带入参数得来：字面段按次序出现，首段在句首、末段在句尾。是的话给出字面段里的字数
+/// （字母、数字、汉字；不算空格与标点）。字面段不到两个字的不算：`{month} {day}` 这种几乎什么句子都对得上
+fn template_match(template: &str, text: &str) -> Option<usize> {
+    let pieces = literal_pieces(template);
+    let literal = pieces
+        .iter()
+        .flat_map(|p| p.chars())
+        .filter(|c| c.is_alphanumeric())
+        .count();
+    if pieces.len() == 1 {
+        return (template == text && literal >= 2).then_some(literal);
+    }
+    let (first, rest) = pieces.split_first()?;
+    let (last, middle) = rest.split_last()?;
+    let mut tail = text.strip_prefix(first)?.strip_suffix(last)?;
+    for piece in middle {
+        tail = &tail[tail.find(piece)? + piece.len()..];
+    }
+    (literal >= 2).then_some(literal)
+}
+
+/// 反查一句文案是哪个键（只给日志用：日志里记键、不记句子，句子里可能带着名字与路径）。
+/// 按当前语言的目录比，参数位置当通配；几个都对得上时取字面段字数最多的，再按键名排第一个。认不出是 None
+pub fn key_of(text: &str) -> Option<&'static str> {
+    let catalog = &catalogs()[locale().index()];
+    catalog
+        .iter()
+        .filter_map(|(key, message)| {
+            let score = match message {
+                Message::Text(t) => template_match(t, text),
+                Message::Forms { one, other } => one
+                    .as_deref()
+                    .and_then(|one| template_match(one, text))
+                    .max(template_match(other, text)),
+            }?;
+            Some((score, key.as_str()))
+        })
+        .max_by(|a, b| a.0.cmp(&b.0).then_with(|| b.1.cmp(a.1)))
+        .map(|(_, key)| key)
+}
+
 /// 列表的连接方式：`Enum` 并列（中文「、」）、`And` 两样并举（中文「 和 」）、`Semicolon` 几条原因（中文「；」）
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ListStyle {
@@ -421,6 +470,20 @@ impl Said {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 反查键_整句与带参数的句子都认得出_认不出的是_none() {
+        assert_eq!(
+            key_of(&crate::t!("skills.sync.origOccupied")),
+            Some("skills.sync.origOccupied")
+        );
+        let with_path = crate::t!("skills.sync.inGit", path = "/Users/a/skills/x");
+        assert_eq!(key_of(&with_path), Some("skills.sync.inGit"));
+        assert_eq!(key_of("no such sentence"), None);
+        assert_eq!(template_match("{month} {day}", "x y"), None);
+        assert_eq!(literal_pieces("a{x}b{y}"), ["a", "b", ""]);
+        assert_eq!(literal_pieces("a{ x}b"), ["a{ x}b"]);
+    }
 
     #[test]
     fn 给人看的一句装进_io_error_也认得出_原文认不出() {

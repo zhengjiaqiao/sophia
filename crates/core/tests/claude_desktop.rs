@@ -1152,3 +1152,55 @@ fn the_gateway_address_and_models_have_the_contract_shape() {
     );
     assert_eq!(SOPHIA_PROFILE_ID, "00000000-0000-4000-8000-736f70686961");
 }
+/// 读写失败分两层：说得出原因的（没有写入权限）一句话带「 · 原因」，原文不带；
+/// 分不出原因的只有主句，系统原文在 `detail()`，不在一句话里
+#[cfg(unix)]
+#[test]
+fn io_failures_keep_the_raw_text_out_of_the_sentence() {
+    use std::os::unix::fs::PermissionsExt;
+    let io_failed =
+        |file: &DesktopFile| sophia_core::t!("models.desktop.ioFailed", file = file.label());
+
+    // 分不出原因：Claude-3p 目录换成了一个文件，读不了它下面的路径（ENOTDIR）
+    let lab = Lab::new();
+    account_mode(&lab);
+    let snapshot = desktop::read(&lab.dirs, None).unwrap();
+    let plan = desktop::plan_apply(snapshot.files(), &desired(), None).unwrap();
+    let dir = lab.root.join("Claude-3p");
+    fs::remove_dir_all(&dir).unwrap();
+    fs::write(&dir, b"x").unwrap();
+    let error = desktop::execute(&lab.dirs, &snapshot, &plan, &lab.backups).unwrap_err();
+    let DesktopError::Io { file, reason, .. } = &error else {
+        panic!("{error:?}");
+    };
+    assert_eq!(*reason, None);
+    assert_eq!(error.to_string(), io_failed(file));
+    let raw = error.detail().expect("原文在 detail 里");
+    assert!(!raw.is_empty());
+    assert!(!error.to_string().contains(raw));
+
+    // 说得出原因：目录没有写入权限
+    let lab = Lab::new();
+    account_mode(&lab);
+    let snapshot = desktop::read(&lab.dirs, None).unwrap();
+    let plan = desktop::plan_apply(snapshot.files(), &desired(), None).unwrap();
+    let locked = lab.root.join("Claude-3p");
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o500)).unwrap();
+    let result = desktop::execute(&lab.dirs, &snapshot, &plan, &lab.backups);
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).unwrap();
+    let error = match result {
+        Err(error) => error,
+        // 以 root 跑测试时权限拦不住，这半条没法验证
+        Ok(()) => return,
+    };
+    let DesktopError::Io { file, reason, .. } = &error else {
+        panic!("{error:?}");
+    };
+    assert_eq!(
+        reason.as_deref(),
+        Some(sophia_core::t!("common.write.noPermission").as_str())
+    );
+    assert_eq!(error.detail(), None);
+    assert!(error.to_string().starts_with(&io_failed(file)));
+    assert!(error.to_string().contains(" · "));
+}

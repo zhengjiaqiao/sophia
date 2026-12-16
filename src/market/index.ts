@@ -10,6 +10,8 @@ export type { IntroPageProps } from "./IntroPage";
 // ── 安装类推入页（T8）：只吃 props，由 T11 接进 SKILLS / MCP 页 ──
 export { InstallPage, SkillInstallBody } from "./InstallPage.tsx";
 export type { InstallPageBase, InstallPageProps, SkillTarget } from "./InstallPage.tsx";
+export { InstallManyPage } from "./InstallPage.tsx";
+export type { InstallManyPageProps, ManyTarget } from "./InstallPage.tsx";
 export { McpInstallPage } from "./McpInstallPage.tsx";
 export type { McpInstallPageProps } from "./McpInstallPage.tsx";
 export { LinkPage } from "./LinkPage.tsx";
@@ -32,4 +34,7 @@ export {
 // ── 接线（T11）：发现一面的推入页与纸窗、⌘Z ──
 export { DiscoverFlow, PageUndo, skillTargetOf } from "./DiscoverFlow.tsx";
 export type { DiscoverFlowProps, InstallContext } from "./DiscoverFlow.tsx";
-export type { InstallFrom } from "./DiscoverPane";
+// ── `我的` 页面头的「从链接安装 / 从配置安装」（#624）──
+export { PasteInstall, PasteKey } from "./PasteInstall.tsx";
+export type { PasteInstallProps } from "./PasteInstall.tsx";
+export type { InstalledRow } from "./installView.ts";

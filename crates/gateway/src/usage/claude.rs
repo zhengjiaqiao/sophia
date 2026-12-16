@@ -3,9 +3,9 @@
 //! 是设计第 2 节「已实测」的那份契约；隔离起进程、超时、清环境变量由 `probe::run_probe` 负责，
 //! 这里只管拼协议、判断可用性、把回复交给 `sophia_core::usage::parse::parse_get_usage`。
 
-use super::{claude_executables, claude_probe_dir, claude_signed_in, ensure_empty_probe_dir};
+use super::{claude_executables, claude_probe_dir, ensure_empty_probe_dir};
 use super::{Account, FetchError};
-use crate::usage::probe::{run_probe, ProbeSpec};
+use crate::usage::probe::{run_probe, ProbeSpec, GRACEFUL_EXIT_WAIT};
 use serde_json::Value;
 use sophia_core::usage::parse::parse_get_usage;
 use sophia_core::usage::{ParseFailure, Reading};
@@ -23,8 +23,9 @@ const USAGE_REQUEST_ID: &str = "sophia-usage";
 /// 取一次 Claude Code 的用量（R1）。`base_dir` 是 Sophia 应用支持目录，探测目录固定为
 /// `claude_probe_dir(base_dir)`；`now` 是取到回复的时刻（观测时刻，见 `Reading::observed_at`）。
 ///
-/// 找不到 `claude` → [`FetchError::NotInstalled`]；没登录 → [`FetchError::NotSignedIn`]，
-/// 且**不会**起任何进程（R5、AC10）。
+/// 找不到 `claude` → [`FetchError::NotInstalled`]。登没登录、是不是订阅账号由调度先认（`identity`，#606）：
+/// 没认出订阅账号时调度不会走到这里（R5、AC10）。
+/// 启动参数或控制请求变了，同步改真机测试工具 `scripts/qa/usage-qa.sh` 里的假 claude
 pub async fn fetch_get_usage(
     base_dir: &Path,
     account: &Account,
@@ -37,7 +38,6 @@ pub async fn fetch_get_usage(
         base_dir,
         now,
         &claude_executables(),
-        &account.home,
         account.claude_config_dir.as_deref(),
         parent_env,
         proxy,
@@ -53,7 +53,6 @@ pub(crate) async fn fetch_get_usage_with(
     base_dir: &Path,
     now: i64,
     executables: &[PathBuf],
-    home: &Path,
     config_dir: Option<&Path>,
     parent_env: Option<Vec<(String, String)>>,
     proxy: Vec<(String, String)>,
@@ -64,15 +63,11 @@ pub(crate) async fn fetch_get_usage_with(
         .cloned()
         .ok_or(FetchError::NotInstalled)?;
 
-    // 没登录就不启动任何进程（R5、AC10、AC4）：这一步永远在 spawn 之前
-    if !claude_signed_in(home, config_dir) {
-        return Err(FetchError::NotSignedIn);
-    }
-
     let working_dir = claude_probe_dir(base_dir);
     ensure_empty_probe_dir(&working_dir, &["probe", "claude"])
         .map_err(|e| FetchError::Spawn(format!("准备探测目录失败: {e}")))?; // i18n-exempt: 诊断信息，界面只显示 reason()
 
+    let log_label = format!("claude for fetch ({})", super::describe_claude(&program));
     let spec = ProbeSpec {
         program,
         args: probe_args(),
@@ -81,6 +76,8 @@ pub(crate) async fn fetch_get_usage_with(
         extra_env: probe_extra_env(config_dir, proxy),
         parent_env,
         timeout,
+        exit_grace: GRACEFUL_EXIT_WAIT,
+        log_label,
         until: Box::new(is_usage_response),
     };
 
@@ -96,7 +93,7 @@ pub(crate) async fn fetch_get_usage_with(
 /// 探测子进程的额外环境变量：总是带 `DISABLE_AUTOUPDATER=1`（后台探测不该触发 Claude Code 自更新）；
 /// 用户设过 `CLAUDE_CONFIG_DIR` 时再带上它——登录判断按它，探测也要读同一份，否则读的是默认的 ~/.claude。
 /// 两个都不在 `probe` 的环境白名单里，只能走 `extra_env`。`proxy` 是父环境里没有代理时补上的（见 `proxy_env`）
-fn probe_extra_env(
+pub(super) fn probe_extra_env(
     config_dir: Option<&Path>,
     proxy: Vec<(String, String)>,
 ) -> Vec<(String, String)> {
@@ -265,14 +262,12 @@ mod tests {
             let root = tempfile::tempdir().unwrap();
             let root = root.path().canonicalize().unwrap();
             let base_dir = root.join("support");
-            let home = signed_in_home(&root);
             let program = write_fake_claude(&root, &success_reply_line());
 
             let reading = fetch_get_usage_with(
                 &base_dir,
                 1_000,
                 &[program],
-                &home,
                 None,
                 Some(Vec::new()),
                 Vec::new(),
@@ -300,8 +295,6 @@ mod tests {
             let root = root.path().canonicalize().unwrap();
             let base_dir = root.join("support");
             let config_dir = signed_in_home(&root);
-            let empty_home = root.join("empty-home");
-            std::fs::create_dir_all(&empty_home).unwrap();
             let body = format!(
                 "printf '%s' \"$CLAUDE_CONFIG_DIR\" > config-dir.marker\nn=0\nwhile IFS= read -r line; do\n  n=$((n+1))\n  if [ \"$n\" -eq 2 ]; then\n    printf '%s\\n' {}\n  fi\ndone\n",
                 shell_single_quoted(&success_reply_line())
@@ -311,7 +304,6 @@ mod tests {
                 &base_dir,
                 1_000,
                 &[program],
-                &empty_home,
                 Some(&config_dir),
                 Some(Vec::new()),
                 Vec::new(),
@@ -335,7 +327,6 @@ mod tests {
             let root = tempfile::tempdir().unwrap();
             let root = root.path().canonicalize().unwrap();
             let base_dir = root.join("support");
-            let home = signed_in_home(&root);
             let body = format!(
                 "printf '%s' \"$DISABLE_AUTOUPDATER\" > autoupdater.marker\nprintf '%s' \"${{CLAUDE_CONFIG_DIR-unset}}|${{ANTHROPIC_BASE_URL-unset}}\" > other.marker\nn=0\nwhile IFS= read -r line; do\n  n=$((n+1))\n  if [ \"$n\" -eq 2 ]; then\n    printf '%s\\n' {}\n  fi\ndone\n",
                 shell_single_quoted(&success_reply_line())
@@ -345,7 +336,6 @@ mod tests {
                 &base_dir,
                 1_000,
                 &[program],
-                &home,
                 None,
                 Some(vec![(
                     "ANTHROPIC_BASE_URL".to_string(),
@@ -375,7 +365,6 @@ mod tests {
             let root = tempfile::tempdir().unwrap();
             let root = root.path().canonicalize().unwrap();
             let base_dir = root.join("support");
-            let home = signed_in_home(&root);
             let body = format!(
                 "printf '%s|%s' \"$HTTPS_PROXY\" \"$no_proxy\" > proxy.marker\nn=0\nwhile IFS= read -r line; do\n  n=$((n+1))\n  if [ \"$n\" -eq 2 ]; then\n    printf '%s\\n' {}\n  fi\ndone\n",
                 shell_single_quoted(&success_reply_line())
@@ -385,7 +374,6 @@ mod tests {
                 &base_dir,
                 1_000,
                 &[program],
-                &home,
                 None,
                 Some(Vec::new()),
                 vec![
@@ -428,7 +416,6 @@ mod tests {
                 &base_dir,
                 1_000,
                 &[program],
-                &account.home,
                 account.claude_config_dir.as_deref(),
                 account.probe_parent_env(),
                 Vec::new(),
@@ -452,7 +439,6 @@ mod tests {
             let root = tempfile::tempdir().unwrap();
             let root = root.path().canonicalize().unwrap();
             let base_dir = root.join("support");
-            let home = signed_in_home(&root);
             let program = write_fake_claude(&root, &success_reply_line());
 
             let working_dir = claude_probe_dir(&base_dir);
@@ -466,7 +452,6 @@ mod tests {
                 &base_dir,
                 1_000,
                 &[program],
-                &home,
                 None,
                 Some(Vec::new()),
                 Vec::new(),
@@ -491,14 +476,12 @@ mod tests {
             let root = tempfile::tempdir().unwrap();
             let root = root.path().canonicalize().unwrap();
             let base_dir = root.join("support");
-            let home = signed_in_home(&root);
             let program = write_fake_claude(&root, &error_reply_line());
 
             let err = fetch_get_usage_with(
                 &base_dir,
                 1_000,
                 &[program],
-                &home,
                 None,
                 Some(Vec::new()),
                 Vec::new(),
@@ -522,14 +505,12 @@ mod tests {
             let root = tempfile::tempdir().unwrap();
             let root = root.path().canonicalize().unwrap();
             let base_dir = root.join("support");
-            let home = signed_in_home(&root);
             let program = write_silent_claude(&root);
 
             let err = fetch_get_usage_with(
                 &base_dir,
                 1_000,
                 &[program],
-                &home,
                 None,
                 Some(Vec::new()),
                 Vec::new(),
@@ -551,14 +532,12 @@ mod tests {
             let root = tempfile::tempdir().unwrap();
             let root = root.path().canonicalize().unwrap();
             let base_dir = root.join("support");
-            let home = signed_in_home(&root);
             let program = write_fake_claude(&root, &no_plan_limits_reply_line());
 
             let err = fetch_get_usage_with(
                 &base_dir,
                 1_000,
                 &[program],
-                &home,
                 None,
                 Some(Vec::new()),
                 Vec::new(),
@@ -575,39 +554,6 @@ mod tests {
         });
     }
 
-    // ---------------- AC10、AC4：没登录不起进程 ----------------
-
-    #[test]
-    fn not_signed_in_never_spawns() {
-        run(async {
-            let root = tempfile::tempdir().unwrap();
-            let root = root.path().canonicalize().unwrap();
-            let base_dir = root.join("support");
-            let home = root.join("home"); // 没有 .claude.json
-            std::fs::create_dir_all(&home).unwrap();
-            let program = write_fake_claude(&root, &success_reply_line());
-
-            let err = fetch_get_usage_with(
-                &base_dir,
-                1_000,
-                &[program],
-                &home,
-                None,
-                Some(Vec::new()),
-                Vec::new(),
-                crate::test_timing::CHILD_OK,
-            )
-            .await
-            .unwrap_err();
-
-            assert!(matches!(err, FetchError::NotSignedIn));
-            assert!(
-                !root.join("spawned.marker").exists(),
-                "没登录就不该起任何进程"
-            );
-        });
-    }
-
     // ---------------- AC10：找不到程序 ----------------
 
     #[test]
@@ -616,13 +562,11 @@ mod tests {
             let root = tempfile::tempdir().unwrap();
             let root = root.path().canonicalize().unwrap();
             let base_dir = root.join("support");
-            let home = signed_in_home(&root);
 
             let err = fetch_get_usage_with(
                 &base_dir,
                 1_000,
                 &[],
-                &home,
                 None,
                 Some(Vec::new()),
                 Vec::new(),

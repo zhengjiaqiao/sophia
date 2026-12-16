@@ -1,0 +1,1209 @@
+/* 首屏短片（#456，原型 docs/specs/2026-10-09-website-features/concepts.src.html 的首屏一节，数值原样）。
+   所有选择器都在 .hf 下：短片里的 .stage / .card / .m-tile 等与下面三块演示的同名类互不影响。
+   舞台是一个尺寸容器（stage），里面的字号、间距取舞台宽度的 cqw；舞台外一层 demo 容器决定窄版（≤ 520px）。
+   静态（关 JS、减少动态）只显示静止帧：字标 + 从 H 后面探头的猫 + 落字；有 JS 时 HFilm 脚本接管（data-live / data-started）。 */
+
+.hf {
+  --stage-a: var(--paper);
+  --stage-b: var(--surface);
+  --wm-ghost: #c8c8d0;
+  --wm-main: #000;
+  --wm-over: #9a9aa2;
+  container: demo / inline-size;
+  min-width: 0;
+}
+@media (prefers-color-scheme: dark) {
+  .hf {
+    --stage-b: var(--recess);
+    --wm-ghost: #5a5a5f;
+    --wm-main: #fff;
+    --wm-over: #c8c8d0;
+  }
+}
+
+/* ---------- 舞台 ---------- */
+.hf .stage {
+  position: relative;
+  aspect-ratio: 10 / 9;
+  border-radius: 20px;
+  overflow: hidden;
+  background: radial-gradient(
+    120% 95% at 50% 38%,
+    var(--stage-a) 0%,
+    var(--stage-a) 35%,
+    var(--stage-b) 100%
+  );
+  box-shadow:
+    inset 0 0 0 1px var(--hairline),
+    var(--elev-device);
+  container: stage / inline-size;
+  isolation: isolate;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.hf[data-live] .stage {
+  cursor: pointer;
+}
+@container demo (max-width: 520px) {
+  .hf .stage {
+    aspect-ratio: 4 / 5;
+    border-radius: 18px;
+  }
+}
+.hf .cam {
+  position: absolute;
+  inset: 0;
+  transform-origin: 0 0;
+}
+.hf .fx {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 20;
+}
+.hf .fx > *,
+.hf .u-fx > * {
+  position: absolute;
+  left: 0;
+  top: 0;
+}
+.hf .wires {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+  z-index: 19;
+}
+.hf .glyph {
+  display: inline-grid;
+  place-items: center;
+}
+.hf .glyph svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+.hf .initial {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 100%;
+  border-radius: 22%;
+  box-shadow: inset 0 0 0 1.5px var(--ctl-border);
+  font: 600 0.62em/1 var(--font-ui);
+}
+
+/* ---------- 静态与接管：没 JS / 减少动态只露静止帧；有 JS 在开播前什么都不露（不闪） ---------- */
+.hf:not([data-live])
+  :is(.h-field, .h-count, .h-agents, .h-plaza, .h-skill, .h-use, .h-face, .h-caps, .h-cat) {
+  visibility: hidden;
+}
+.hf[data-live]:not([data-started]) :is(.cam, .h-caps) {
+  visibility: hidden;
+  /* 脚本 6 秒还没接管（加载失败）：退回静止帧 */
+  animation: hf-fallback 0s 6s forwards;
+}
+@keyframes hf-fallback {
+  to {
+    visibility: visible;
+  }
+}
+.hf[data-live]:not([data-started])
+  :is(.h-field, .h-count, .h-agents, .h-plaza, .h-skill, .h-use, .h-face, .h-caps, .h-cat) {
+  visibility: hidden;
+}
+/* 静止帧里的猫是构建时画好的矢量（宽窄各一只）；开播后换成画布上会动的那只 */
+.hf[data-started] .wm-cat,
+.hf .cat-narrow {
+  display: none;
+}
+@container stage (max-width: 520px) {
+  .hf:not([data-started]) .cat-narrow {
+    display: inline;
+  }
+  .hf .cat-wide {
+    display: none;
+  }
+}
+.hf .cat-b {
+  fill: var(--cat-body);
+}
+.hf .cat-bs {
+  fill: none;
+  stroke: var(--cat-body);
+}
+.hf .cat-e {
+  fill: var(--cat-eye);
+}
+.hf .cat-es {
+  fill: none;
+  stroke: var(--cat-eye);
+}
+.hf .cat-m {
+  fill: var(--ink-mute);
+}
+.hf .cat-ms {
+  fill: none;
+  stroke: var(--ink-mute);
+}
+.hf .cat-rim {
+  flood-color: var(--cat-rim);
+}
+
+/* ---------- 字幕：舞台上沿，每拍一块、两行（外层裁切、里层升起）；动作都在它下面 ---------- */
+.hf .h-caps {
+  position: absolute;
+  left: 6.5%;
+  right: 6.5%;
+  top: 0;
+  height: 24%;
+  z-index: 30;
+  pointer-events: none;
+}
+.hf .h-cap {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  margin: 0;
+  font: 600 clamp(19px, 4.9cqw, 33px) / 1.28 var(--font-ui);
+  letter-spacing: -0.02em;
+  word-break: keep-all;
+  opacity: 0;
+}
+.hf .h-cap .ln {
+  display: block;
+  overflow: hidden;
+  padding-bottom: 0.1em;
+  margin-bottom: -0.1em;
+}
+.hf .h-cap .i {
+  display: block;
+}
+.hf .h-cap em,
+.hf .h-line em {
+  font-style: normal;
+  color: var(--accent-ink);
+}
+
+/* ---------- ① 名字球 ---------- */
+.hf .h-field {
+  position: absolute;
+  left: 40%;
+  right: 3%;
+  top: 27%;
+  bottom: 6%;
+  z-index: 3;
+}
+.hf .h-ball {
+  position: absolute;
+  inset: 0;
+}
+.hf .sp {
+  position: absolute;
+  left: 0;
+  top: 0;
+  will-change: transform, opacity;
+  pointer-events: none;
+}
+.hf .sp .nm {
+  position: static;
+  display: block;
+  padding: 2px 3px;
+}
+.hf .sp.t1 .nm {
+  filter: blur(0.35px);
+}
+.hf .sp.t2 .nm {
+  filter: blur(0.9px);
+}
+.hf .nm {
+  white-space: nowrap;
+  transform-origin: 50% 50%;
+  line-height: 1;
+}
+.hf .nm.l0 {
+  font: 600 clamp(15px, 4.4cqw, 28px) / 1 var(--font-ui);
+  color: var(--ink);
+}
+.hf .nm.l1 {
+  font: 500 clamp(12px, 2.9cqw, 19px) / 1 var(--font-ui);
+  color: var(--ink-mute);
+}
+.hf .nm.l2 {
+  font: 500 clamp(10px, 2cqw, 13.5px) / 1 var(--font-ui);
+  color: var(--ink-faint);
+}
+.hf .h-count {
+  position: absolute;
+  left: 50%;
+  top: 58%;
+  z-index: 6;
+  pointer-events: none;
+  translate: -50% -50%;
+}
+.hf .h-count .num {
+  display: block;
+  font: 700 clamp(110px, 36cqw, 240px) / 0.85 var(--font-ui);
+  letter-spacing: -0.05em;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---------- ② 三个 agent 与接线 ---------- */
+.hf .h-agents {
+  position: absolute;
+  left: 3.5%;
+  width: 34%;
+  top: 28%;
+  bottom: 6%;
+  display: grid;
+  grid-template-rows: repeat(3, 1fr);
+  gap: 4%;
+  z-index: 5;
+}
+.hf .m-tile {
+  position: relative;
+  display: grid;
+  grid-template-columns: auto 1fr;
+  align-items: center;
+  align-content: center;
+  column-gap: clamp(8px, 1.8cqw, 13px);
+  padding: 0 clamp(9px, 2.2cqw, 16px);
+  border-radius: 14px;
+  background: var(--paper);
+  box-shadow: var(--elev-device);
+}
+.hf .m-tile.sel {
+  box-shadow:
+    0 0 0 2px var(--ink),
+    var(--elev-device);
+}
+.hf .m-badge {
+  width: clamp(26px, 5.6cqw, 40px);
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background: var(--recess);
+  display: grid;
+  place-items: center;
+  font-size: clamp(14px, 2.9cqw, 20px);
+}
+.hf .m-badge .glyph {
+  width: 1em;
+  height: 1em;
+}
+.hf .m-head {
+  min-width: 0;
+}
+.hf .m-name {
+  font: 500 clamp(11px, 2cqw, 13.5px) / 1.2 var(--font-ui);
+  color: var(--ink-mute);
+  white-space: nowrap;
+}
+.hf .m-slot {
+  margin-top: 2px;
+  display: flex;
+  align-items: baseline;
+  min-width: 0;
+  height: clamp(16px, 3.8cqw, 26px);
+}
+.hf .m-slot b {
+  font: 700 clamp(13px, 3.6cqw, 23px) / 1 var(--font-ui);
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+  display: inline-block;
+  transform-origin: 0 60%;
+}
+.hf .m-slot b.empty {
+  color: var(--ink-faint);
+  font-weight: 400;
+  font-size: clamp(11px, 2.4cqw, 15px);
+}
+.hf .m-dot {
+  position: absolute;
+  right: clamp(8px, 2cqw, 14px);
+  top: clamp(8px, 2cqw, 14px);
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-halo);
+  transform: scale(0);
+}
+.hf .m-ring {
+  width: 44px;
+  height: 44px;
+  margin: -22px 0 0 -22px;
+  border-radius: 50%;
+  box-shadow: 0 0 0 2px var(--accent);
+  opacity: 0;
+}
+.hf .chip {
+  padding: 0.5em 0.85em;
+  border-radius: 10px;
+  background: var(--paper);
+  box-shadow:
+    0 0 0 1px var(--hairline),
+    var(--elev-float);
+  font: 600 clamp(12.5px, 2.55cqw, 20px) / 1 var(--font-ui);
+  white-space: nowrap;
+  color: var(--ink);
+}
+.hf .eject {
+  font: 700 clamp(13px, 4.08cqw, 31px) / 1 var(--font-ui);
+  color: var(--ink-faint);
+  white-space: nowrap;
+}
+.hf .wire {
+  fill: none;
+  stroke: var(--ink-faint);
+  stroke-width: 1;
+  opacity: 0.55;
+}
+.hf .tail {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 3;
+  stroke-linecap: round;
+}
+
+/* ---------- ③ 广场一排 + 四个 agent 槽 + 中间那张卡 ---------- */
+.hf .h-plaza {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 27%;
+  height: 18%;
+  padding: 6px 0 16px;
+  z-index: 4;
+  -webkit-mask-image: linear-gradient(90deg, transparent, #000 10%, #000 90%, transparent);
+  mask-image: linear-gradient(90deg, transparent, #000 10%, #000 90%, transparent);
+}
+.hf .s-track {
+  position: absolute;
+  left: 0;
+  top: 6px;
+  bottom: 16px;
+  display: flex;
+  gap: clamp(8px, 1.8cqw, 14px);
+}
+.hf .pc {
+  flex: none;
+  width: clamp(116px, 23cqw, 168px);
+  height: 100%;
+  border-radius: 12px;
+  background: var(--paper);
+  transform-origin: 50% 50%;
+  box-shadow:
+    0 0 0 1px var(--hairline),
+    0 8px 18px -10px rgba(28, 28, 26, 0.22);
+  padding: clamp(7px, 1.4cqw, 11px) clamp(10px, 1.9cqw, 14px);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+}
+/* 卡上的类别（skill / MCP）与槽头的 agent 名：原样、字距 0，不大写（DESIGN「一律原样，不大写」） */
+.hf .pc .kind,
+.hf .card .kind {
+  font: 600 clamp(8px, 1.3cqw, 10px) / 1 var(--font-cond);
+  color: var(--ink-faint);
+}
+.hf .pc .pn {
+  font: 600 clamp(12px, 2.3cqw, 16px) / 1.1 var(--font-ui);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.hf .pc .pm {
+  font: 400 clamp(9px, 1.5cqw, 11px) / 1 var(--font-mono);
+  color: var(--ink-faint);
+  white-space: nowrap;
+}
+.hf .pc.pick {
+  box-shadow:
+    0 0 0 2px var(--ink),
+    0 12px 24px -10px rgba(28, 28, 26, 0.28);
+}
+.hf .h-skill {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  pointer-events: none;
+}
+.hf .slot {
+  position: relative;
+  border-radius: 18px;
+  background: color-mix(in srgb, var(--recess) 70%, transparent);
+  box-shadow: inset 0 0 0 1.5px var(--hairline);
+  padding: clamp(9px, 1.6cqw, 13px);
+  display: flex;
+  flex-direction: column;
+  gap: 1.7cqw;
+  overflow: hidden;
+}
+.hf .slot .emblem {
+  position: absolute;
+  right: -6%;
+  bottom: -10%;
+  width: 58%;
+  aspect-ratio: 1;
+  color: var(--ink);
+  opacity: 0.06;
+  pointer-events: none;
+}
+.hf .slot .emblem .glyph {
+  width: 100%;
+  height: 100%;
+  font-size: 13cqw;
+}
+.hf .slot-h {
+  display: flex;
+  align-items: center;
+  gap: 1.19cqw;
+  font: 600 clamp(9px, 1.73cqw, 13px) / 1 var(--font-cond);
+  color: var(--ink-mute);
+}
+.hf .slot-h .glyph {
+  width: clamp(16px, 3.23cqw, 24px);
+  height: clamp(16px, 3.23cqw, 24px);
+  font-size: clamp(16px, 3.23cqw, 24px);
+  color: var(--ink);
+}
+.hf .well {
+  display: flex;
+  flex-direction: column;
+  gap: 1.19cqw;
+}
+.hf .chip2 {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 0.6em;
+  height: clamp(24px, 5.95cqw, 46px);
+  padding: 0 0.7em;
+  overflow: hidden;
+  border-radius: 10px;
+  background: var(--paper);
+  box-shadow: var(--raise);
+  font: 600 clamp(11px, 2cqw, 15px) / 1 var(--font-ui);
+  white-space: nowrap;
+  transform-origin: 50% 100%;
+}
+.hf .chip2::before {
+  content: "";
+  flex: none;
+  width: 0.5em;
+  height: 0.5em;
+  border-radius: 50%;
+  background: var(--ink);
+}
+.hf .s-link {
+  fill: none;
+  stroke: var(--ink-mute);
+  stroke-width: 1.5;
+  stroke-linecap: round;
+}
+.hf .s-dot {
+  fill: var(--ink);
+  stroke: none;
+}
+.hf .s-ring {
+  width: 40px;
+  height: 40px;
+  margin: -20px 0 0 -20px;
+  border-radius: 50%;
+  box-shadow: 0 0 0 2px var(--ink);
+  opacity: 0;
+}
+.hf .h-slot {
+  position: absolute;
+  top: 70%;
+  bottom: 4%;
+  width: 22%;
+}
+.hf .h-slot .tick {
+  position: absolute;
+  right: 8px;
+  top: 7px;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: var(--ink);
+  color: var(--face);
+  font: 700 14px/1 var(--font-ui);
+  opacity: 0;
+  z-index: 2;
+}
+.hf .h-slot.q0 {
+  left: 3%;
+}
+.hf .h-slot.q1 {
+  left: 27%;
+}
+.hf .h-slot.q2 {
+  left: 51%;
+}
+.hf .h-slot.q3 {
+  left: 75%;
+}
+.hf .card {
+  position: absolute;
+  border-radius: clamp(10px, 2.04cqw, 16px);
+  background: var(--paper);
+  box-shadow:
+    0 0 0 1px var(--hairline),
+    0 1px 2px rgba(28, 28, 26, 0.05),
+    0 14px 30px -10px rgba(28, 28, 26, 0.25);
+  padding: 1.9cqw 2cqw;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  transform-origin: 50% 50%;
+  overflow: hidden;
+}
+@media (prefers-color-scheme: dark) {
+  .hf .card {
+    box-shadow:
+      0 0 0 1px var(--hairline),
+      0 14px 30px -10px rgba(0, 0, 0, 0.7);
+  }
+}
+.hf .card .kind {
+  font-size: clamp(8px, 1.39cqw, 11px);
+}
+.hf .card .mark {
+  font: 700 clamp(34px, 9.52cqw, 76px) / 0.9 var(--font-ui);
+  letter-spacing: -0.04em;
+  color: var(--ink);
+}
+.hf .card .nm2 {
+  display: block;
+  font: 600 clamp(11px, 1.85cqw, 14px) / 1.15 var(--font-ui);
+  letter-spacing: -0.01em;
+  word-break: break-all;
+}
+.hf .card .repo {
+  display: block;
+  margin-top: 0.45em;
+  font: 400 clamp(7.5px, 1.22cqw, 10px) / 1.2 var(--font-mono);
+  color: var(--ink-faint);
+  word-break: break-all;
+}
+.hf .h-card {
+  left: 50%;
+  top: 54%;
+  width: 17%;
+  aspect-ratio: 3 / 4;
+  translate: -50% -50%;
+}
+
+/* ---------- ④ 菜单栏、托盘、大脸、读数 ---------- */
+.hf .h-use {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+}
+.hf .u-menubar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 26%;
+  height: clamp(26px, 4.25cqw, 32px);
+  z-index: 8;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: clamp(12px, 2.55cqw, 20px);
+  padding: 0 clamp(12px, 2.72cqw, 22px);
+  background: color-mix(in srgb, var(--paper) 72%, transparent);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  box-shadow: 0 1px 0 var(--hairline);
+  font: 500 clamp(11px, 1.78cqw, 13.5px) / 1 var(--font-ui);
+  font-variant-numeric: tabular-nums;
+}
+.hf .u-mb-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 6px;
+  border-radius: 5px;
+}
+.hf .u-mb-item .glyph {
+  width: 1.15em;
+  height: 1.15em;
+}
+.hf .u-tray {
+  position: absolute;
+  z-index: 9;
+  top: calc(26% + clamp(26px, 4.25cqw, 32px) + 6px);
+  right: clamp(64px, 16.15cqw, 128px);
+  width: clamp(168px, 32.3cqw, 236px);
+  padding: 10px 12px 12px;
+  border-radius: 11px;
+  background: var(--paper);
+  box-shadow: var(--elev-float);
+  transform-origin: 70% 0;
+}
+.hf .u-tray .lbl {
+  font: 600 11px/1 var(--font-ui);
+  color: var(--ink-faint);
+}
+.hf .u-tray .row {
+  margin-top: 8px;
+  display: grid;
+  grid-template-columns: 16px 1fr auto;
+  gap: 8px;
+  align-items: center;
+}
+.hf .u-tray .mini {
+  height: 5px;
+  border-radius: 9px;
+  background: var(--row-line);
+  overflow: hidden;
+}
+.hf .u-tray .mini i,
+.hf .u-bar i {
+  display: block;
+  height: 100%;
+  width: 100%;
+  background: var(--ink);
+  border-radius: inherit;
+  transform-origin: 0 50%;
+}
+.hf .u-tray .mini i {
+  background: var(--ink-faint);
+}
+.hf .u-tray .pct {
+  font: 500 11.5px/1 var(--font-ui);
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-mute);
+  min-width: 44px;
+  text-align: right;
+}
+.hf .tiny {
+  width: 16px;
+  height: 16px;
+  display: block;
+}
+.hf .tiny-wrap {
+  display: block;
+  width: 16px;
+  height: 16px;
+}
+/* 放大镜的圈：小脸格子的子元素，按格子居中（不靠脚本量屏幕位置，页面缩放、设备像素比、祖先的 transform 都不会让它偏）。
+   圈的描边中线离小脸中心 8 + --lens-pad，锥（film.ts）按同一个数切过去 */
+.hf .tiny-cell {
+  --lens-pad: 4px;
+  position: relative;
+  display: block;
+  width: 16px;
+  height: 16px;
+}
+.hf .lens-ring {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  box-sizing: border-box;
+  width: calc(100% + 2 * var(--lens-pad) + 1px);
+  height: calc(100% + 2 * var(--lens-pad) + 1px);
+  translate: -50% -50%;
+  border: 1px solid color-mix(in srgb, var(--ink-faint) 70%, transparent);
+  border-radius: 50%;
+  pointer-events: none;
+}
+.hf .h-face {
+  position: absolute;
+  left: 30%;
+  top: 69%;
+  width: clamp(140px, 36cqw, 240px);
+  aspect-ratio: 1;
+  z-index: 6;
+  margin: calc(clamp(140px, 36cqw, 240px) / -2) 0 0 calc(clamp(140px, 36cqw, 240px) / -2);
+}
+.hf .u-squash {
+  position: absolute;
+  inset: 0;
+  transform-origin: 50% 92%;
+}
+.hf .u-bob {
+  position: absolute;
+  inset: 0;
+}
+.hf .bigface {
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  display: block;
+}
+.hf .bigface .ln {
+  fill: none;
+  stroke: var(--mood-ink);
+  stroke-width: 1.2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.hf .bigface .so {
+  fill: var(--mood-ink);
+}
+.hf .bigface .trail {
+  stroke-width: 0.55;
+}
+.hf .u-shadow {
+  position: absolute;
+  left: 19%;
+  bottom: -9%;
+  width: 62%;
+  height: 9%;
+  border-radius: 50%;
+  background: var(--ink);
+  opacity: 0.07;
+  filter: blur(6px);
+}
+/* 碎片层在读数（z 6）底下：碎片从选择片那一排的右端底下钻出来，钻进额度条右端底下，不盖住读数和片 */
+.hf .u-fx {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  pointer-events: none;
+}
+.hf .u-read {
+  position: absolute;
+  left: 52%;
+  top: 56%;
+  width: 45%;
+  z-index: 6;
+}
+.hf .u-num {
+  font: 500 clamp(30px, 7.82cqw, 60px) / 1 var(--font-mono);
+  letter-spacing: -0.03em;
+  white-space: nowrap;
+}
+.hf .u-num small {
+  font: 600 0.42em/1 var(--font-ui);
+  letter-spacing: 0;
+  color: var(--ink-faint);
+  margin-right: 0.35em;
+  vertical-align: 0.35em;
+}
+.hf .u-bar {
+  margin-top: clamp(14px, 3.06cqw, 24px);
+  height: clamp(9px, 1.78cqw, 14px);
+  border-radius: 99px;
+  background: var(--row-line);
+  box-shadow: inset 0 0 0 1px var(--hairline);
+}
+/* 用掉额度的四件事：一排描边选择片（图标 + 名字），正在做的那件墨色实心；片里依次按下。
+   额度用完时换成一枚「快进到 5 小时后」（墨键），同一格里叠放 */
+.hf .u-act {
+  margin-top: clamp(16px, 3.6cqw, 28px);
+  display: grid;
+}
+.hf .u-act > * {
+  grid-area: 1 / 1;
+}
+.hf .u-tasks {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: clamp(5px, 1cqw, 8px);
+}
+.hf .u-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45em;
+  height: clamp(28px, 5cqw, 36px);
+  padding: 0 0.8em;
+  border-radius: 9px;
+  /* 不透明的纸面：碎片从片底下过时看不见 */
+  background: var(--paper);
+  box-shadow: inset 0 0 0 1px var(--ctl-border);
+  color: var(--ink-mute);
+  font: 600 clamp(11px, 1.95cqw, 13.5px) / 1 var(--font-ui);
+  white-space: nowrap;
+  transition:
+    background-color 0.18s,
+    color 0.18s,
+    box-shadow 0.18s;
+}
+.hf .u-chip.on,
+.hf .u-skip {
+  background: var(--ink);
+  color: var(--face);
+  box-shadow: var(--raise-ink);
+}
+.hf .u-skip {
+  justify-self: start;
+  align-self: center;
+  visibility: hidden;
+}
+.hf .u-chip .ic {
+  flex: none;
+  display: inline-grid;
+  width: 1.2em;
+  height: 1.2em;
+}
+.hf .u-chip .ic svg,
+.hf .pt svg {
+  width: 100%;
+  height: 100%;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+/* 碎片：每件事一种材质。代码是墨色等宽字符；文档是一页纸（纸面 + 抬起的影子）上几行灰字；
+   PPT 是一张小幻灯片（墨色标题条 + 灰色图表块）；表格是描边格子（表头一行填灰） */
+.hf .pt {
+  opacity: 0;
+  will-change: transform;
+}
+.hf .pt-code {
+  font: 600 clamp(11px, 2.3cqw, 16px) / 1 var(--font-mono);
+  color: var(--ink);
+  white-space: nowrap;
+}
+.hf .pt-doc {
+  /* 碎片在全舞台大小的 .fx 里：百分比内边距会按舞台宽算，一律用 em */
+  font-size: clamp(15px, 3.2cqw, 22px);
+  width: 1em;
+  height: 1.33em;
+  padding: 0.24em 0.17em;
+  display: flex;
+  flex-direction: column;
+  gap: 0.16em;
+  border-radius: 2px;
+  background: var(--paper);
+  box-shadow: var(--raise);
+}
+.hf .pt-doc i {
+  display: block;
+  height: 1.5px;
+  border-radius: 1px;
+  background: var(--track);
+}
+.hf .pt-doc i:nth-child(4) {
+  width: 60%;
+}
+.hf .pt-ppt {
+  font-size: clamp(22px, 4.6cqw, 32px);
+  width: 1em;
+  height: 0.625em;
+  padding: 0.08em 0.09em;
+  display: flex;
+  flex-direction: column;
+  gap: 0.06em;
+  border-radius: 2px;
+  background: var(--paper);
+  box-shadow: var(--raise);
+}
+.hf .pt-ppt b {
+  display: block;
+  width: 55%;
+  height: 0.07em;
+  border-radius: 1px;
+  background: var(--ink);
+}
+.hf .pt-ppt i {
+  flex: 1;
+  display: flex;
+  align-items: flex-end;
+  gap: 0.06em;
+  padding: 0.05em 0.08em 0;
+  border-radius: 1px;
+  background: var(--surface);
+}
+.hf .pt-ppt s {
+  flex: 1;
+  height: 45%;
+  background: var(--ink-faint);
+}
+.hf .pt-ppt s:nth-child(2) {
+  height: 85%;
+}
+.hf .pt-ppt s:nth-child(3) {
+  height: 62%;
+}
+.hf .pt-sheet {
+  width: clamp(8px, 1.7cqw, 12px);
+  height: clamp(8px, 1.7cqw, 12px);
+  box-sizing: border-box;
+  border: 1.5px solid var(--ink-mute);
+  border-radius: 1.5px;
+}
+.hf .pt-sheet.hd {
+  background: var(--track);
+}
+.hf .loupe {
+  fill: var(--ink);
+  fill-opacity: 0.035;
+}
+.hf .loupe-edge {
+  fill: none;
+  stroke: var(--ink-faint);
+  stroke-opacity: 0.55;
+  stroke-width: 1;
+}
+
+/* ---------- ⑤ 字标 + 猫 + 落字（也是静止帧） ---------- */
+.hf .h-wm {
+  position: absolute;
+  left: 50%;
+  top: 45%;
+  width: 72%;
+  translate: -50% -50%;
+  z-index: 8;
+}
+.hf .wm {
+  display: block;
+  width: 100%;
+  height: auto;
+  overflow: visible;
+}
+.hf .wm .wg {
+  fill: var(--wm-ghost);
+}
+.hf .wm .wn {
+  fill: var(--wm-main);
+}
+.hf .wm .wo {
+  fill: var(--wm-over);
+}
+.hf .h-cat {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 7;
+  pointer-events: none;
+}
+.hf .h-line {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 64%;
+  z-index: 8;
+  margin: 0;
+  text-align: center;
+  font: 600 clamp(20px, 4.6cqw, 32px) / 1.3 var(--font-ui);
+  letter-spacing: -0.02em;
+}
+
+/* ---------- 窄版（舞台 ≤ 520px）：上下叠 ---------- */
+@container stage (max-width: 520px) {
+  .hf .h-caps {
+    height: 21%;
+  }
+  .hf .h-field {
+    left: 4%;
+    right: 4%;
+    top: 23%;
+    bottom: 32%;
+  }
+  .hf .h-count {
+    top: 46%;
+  }
+  .hf .h-agents {
+    left: 3.5%;
+    right: 3.5%;
+    width: auto;
+    top: 72%;
+    bottom: auto;
+    height: 21%;
+    grid-template-rows: 1fr;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 2.5%;
+  }
+  .hf .h-agents .m-tile {
+    grid-template-columns: 1fr;
+    row-gap: 5px;
+  }
+  .hf .m-dot {
+    width: 7px;
+    height: 7px;
+  }
+  .hf .h-plaza {
+    top: 22.5%;
+    height: 15.5%;
+    padding: 4px 0 12px;
+  }
+  .hf .h-plaza .s-track {
+    top: 4px;
+    bottom: 12px;
+  }
+  .hf .h-slot {
+    width: 44%;
+    top: auto;
+    bottom: auto;
+    height: 17%;
+  }
+  .hf .h-slot.q0 {
+    left: 4%;
+    top: 60%;
+  }
+  .hf .h-slot.q1 {
+    left: 52%;
+    top: 60%;
+  }
+  .hf .h-slot.q2 {
+    left: 4%;
+    top: 79%;
+  }
+  .hf .h-slot.q3 {
+    left: 52%;
+    top: 79%;
+  }
+  .hf .slot {
+    padding: 9px;
+    gap: 7px;
+    border-radius: 14px;
+  }
+  .hf .slot-h {
+    font-size: 9.5px;
+    gap: 6px;
+  }
+  .hf .slot-h .glyph {
+    width: 15px;
+    height: 15px;
+    font-size: 15px;
+  }
+  .hf .well {
+    gap: 5px;
+  }
+  .hf .chip2 {
+    height: 24px;
+    font-size: 11px;
+  }
+  .hf .card .mark {
+    font-size: 30px;
+  }
+  .hf .card .nm2 {
+    font-size: 11px;
+  }
+  .hf .h-card {
+    top: 47.5%;
+    width: 22%;
+  }
+  .hf .chip {
+    font-size: 13px;
+  }
+  .hf .u-menubar {
+    top: 22%;
+  }
+  .hf .u-tray {
+    top: calc(22% + 32px);
+    right: 40px;
+    width: 160px;
+  }
+  /* 窄版上下叠：大脸、读数、两行选择片按舞台宽（cqw）一起缩，368px 宽的舞台上是 26px 的字与片，再窄也不出舞台底 */
+  .hf .h-face {
+    left: 50%;
+    top: 57%;
+    width: 31cqw;
+    margin: -15.5cqw 0 0 -15.5cqw;
+  }
+  .hf .u-read {
+    left: 8%;
+    right: 8%;
+    width: auto;
+    top: 73%;
+    text-align: center;
+  }
+  .hf .u-num {
+    font-size: clamp(22px, 7.07cqw, 26px);
+  }
+  .hf .u-bar {
+    margin-top: clamp(6px, 2.2cqw, 8px);
+  }
+  .hf .u-act {
+    margin-top: clamp(6px, 2.2cqw, 8px);
+  }
+  .hf .u-tasks {
+    gap: clamp(4px, 1.4cqw, 6px);
+  }
+  .hf .u-chip {
+    height: clamp(22px, 7.07cqw, 26px);
+    font-size: clamp(10px, 3.13cqw, 11.5px);
+    justify-content: center;
+  }
+  .hf .u-skip {
+    justify-self: center;
+  }
+  .hf .h-wm {
+    width: 84%;
+    top: 44%;
+  }
+  .hf .h-line {
+    top: 62%;
+  }
+}
+
+/* ---------- 控件：播放 / 暂停 + 五段进度条（墨色，不用橙）。关 JS 与减少动态时不显示 ---------- */
+.hf .film-ctl {
+  display: none;
+  align-items: center;
+  gap: 14px;
+  margin-top: 14px;
+}
+.hf[data-live] .film-ctl {
+  display: flex;
+}
+.hf .play {
+  flex: none;
+  width: 34px;
+  height: 34px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 50%;
+  background: var(--face);
+  box-shadow: var(--raise);
+  color: var(--ink);
+  cursor: pointer;
+}
+.hf .play svg {
+  width: 14px;
+  height: 14px;
+}
+.hf .play .i-play,
+.hf .play[data-playing="true"] .i-pause {
+  display: block;
+}
+.hf .play[data-playing="true"] .i-play,
+.hf .play .i-pause {
+  display: none;
+}
+.hf .reel {
+  flex: 1;
+  display: flex;
+  gap: 6px;
+}
+.hf .reel button {
+  flex: 1;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: pointer;
+  display: grid;
+  align-items: center;
+}
+.hf .reel i {
+  display: block;
+  height: 3px;
+  border-radius: 3px;
+  background: var(--hairline);
+  overflow: hidden;
+}
+.hf .reel b {
+  display: block;
+  height: 100%;
+  background: var(--ink);
+  transform: scaleX(0);
+  transform-origin: 0 50%;
+}

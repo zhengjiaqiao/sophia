@@ -137,7 +137,7 @@ impl Reporter {
     /// 事件文件坏了（读不懂）从头记，别的读错照报
     fn load_events(&self) -> EventsFile {
         self.store.load_report_events().unwrap_or_else(|e| {
-            log::warn!("没发出去的错误事件读不了，从头记：{e}");
+            log::warn!("unsent error events unreadable, starting over: {e}");
             EventsFile::default()
         })
     }
@@ -162,7 +162,7 @@ impl Reporter {
     /// 计数文件坏了（读不懂）从头记，别的读错照报
     fn load_counts(&self) -> CountsFile {
         self.store.load_report_counts().unwrap_or_else(|e| {
-            log::warn!("按天的异常次数读不了，从头记：{e}");
+            log::warn!("daily error counts unreadable, starting over: {e}");
             CountsFile::default()
         })
     }
@@ -176,7 +176,7 @@ impl Reporter {
             return Ok(None);
         }
         if let Err(e) = self.persist_events_locked(today, events) {
-            log::warn!("错误事件存不下（留在内存里，下次再存）：{e}");
+            log::warn!("error events not persisted (kept in memory, retry next time): {e}");
         }
         let mut file = self.load_counts();
         let before = file.clone();

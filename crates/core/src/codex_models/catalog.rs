@@ -33,8 +33,16 @@ pub struct Model {
     /// 缺省或 0 表示用保守默认值
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_window: Option<u32>,
-    #[serde(default)]
-    pub vision: bool,
+    /// 模型提供商明说了只收文字（列表里的 `input_modalities` 没有 `image`）。不知道的一律当能看图：
+    /// 默认不能看图，等于把第三方模型的看图全关了、用户打不开；当能看图，发给真不能看图的模型由它自己报错
+    /// （2026-10-08 真机：kimi-k3 在 Codex 里提示不支持图片输入）。旧文件里的 `vision` 不再读
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub text_only: bool,
+    /// 模型提供商的列表明说了支持思考强度（OpenRouter 的 `supported_parameters` 有 `reasoning` / `reasoning_effort` 一类）。
+    /// 没写的当不支持（不知道不能当支持：WorkBuddy 据此勾「思考模式」、请求里才带 `reasoning_effort`，
+    /// 不认这个参数的上游可能报错）；手填的不勾。目前只有 WorkBuddy 条目用它，Codex 目录的档位仍是统一写法
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reasoning: bool,
     /// 用户手动填的（sophia-dev#117）：不是网关列表给的，重新拉取时不被冲掉；取消勾选就从列表移除
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub manual: bool,
@@ -161,7 +169,7 @@ pub fn parse_native(data: &[u8]) -> Result<(Vec<Box<RawValue>>, String), String>
 pub fn load_native(
     codex_home: &Path,
     bundled: impl FnOnce() -> io::Result<Vec<u8>>,
-) -> Result<Native, String> {
+) -> Result<Native, NativeUnreadable> {
     let parse = |data: &[u8], source: NativeSource, empty: &str| match parse_native(data)? {
         (models, _) if models.is_empty() => Err(empty.to_string()),
         (models, client_version) => Ok(Native {
@@ -184,12 +192,33 @@ pub fn load_native(
         Ok(native) => return Ok(native),
         Err(error) => error,
     };
-    Err(crate::t!(
-        "models.catalog.readNativeFailed",
-        cacheError = cache_error,
-        bundledError = bundled_error
-    ))
+    Err(NativeUnreadable {
+        cache: cache_error,
+        bundled: bundled_error,
+    })
 }
+
+/// 官方模型目录两处（模型缓存、`codex debug models --bundled`）都读不出。显示为给人看的一句，两处的原文在 [`Self::detail`]
+#[derive(Debug)]
+pub struct NativeUnreadable {
+    pub cache: String,
+    pub bundled: String,
+}
+
+impl NativeUnreadable {
+    /// 两处的原文，各一行
+    pub fn detail(&self) -> String {
+        format!("{}\n{}", self.cache, self.bundled)
+    }
+}
+
+impl std::fmt::Display for NativeUnreadable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&crate::t!("models.catalog.readNativeFailed"))
+    }
+}
+
+impl std::error::Error for NativeUnreadable {}
 
 /// 合并目录里的一项：官方条目写原文（只换排序值），第三方条目正常序列化
 #[derive(Serialize)]
@@ -423,10 +452,10 @@ fn entry(model: &Model, slug: String, priority: i64, base_instructions: &str) ->
         _ => DEFAULT_CONTEXT_WINDOW,
     };
     let context_window = real_window.min(WORKING_WINDOW);
-    let modalities: &[&str] = if model.vision {
-        &["text", "image"]
-    } else {
+    let modalities: &[&str] = if model.text_only {
         &["text"]
+    } else {
+        &["text", "image"]
     };
     json!({
         "slug": slug,
@@ -494,7 +523,8 @@ mod tests {
                 id: id.into(),
                 display_name: None,
                 context_window: None,
-                vision: false,
+                text_only: false,
+                reasoning: false,
                 manual: false,
             },
         }
@@ -619,7 +649,6 @@ mod tests {
             &own(vec![with(model(" weibo/glm-5 "), |m| {
                 m.display_name = Some("  ".into());
                 m.context_window = Some(200_000);
-                m.vision = true;
             })]),
             true,
         )
@@ -719,7 +748,15 @@ mod tests {
         let entry = &decode(&data)[0];
         assert_eq!(entry["context_window"], 128_000);
         assert_eq!(entry["max_context_window"], 128_000);
-        assert_eq!(entry["input_modalities"], json!(["text"]));
+        // 不知道能不能看图的当能看
+        assert_eq!(entry["input_modalities"], json!(["text", "image"]));
+        let data = build_combined(
+            &[],
+            &own(vec![with(model("kimi-k3"), |m| m.text_only = true)]),
+            true,
+        )
+        .expect("build_combined");
+        assert_eq!(decode(&data)[0]["input_modalities"], json!(["text"]));
     }
 
     /// R6、AC9：独立服务商接法的目录只有第三方模型；官方条目仍提供说明文字与排序基数，
@@ -878,7 +915,8 @@ mod tests {
         let empty = tree.dir("empty");
         let error = load_native(&empty, || Err(std::io::Error::other("no codex")))
             .expect_err("both sources fail");
-        assert!(error.contains("no codex"), "{error}");
+        assert!(error.detail().contains("no codex"), "{error:?}");
+        assert!(!error.to_string().contains("no codex"), "{error}");
     }
 
     #[test]
@@ -925,14 +963,18 @@ mod tests {
             id: "weibo/glm-5".into(),
             display_name: Some("GLM".into()),
             context_window: Some(1),
-            vision: true,
+            text_only: true,
+            reasoning: true,
             manual: false,
         })
         .expect("json");
         assert_eq!(
             value,
-            json!({"id": "weibo/glm-5", "displayName": "GLM", "contextWindow": 1, "vision": true})
+            json!({"id": "weibo/glm-5", "displayName": "GLM", "contextWindow": 1, "textOnly": true, "reasoning": true})
         );
+        // 旧文件里的 `vision`（以前默认 false）不再读：一律回到「不知道＝能看图」
+        let old: Model = serde_json::from_str(r#"{"id":"x","vision":false}"#).expect("json");
+        assert!(!old.text_only);
         let parsed: Model = serde_json::from_str(r#"{"id":"x"}"#).expect("json");
         assert_eq!(parsed, model("x").model);
     }

@@ -1,13 +1,14 @@
 /* 展示组件的样式（docs/DESIGN.md「材料与工艺」、组件规格 docs/DESIGN-components.md，视觉 V4 · 拉姆斯 / Braun）。
    色值一律 var(--…)，唯一来源是 tokens.css。投影只说离机面多高：凹（槽与输入框）、平（1px 边）、
-   抬起（键、页签滑块、开关滑块）、浮（浮层）。橙只在开关刻条与指示点上。
+   抬起（键、页签滑块、开关滑块）、浮（浮层）。橙只在开关刻条、指示点与焦点环上。
    光标：全应用一律箭头，没有手形；也没有下划线（裁决 D23，2026-09-25 外链并入浅键）。
    动效：会移动的实物用弹簧（--spring-slide），按下 70ms、松开 180ms 弹簧回位；颜色、底色、影子 120ms
    机械缓动（--ease-mech）。末尾统一处理 prefers-reduced-motion。 */
 @import "../tokens.css";
 
 /* ===== 0. 键盘焦点与可选文字 =====
-   只认 :focus-visible：1px ink 外框、偏移 2px；墨面上转 face。不用橙、不要系统蓝环。 */
+   只认 :focus-visible：1px accent 外框、偏移 2px，圆角随所框的控件。橙＝激活态，焦点是其中一种
+   （2026-10-08 #313 R8，取代「1px ink、不用橙」）；不要系统蓝环。 */
 .ss-btn:focus-visible,
 .ss-iconbtn:focus-visible,
 .ss-chip:focus-visible,
@@ -18,7 +19,7 @@
 .ss-modelchip__remove:focus-visible,
 .ss-drawerhandle:focus-visible,
 .ss-tipwrap[tabindex]:focus-visible {
-  outline: 1px solid var(--ink);
+  outline: 1px solid var(--accent);
   outline-offset: 2px;
 }
 
@@ -65,7 +66,7 @@ textarea,
   color: var(--ink);
   font-family: var(--font-ui);
   font-size: var(--key-size, var(--size-caption));
-  font-weight: var(--key-weight, 600);
+  font-weight: var(--key-weight, var(--weight-button));
   letter-spacing: 0;
   line-height: 1;
   /* 按钮里嵌专名时文字会被拆成几个匿名 flex item，item 间的空白会被 flex 吃掉
@@ -142,12 +143,15 @@ textarea,
 /* 浅键 button-quiet（2026-09-25）：只给离开 Sophia 的动作，末尾一律 10px ↗（1.4 描边、左间距 3）。
    静止是平贴在机面上的一小块键面：surface 底、无边无投影、13 ink-mute、高 24、左右 8、control 7；
    手靠近才抬起（paper + raise、字转 ink）；按下 raise-pressed + 按压变形。没有下划线、没有手形。
-   高度固定 24，不叠加 compact / row（Button 不给它挂尺寸类） */
+   高度固定 24，不叠加 compact / row（Button 不给它挂尺寸类）。
+   放在 surface 底上（灰面板、表格的行带与勾选中的行，#669）：同色的浅面看不出是一颗键，键面改 paper、仍平贴。
+   按底色写、不按容器写：画 surface 底的那一层自己设 --key-quiet-bg: var(--paper)（深色另设 --key-quiet-edge，见下）；
+   跟在句子后面的（inline）照旧不垫底（下面 .ss-btn--inline 压掉），DESIGN-components「按钮」例外一段 */
 .ss-btn--quiet {
   gap: 3px;
   height: var(--control-h-compact);
   padding: 0 var(--space-xs);
-  background: var(--surface);
+  background: var(--key-quiet-bg, var(--surface));
   box-shadow: none;
   color: var(--ink-mute);
   font-weight: 400;
@@ -164,18 +168,29 @@ textarea,
   box-shadow: var(--raise-pressed);
 }
 
-/* 放在 surface 底上（灰面板）：键面改 paper、仍平贴——同色的浅面看不出是一颗键。
-   跟在句子后面的（inline）不垫底，灰面板里也一样（DESIGN-components「按钮」例外一段） */
-.ss-noticepanel .ss-btn--quiet:not(:disabled):not(.ss-btn--inline) {
-  background: var(--paper);
+/* 深色里 paper 与 surface 几乎同色（#262624 对 #2b2b29），换了键面也分不开：surface 底上的浅键静止时
+   另加 1px 细边（底的那一层设的 --key-quiet-edge，即 hairline；照灰面板里默认键的做法，画在 outline 上、内缩 1px），
+   手靠近抬起、按下时细边让给投影；键盘焦点时让给焦点环。浅色不加：paper 对 surface 本来分得开 */
+@media (prefers-color-scheme: dark) {
+  .ss-btn--quiet:not(:disabled):not(.ss-btn--inline):not(:focus-visible) {
+    outline: 1px solid var(--key-quiet-edge, transparent);
+    outline-offset: -1px;
+  }
+
+  .ss-btn--quiet:not(:disabled):not(.ss-btn--inline):not(:focus-visible):hover,
+  .ss-btn--quiet:not(:disabled):not(.ss-btn--inline):not(:focus-visible):active {
+    outline-color: transparent;
+  }
 }
 
 /* 跟在一句话后面的浅键（Button inline，2026-10-06）：静止不垫底、不带左右留白——看上去就是字 + ↗，
    句子里的灰块会把一句话切碎。手靠近照旧浮起（上面 quiet 的 :hover 特异性更高，底转 paper + raise），按下照旧。
    命中区：上下 2、左右 4 的内边距配同样大的负外距，悬停时浮起的键面约 24 高、左右各出 4，
-   字的位置与所在那一行的行高不变。行高跟着句子走（13 号 1.5） */
+   字的位置与所在那一行的行高不变。字号、行高跟着句子走（#673 后续：来历行 13 号，键原来按 14 画，静止时一句里混了两种字；
+   托盘的 --key-size 与句子同为 13，继承后不变） */
 .ss-btn--inline {
   height: auto;
+  font-size: inherit;
   padding: 2px var(--space-xxs);
   margin: -2px calc(-1 * var(--space-xxs));
   background: transparent;
@@ -233,6 +248,33 @@ textarea,
   display: inline-flex;
 }
 
+/* 平贴纸面键 flat：同灰面板里的默认键——paper 面 + 1px hairline、无投影，悬停才浮起（raise-hover，
+   细边让给投影的环），按下 raise-pressed；小一档：高 22、左右 8、13 号 ink、图标与字间 4。
+   底色始终是 paper（行悬停的底色是 surface，键悬停不变色，才看得出是键）。
+   表格行里「有更新」的 `更新` 用它（DESIGN「有更新」：行里不常驻按钮的例外） */
+.ss-btn--flat {
+  gap: var(--space-xxs);
+  height: 22px;
+  padding: 0 var(--space-xs);
+  box-shadow: none;
+  font-size: var(--size-label);
+}
+
+.ss-btn--flat:not(:disabled):not(:focus-visible) {
+  outline: 1px solid var(--hairline);
+  outline-offset: -1px;
+}
+
+.ss-btn--flat:hover:not(:disabled):not(:focus-visible) {
+  box-shadow: var(--raise-hover);
+  outline-color: transparent;
+}
+
+.ss-btn--flat:active:not(:disabled):not(:focus-visible) {
+  box-shadow: var(--raise-pressed);
+  outline-color: transparent;
+}
+
 /* 刷新中的转圈 RefreshSpin（全应用唯一的转圈，只给刷新键 ↻；2026-09-30 产品负责人）：
    刷新键按下过了 0.3 秒门槛，原位换成它——`ctl-border` 轨道 + 四分之一弧，一圈同刻度一趟（--motion-spinner）。
    占的位置与图标键同大，换上换下那一行不动。别的忙碌仍是刻度 + 一句 */
@@ -256,8 +298,8 @@ textarea,
 }
 
 /* ===== 2. 页签滑槽 Tabs（DESIGN「页签」「控件有重量」，物性之二）=====
-   槽：surface 底、recess-tabs 内凹、10 圆角、内边距 3。页签高 28、左右 16、nav Condensed 15/700 ink-mute，
-   标签经 Cap（nav 档）大写 + 1.17px；选中的是槽里一枚抬起的纸面滑块（paper + raise，边由投影的环给），
+   槽：surface 底、recess-tabs 内凹、10 圆角、内边距 3。页签高 28、左右 16、Barlow 15 ink-mute，
+   标签原样、不大写、字距 0；选中的是槽里一枚抬起的纸面滑块（paper + raise，边由投影的环给），
    字转 ink、字重不变（选中同重：切换前后字宽不跳）。
    按下即切：滑块由阻尼弹簧带到按下的页签（位移与变宽 260ms --spring-slide）；按住期间贴近槽底
    （raise-pressed + 按压变形 70ms），松开 180ms 弹簧回位；指针在滑块上时影子略重。
@@ -305,10 +347,10 @@ textarea,
   border: 0;
   border-radius: var(--radius-control);
   background: transparent;
-  color: var(--ink-mute);
-  font-family: var(--font-cond);
-  font-size: var(--size-body);
-  font-weight: 700;
+  color: var(--ink-faint);
+  font-family: var(--font-ui);
+  font-size: var(--size-nav);
+  font-weight: var(--weight-nav);
   letter-spacing: 0;
   line-height: 1;
   white-space: nowrap;
@@ -322,9 +364,10 @@ textarea,
 
 .ss-tabs__tab.is-on {
   color: var(--ink);
+  font-weight: 500;
 }
 
-/* 页签字后的计数（选模型浮层 `已选 5`）：12 tabular、字后 6，没选中 ink-faint、选中 ink-mute；
+/* 页签字后的计数（选模型浮层 `已选 5`）：13 tabular、字后 6，没选中 ink-faint、选中 ink-mute；
    数字一变弹一下（--spring-slide），减少动态效果时只换数字（末尾统一处理） */
 .ss-tabs__count {
   margin-left: 6px;
@@ -372,7 +415,7 @@ textarea,
   transform: var(--press-transform);
 }
 
-/* 紧凑档（设置行里的分段选择，用量页线框 5A）：页签与滑块高 24、左右 12、Condensed 13/700；槽不变 */
+/* 紧凑档（设置行里的分段选择，用量页线框 5A）：页签与滑块高 24、左右 12、字小一档；槽不变 */
 .ss-tabs--compact .ss-tabs__thumb,
 .ss-tabs--compact .ss-tabs__tab {
   height: var(--control-h-compact);
@@ -389,7 +432,7 @@ textarea,
    位置 + 刻线两重表达；开关旁不再另点指示点（紧挨开关的灯是同一件事说两遍）。
    regular 34×20（滑块 16、行程 14、刻线 8×2 left 7 top 9）；compact 28×16（12、12、8×2 left 4 top 7）。
    滑块位置用 translate（弹簧停靠），按压用 transform（按下 70ms、松开 180ms 弹簧），两者互不打架。
-   槽的尺寸变量叫 groove：track 前缀留给 Cap 的字距 token */
+   槽的尺寸变量叫 groove：`--track` 是关着的槽色（#386） */
 .ss-switch {
   --groove-w: 34px;
   --groove-h: 20px;
@@ -426,7 +469,8 @@ textarea,
   width: var(--groove-w);
   height: var(--groove-h);
   border-radius: var(--switch-track-radius, var(--radius-track));
-  background: var(--recess);
+  /* 关着：深一档的 track，在机面上看得见（#319）；开着回到 recess（下一条） */
+  background: var(--track);
   box-shadow: var(--recess-track);
   touch-action: none;
 }
@@ -581,7 +625,7 @@ textarea,
 }
 
 .ss-updatekey:focus-visible {
-  outline: 1px solid var(--ink);
+  outline: 1px solid var(--accent);
   outline-offset: 2px;
 }
 
@@ -686,16 +730,30 @@ textarea,
   box-shadow: none;
 }
 
+/* 不能勾（2026-10-08 产品负责人定）：方框里一道斜线——同矩阵「用不了」的 ⊘ 一个意思；原来的淡色空框读起来像「还没勾」。
+   禁用的记号只用一种灰 `ctl-edge`（规范里「不可用的图标键图形」）：空框的边、斜线、勾着置灰的底都是它，旁边的字是 `ink-faint` */
 .ss-checkbox:disabled {
-  border-color: var(--hairline);
-  background: transparent;
+  border-color: var(--ctl-edge);
+  background: var(--paper);
   box-shadow: none;
+  overflow: hidden;
+}
+
+.ss-checkbox:disabled:not(.is-on):not(.is-mixed)::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 1px;
+  height: 18px;
+  background: var(--ctl-edge);
+  transform: translate(-50%, -50%) rotate(45deg);
 }
 
 .ss-checkbox.is-on:disabled,
 .ss-checkbox.is-mixed:disabled {
   border-color: transparent;
-  background: var(--ctl-border);
+  background: var(--ctl-edge);
 }
 
 /* ===== 4. 来源筛选胶囊 Chip（DESIGN「选择片」）=====
@@ -768,6 +826,96 @@ textarea,
   color: var(--ink-faint);
 }
 
+/* ===== 4.0 末位 MenuChip / SlotChip（#671，DESIGN-components「筛选片 › 末位」）=====
+   胶囊行最后一颗，同一种胶囊的长相。`更多 ˅`（MenuChip）：字后 4 一枚 ˅。
+   项目名 + ˅（SlotChip）：里面并排两颗键——名字与 ˅，中间不画分隔线。名字截到 --slot-name-max（约 180），左内边距 10；
+   ˅ 是 20 的圆形点击区（命中区撑到 24），离名字 2、离胶囊右沿 4。
+   没选中时手停在 ˅ 上，˅ 自己出一个小圆底（paper + 1px hairline），说它是另一个点击区；整颗照胶囊悬停转 surface。
+   选中时（墨色）点哪里都开单子，˅ 不另出圆底。单子开着时保持悬停的样子 */
+.ss-menuchip__chevron {
+  margin-left: var(--space-xxs);
+}
+
+.ss-slotchip {
+  /* 真的末位与量尺里预留宽的那一颗共用这一个值 */
+  --slot-name-max: 180px;
+  gap: 2px;
+  padding: 0 var(--space-xxs) 0 0;
+}
+
+.ss-slotchip__name {
+  display: inline-flex;
+  align-items: center;
+  box-sizing: border-box;
+  min-width: 0;
+  height: var(--control-h-chip);
+  padding: 0 0 0 10px;
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: none;
+  color: inherit;
+  font: inherit;
+  white-space: nowrap;
+  cursor: default;
+}
+
+.ss-slotchip__label {
+  display: block;
+  min-width: 0;
+  max-width: var(--slot-name-max);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 量尺里给末位预留宽的那一颗：名字按上限占满 */
+.ss-slotchip__label.is-max {
+  width: var(--slot-name-max);
+}
+
+.ss-slotchip__chevron {
+  position: relative;
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--radius-dot);
+  background: transparent;
+  color: inherit;
+  cursor: default;
+  transition:
+    background-color var(--motion-fast) var(--ease-mech),
+    border-color var(--motion-fast) var(--ease-mech);
+}
+
+/* 视觉 20，命中区 24 */
+.ss-slotchip__chevron::before {
+  content: "";
+  position: absolute;
+  inset: -3px;
+}
+
+.ss-slotchip:not(.is-selected) .ss-slotchip__chevron:hover,
+.ss-slotchip:not(.is-selected).is-open .ss-slotchip__chevron {
+  border-color: var(--hairline);
+  background: var(--paper);
+}
+
+.ss-slotchip.is-open:not(.is-selected),
+.ss-menuchip[aria-expanded="true"] {
+  background: var(--surface);
+  color: var(--ink);
+}
+
+/* 整颗只在单子收起时接一下焦点、当即转给 ˅（tabindex -1），不画焦点框 */
+.ss-slotchip:focus {
+  outline: none;
+}
+
 /* ===== 4.1 模型片 ModelChip：白胶囊 26（--control-h-chip），paper 面 + 1px hairline 环，末尾 9px ×（IconClose，1.4 描边）=====
    与来源胶囊（灰胶囊、选中墨色）是两种东西、两种样子；不用墨，机面和凹面上同一个样子 */
 .ss-modelchip {
@@ -817,6 +965,57 @@ textarea,
   color: var(--ink-mute);
 }
 
+/* 选模型浮层的已选区（2026-10-08，spec models-rework R7）：名字前一枚提供商单色小标志，名字等宽 13；
+   排序态名字前多一段拉手（或锁）+ 编号，× 收起 */
+.ss-modelchip--mono .ss-modelchip__name {
+  font-family: var(--font-mono);
+  font-size: var(--size-label);
+}
+
+.ss-modelchip__mark,
+.ss-modelchip__lead {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 6px;
+}
+
+.ss-modelchip__lead {
+  color: var(--ink-faint);
+  font-size: var(--size-label);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 它自己管、固定在最前的（WorkBuddy 自带的）：平贴灰底、字退一档，不抬起、拖不动 */
+.ss-modelchip--fixed {
+  background: var(--recess);
+  color: var(--ink-mute);
+}
+
+/* 排序态能拖的片抬起（Shapes / Elevation 的例外）：raise-hover、上移 2，依次错开浮起（延时由调用方给） */
+.ss-modelchip--lifted {
+  border-color: transparent;
+  box-shadow: var(--raise-hover);
+  transform: translateY(-2px);
+  cursor: grab;
+  animation: ss-modelchip-lift var(--dur-release) var(--spring-slide) backwards;
+}
+
+@keyframes ss-modelchip-lift {
+  from {
+    box-shadow: none;
+    transform: translateY(0);
+  }
+}
+
+/* 拖着跟手的那一颗：浮层投影 + 1px hairline 环、放大 1.04 */
+.ss-modelchip--held {
+  box-shadow: var(--elev-float);
+  transform: scale(1.04);
+  cursor: grabbing;
+}
+
 /* ===== 4.2 标签 Tag：无框的 12px 文字（有框的都能点） ===== */
 .ss-tag {
   font-family: var(--font-ui);
@@ -849,8 +1048,10 @@ textarea,
 }
 
 /* ===== 5. 状态点 StateDot（DESIGN「状态点」）=====
-   10px 家族同一个环骨架：外径 10，环 1.3 描边 ink-mute（一整表的 ○ 比实心 ● 退后一层）；
-   实心、原件的芯是 ink（currentColor）；受阻 ⊘ 整个是 ink-faint（见下）。不凹、不上色 */
+   已加上的两种是 12px 实心 ink（currentColor；#488 D-a）：原件纯实心，软链接在实心圆里用遮罩挖空一枚「⊂—⊃」链环（#576），
+   透出格子此刻的底（行带、勾选行的 surface、悬停光晕），不另给颜色。其余是 10px 环骨架：环 1.3 描边 ink；
+   未加上的 ○ 调淡调细成 1px ctl-edge（R27）。不凹。格子上只有一墨一灰（#455，2026-10-10）：ink＝这一格有东西或要处理（●、失效的虚线环），
+   ctl-edge＝没有或用不了（○、⊘）；不用红，第三种颜色不出现在格子上 */
 .ss-dot {
   display: block;
   flex-shrink: 0;
@@ -859,31 +1060,76 @@ textarea,
 }
 
 .ss-dot__ring {
-  stroke: var(--ink-mute);
+  stroke: var(--ink);
 }
 
-/* 反色闪（墨底上，[data-flash]）、禁用：环跟着记号一起转色，不再单独退一层 */
-.ss-dot.is-muted .ss-dot__ring,
-[data-flash] .ss-dot__ring {
+/* 未加上 ○：1px ctl-edge，退到背景（R27；描边宽、半径在 StateDot.tsx）。对机面约 1.8:1，低于非文字 3:1 是有意的：
+   「加没加」由 ● 的有无承担，○ 只提示「这里能点」，悬停还有光晕（DESIGN「位置页 › 表格」）。
+   ● 与 ○ 同一套节点：● 里这道细环透明、实心盖满，刚写入时细环淡出 / 淡入（13.1） */
+.ss-dot--missing .ss-dot__ring,
+.ss-dot--linked .ss-dot__ring {
+  stroke: var(--ctl-edge);
+}
+
+.ss-dot--linked .ss-dot__ring {
+  opacity: 0;
+}
+
+/* 实心常驻，只靠 scale 从中心变：○ 时缩成 0。缩放的是包着实心圆的那一组，软链接挖空的链环（遮罩在组里）跟着一起变 */
+.ss-dot__fill {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+.ss-dot--missing .ss-dot__fill {
+  transform: scale(0);
+}
+
+/* 刚加上的涟漪：一块 ctl-edge 浅灰圆面（无描边）从格点扩开、淡出（13.1；格子上仍只有 ink 与 ctl-edge，#455、#461）。
+   起始不透明度 --ripple-o：face 行与悬停带 .6；勾选中的行（.mx-row.is-selected，surface 底）.8，不然浅灰在 surface 上太淡 */
+.ss-dot__ripple {
+  --ripple-o: 0.6;
+  fill: var(--ctl-edge);
+  stroke: none;
+  opacity: 0;
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+.ss-dot.is-in-checked-row .ss-dot__ripple {
+  --ripple-o: 0.8;
+}
+
+/* 失效＝ink 虚线环（#455，取代 R30 的红）：这一格要处理所以是墨，靠虚线形态和 ● 区分 */
+.ss-dot--broken .ss-dot__ring {
+  stroke: var(--ink);
+}
+
+/* 禁用：环跟着记号一起转色，不再单独退一层 */
+.ss-dot.is-muted .ss-dot__ring {
   stroke: currentColor;
 }
 
 .ss-dot--none {
-  color: var(--ink-faint);
+  color: var(--ctl-edge);
 }
 
-/* 受阻 ⊘ 整个退到 ink-faint（环与斜线同色；2026-09-27 产品负责人：「区分度不够，禁止的 icon 颜色可以更灰一点」）：
-   它说的是「这一格不能用」，该比 ● ⦿ ○ 退后一层；不再浅——它带信息，对机面要保住 3:1（ink-faint 约 4.9:1） */
-.ss-dot--blocked {
-  color: var(--ink-faint);
+/* 受阻 ⊘（无法写入 readOnly 与同名占位、agent 不支持、这一行的位置没有这一列等 blocked 同一个记号）整个是 ctl-edge
+   （环与斜线同色，和 ○、别处禁用的图标图形同一种灰）：它说的是「这一格用不了」，不是坏了，靠斜线和 ○ 区分。
+   2026-10-10 产品负责人：「统一一种灰，不然这里很乱」（#455，取代 2026-10-09 的 ink-faint）。不可用的控件不受
+   WCAG 1.4.11 约束，所以不必保 3:1；原因由提示框说，不靠这个记号的对比度 */
+.ss-dot--blocked,
+.ss-dot--readOnly {
+  color: var(--ctl-edge);
 }
 
-.ss-dot--blocked .ss-dot__ring {
+.ss-dot--blocked .ss-dot__ring,
+.ss-dot--readOnly .ss-dot__ring {
   stroke: currentColor;
 }
 
 .ss-dot.is-muted {
-  color: var(--ink-faint);
+  color: var(--ctl-edge);
 }
 
 /* 悬停光晕：点本身一点不变，只在点的下层出一圈直径 22 的 hairline 圆形实底，说「能点」，
@@ -904,6 +1150,15 @@ textarea,
   fill: var(--track);
 }
 
+/* 软链接圆挖链环的那一份遮罩（StateDot ensureLinkMask，全文档共用）：挂在 body 末尾，不占位、不接指针。
+   不用 display: none（不渲染的子树里的遮罩可能不生效） */
+.ss-dot-defs {
+  position: absolute;
+  width: 0;
+  height: 0;
+  pointer-events: none;
+}
+
 .ss-dot-wrap {
   display: inline-flex;
   align-items: center;
@@ -922,6 +1177,47 @@ textarea,
   border-radius: 0;
   background: none;
   cursor: default;
+}
+
+/* ===== 5.1 状态小脸 UsageFace（DESIGN-components「状态小脸」，2026-10-09）=====
+   底色只用四档 mood-*，五官 mood-ink（两种外观都是深墨）；扁平，无描边、无影子。尺寸与形状在 UsageFace.tsx */
+.ss-face {
+  display: block;
+  flex: none;
+}
+
+.ss-face--full .ss-face__bg {
+  fill: var(--mood-full);
+}
+
+.ss-face--plenty .ss-face__bg {
+  fill: var(--mood-plenty);
+}
+
+.ss-face--half .ss-face__bg {
+  fill: var(--mood-half);
+}
+
+.ss-face--low .ss-face__bg {
+  fill: var(--mood-low);
+}
+
+/* 剩 0–10% 与用尽同一个玫瑰色，靠五官分（汗滴 / 叉叉） */
+.ss-face--last .ss-face__bg,
+.ss-face--out .ss-face__bg {
+  fill: var(--mood-last);
+}
+
+.ss-face__line {
+  fill: none;
+  stroke: var(--mood-ink);
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.ss-face__solid {
+  fill: var(--mood-ink);
+  stroke: none;
 }
 
 /* ===== 6. 提示框 Tooltip（DESIGN「浮层」）：墨底 face 字 12（全应用唯一的墨色浮窗），内边距 6 8，control 7，浮层投影，最大宽 240 ===== */
@@ -1008,12 +1304,40 @@ textarea,
 /* 打开的气泡（Tooltip 组件）挂在 body 上、fixed，位置由 placeTip 写进 top / left：
    不被滚动容器裁掉、不被侧栏与吸顶区盖住；--z-tip 在推入页、小浮层、浮起小窗、确认弹窗之上，
    弹窗里的提示框照样看得见（层级梯子见 tokens.css）。
-   最大宽再让窗口一步：窗口四边各留 16（TIP_MARGIN），菜单栏面板这种窄窗口也不出窗 */
+   最大宽再让窗口一步：窗口四边各留 16（TIP_MARGIN），菜单栏面板这种窄窗口也不出窗。
+   最多 8 行（#689，取代 #667「窗口高减 32」的兜底）：提示框是补一句，不是读全文的地方。
+   - 限高：8 行高（13 号字的行高算）。上下内边距改成同为墨底的透明边：overflow 裁在边以内，
+     第 9 行露不出半截到下内边距里；行高不齐的结构化内容由 Tooltip 的 trimToWholeLines 再收到最后一整行
+   - 纯文字（截断的长说明，`ss-tip--clamp`，见下）：行数截断，第 8 行末尾以「…」收尾，不切半截字
+   - 窗口比 8 行还矮（菜单栏面板）：仍限在窗口四边 16 之内；placeTip 量到的就是限高后的高
+   只是视觉截断：DOM 里仍是全文，aria-describedby 照旧读全文。提示框不吃指针、一滚动就收起，不做框内滚动 */
 .ss-tip.is-floating {
   position: fixed;
   inset: auto;
   transform: none;
   max-width: min(240px, calc(100vw - 32px));
+  max-height: min(calc(8 * var(--size-label) * var(--leading-caption) + 12px), calc(100vh - 32px));
+  padding-block: 0;
+  border-block: 6px solid transparent;
+  overflow: hidden;
+}
+
+/* 纯文字的提示框（Tooltip 的 tipClamps：内容是一段字、没有快捷键）：超出 8 行的在第 8 行末尾以「…」收尾。
+   只给纯文字：-webkit-box 里的行内元素（<b>、等宽片段、快捷键）可能各自成块、一个一行 */
+.ss-tip.ss-tip--clamp.is-floating {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 8;
+}
+
+/* 宽档（`wide`，说明记号键 HintMark，#498 2026-10-12）：最宽 344＝确认框的内容宽（384 − 20 × 2），几条说明各尽量一到两行；
+   在弹窗里时由 Tooltip 夹在弹窗的内容左右沿之内 */
+.ss-tip.ss-tip--wide {
+  max-width: 344px;
+}
+
+.ss-tip.ss-tip--wide.is-floating {
+  max-width: min(344px, calc(100vw - 32px));
 }
 
 /* 按画板单行显示的那几句（`nowrap`）：不受 240 上限，窗口放不下才折行 */
@@ -1043,6 +1367,15 @@ textarea,
 
 .ss-tip.is-keyed .ss-tip__keyhint {
   display: inline;
+}
+
+/* 提示框的两行（TipLines）：各占一行；第二行是墨面上的次字 */
+.ss-tip__line {
+  display: block;
+}
+
+.ss-tip__detail {
+  color: var(--ctl-border);
 }
 
 /* 墨面上的次字：ctl-border */
@@ -1128,7 +1461,7 @@ textarea,
 
 /* ===== 8. 提示小窗 Toast（DESIGN「反馈的两种形态」）：浮起的一层只表示「会自己消失」 =====
    提示条一律是纸（2026-09-25 起，墨色浮窗只给提示框）：失败与成功靠句首记号与否定动词分。文字一律 13（caption）：动词 600、名字 400、数字 12 tabular。
-   两种长相由出在哪定（2026-10-04）：锚点轻量一行（routine），右下带记号栏（notice） */
+   两种长相由出在哪定（2026-10-04）：锚点轻量一行（routine），底部居中带记号栏（notice） */
 .ss-toast {
   box-sizing: border-box;
   font-family: var(--font-ui);
@@ -1202,6 +1535,11 @@ textarea,
   display: inline-flex;
 }
 
+/* 部分失败的「!」：红色三角（#513）；✓ 与 ⊘ 是结果，不上色 */
+.ss-toast[data-kind="partial"] :is(.ss-toast__mark, .ss-toast__indicator) > svg {
+  color: var(--bad);
+}
+
 /* 两行时记号钉在第一行（高同一行字），不随整块居中 */
 .ss-toast--routine.is-wrapped > .ss-toast__mark {
   grid-column: 1;
@@ -1248,13 +1586,19 @@ textarea,
   width: max-content;
 }
 
-/* 右下那一叠里各页挂进来的（CornerToast）：不另占一层，随那一叠排 */
+/* 底部居中那一叠（ToastStack）：只让提示条本身接点击；条一律拉到容器宽（容器取最宽那条，几条左右齐） */
+.ss-toaststack .ss-toast {
+  width: auto;
+  pointer-events: auto;
+}
+
+/* 底部居中那一叠里各页挂进来的（CornerToast）：不另占一层，随那一叠排 */
 .ss-toaststack__slot {
   display: contents;
 }
 
-/* 右下（CornerToast / ToastStack 里，成功 / 做不成 / 部分失败都是）：同一种纸窗（paper + 1px hairline 边 + float 12 圆角 +
-   浮层投影），宽 ≤ 400；左侧 40 全高记号栏放 ✓ / ⊘ / !（ink 线稿），与正文隔一道 hairline */
+/* 底部居中（CornerToast / ToastStack 里，成功 / 做不成 / 部分失败都是）：同一种纸窗（paper + 1px hairline 边 + float 12 圆角 +
+   浮层投影），宽 ≤ 400，几条同时在时拉到同宽（那一叠取最宽的一条，见 App.css `.app__toast`）；左侧 40 全高记号栏放 ✓ / ⊘ / !（ink 线稿），与正文隔一道 hairline */
 .ss-toast--notice {
   display: flex;
   width: max-content;
@@ -1294,7 +1638,7 @@ textarea,
   min-height: var(--control-h);
 }
 
-/* 右下一行时（放得下宽 ≤ 400）：主行不折，原因、整句也不在框里自己折——折了量不出放不下；
+/* 底部居中一行时（放得下宽 ≤ 400）：主行不折，原因、整句也不在框里自己折——折了量不出放不下；
    放不下由 Toast 改成两行（is-wrapped，issue #111） */
 .ss-toast--notice:not(.is-wrapped) .ss-toast__main {
   flex-wrap: nowrap;
@@ -1310,7 +1654,7 @@ textarea,
   white-space: nowrap;
 }
 
-/* 右下两行（同锚点档「两行」的规则，画板 #105 第七稿第 3 节）：字在左一格——整句一行、原因换到第二行；
+/* 底部居中两行（同锚点档「两行」的规则，画板 #105 第七稿第 3 节）：字在左一格——整句一行、原因换到第二行；
    键与 × 在右侧一格、跨两行上下居中，不掉到字的下面。整句自己也放不下时在左格里折 */
 .ss-toast__body.is-two {
   display: grid;
@@ -1394,7 +1738,7 @@ textarea,
   white-space: nowrap;
 }
 
-/* 读数在放得下的地方折行（Codex 复审 2026-10-04：长项目名的 `只在……里能用了` 撑出纸窗）：右下档的主行、
+/* 读数在放得下的地方折行（Codex 复审 2026-10-04：长项目名的 `只在……里能用了` 撑出纸窗）：底部居中档的主行、
    锚点两行时的整句一行都有宽度上限，读数一段放不下就在段里折，不撑出框；数量 `3 个` 仍是一整段 */
 .ss-toast--notice .ss-toast__trail,
 .ss-toast--notice .ss-toast__reading,
@@ -1449,7 +1793,7 @@ textarea,
 /* ===== 9. 灰面板 NoticePanel（DESIGN-components「灰面板」；错误横幅 ErrorBanner、新手提示条 HintStrip 都已并进来）=====
    内嵌、不会自己走：surface 实底、face 12 圆角、无边无投影；一句 ink（原因 ink-mute 同一行），
    动作是默认键（紧凑 24，纸面在灰上读得出是一颗键）。与悬停行同色但形状不同（圆角、内缩、有内边距）。
-   意思靠两端分：左端 ! ＝要你处理，没有 ! ＝一次性说明；右端 × ＝能关。
+   意思靠两端分：左端 ! ＝要你处理，new 蓝点＝有新版本，没有记号＝一次性说明；右端 × ＝能关。
    三种范围只差放在哪：row 随内容宽、13 号字（默认）；section 满这一节的宽，键推到右端；两者内边距 8 12、最矮 40；
    app 满内容宽、主句 15 + 第二行 13、内边距 12 16 */
 .ss-noticepanel {
@@ -1462,15 +1806,37 @@ textarea,
   padding: var(--space-xs) var(--space-sm);
   border-radius: var(--radius-face);
   background: var(--surface);
+  /* surface 底上的浅键：键面改 paper、深色加细边（.ss-btn--quiet 一段） */
+  --key-quiet-bg: var(--paper);
+  --key-quiet-edge: var(--hairline);
   color: var(--ink);
   font-family: var(--font-ui);
   font-size: var(--size-caption);
   line-height: var(--leading-caption);
 }
 
+/* 左端的「!」：红色三角（全应用唯一的异常记号，#513）；蓝点另见下 */
 .ss-noticepanel__mark {
   display: inline-flex;
   flex-shrink: 0;
+  color: var(--bad);
+}
+
+/* 有新版本的记号：一颗 8 的 `new` 蓝点（与行上 `有更新` 前的点同色；`!` 给出错与冲突），
+   居中放在与 `!` 同宽的 16 里，两种记号互换时正文起点不跳 */
+.ss-noticepanel__mark--new {
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+}
+
+.ss-noticepanel__mark--new::before {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--new);
 }
 
 .ss-noticepanel__message {
@@ -1481,7 +1847,7 @@ textarea,
   font-weight: 600;
 }
 
-/* 原因跟在主句后，灰字同一行：决定下一步的信息不藏进悬停；写全，放不下就折行（不截断） */
+/* 原因跟在主句后，灰字同一行（行下、节里的灰面板）：写全，放不下就折行（不截断）；每页顶部的提示始终一行，原因进悬停（oneLine） */
 .ss-noticepanel__reason {
   color: var(--ink-mute);
   white-space: normal;
@@ -1607,7 +1973,7 @@ textarea,
   overflow: hidden;
 }
 
-/* 叠放（2026-09-30）：下面还压着别的一张时，面板下露一两道 4 高的薄边——每道左右各收 10、只圆下角、
+/* 排队的薄边（2026-09-30 叠放，#418 起是每页顶部的队）：下面还压着别的一条时，面板下露一两道 4 高的薄边——每道左右各收 10、只圆下角、
    比面板深一档（hairline，第二道 row-line），读作「后面还有一张」；不露字。薄边在裁切层里，随面板一起展开收起 */
 .ss-noticepanel-slide__peek {
   height: 4px;
@@ -1619,6 +1985,195 @@ textarea,
 .ss-noticepanel-slide__peek + .ss-noticepanel-slide__peek {
   margin-inline: 20px;
   background: var(--row-line);
+}
+
+/* 深色里薄边加深一档（#418：hairline / row-line 在深色机面上几乎看不见）：ctl-border / hairline */
+@media (prefers-color-scheme: dark) {
+  .ss-noticepanel-slide__peek {
+    background: var(--ctl-border);
+  }
+
+  .ss-noticepanel-slide__peek + .ss-noticepanel-slide__peek {
+    background: var(--hairline);
+  }
+}
+
+/* 「还有 N 条 ˅」（#579，取代 #535 的拉绳；#605 箭头由 › 改 ˅）：归队位（NoticeQueueMore），放在各条提示后面、同一个宿主里。
+   14 ink-mute 字 + 6 + 10 线形箭头 ˅，整句一颗键，悬停转 ink；
+   最下面那道薄边下右端，这一行高 28、到下方内容 16 */
+:has(> .ss-noticequeue__more) {
+  /* 宿主：浮层按它定位 */
+  position: relative;
+}
+
+/* 有「还有 N 条」时展开的那条不带下外距，这一行紧贴薄边，下外距 16 归它 */
+.ss-noticepanel-slide.is-open:has(~ .ss-noticequeue__more) {
+  margin-bottom: 0;
+}
+
+.ss-noticequeue__more {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  height: 28px;
+  margin-bottom: var(--space-md);
+  padding-right: 6px;
+}
+
+/* 整句键 `SentenceKey`（发现页节头 `全部 ›`，#658）与这颗键同一个长相，共用这几条规则 */
+.ss-sentencekey,
+.ss-noticequeue__key {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--ink-mute);
+  font-family: var(--font-ui);
+  font-size: var(--size-caption);
+  line-height: var(--leading-caption);
+  cursor: default;
+  transition: color var(--motion-fast) var(--ease-mech);
+}
+
+.ss-sentencekey:is(:hover, :focus-visible),
+.ss-noticequeue__key:is(:hover, :focus-visible, [aria-expanded="true"]) {
+  color: var(--ink);
+}
+
+.ss-sentencekey:focus-visible,
+.ss-noticequeue__key:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* 箭头同抽屉拉手（10 线形，1.4 描边），朝下 ˅、不转（#605 2026-11-05：› 读着像跳到别处，点了其实是原位浮起一层）。
+   开着时浮层盖住这颗键，不另转 */
+.ss-noticequeue__chevron {
+  display: block;
+}
+
+/* 整句键的箭头：拉手那一枚，按朝向摆好、不转动。› 转 -90°（全应用没有第二枚 ›）——点了是推入别的页；
+   ˅ 原样——原位显示其余的；˄ 转 180°——收回（字换成 `收起`，箭头跟着说往哪边收） */
+.ss-sentencekey__glyph {
+  display: block;
+}
+
+.ss-sentencekey__glyph.is-forward {
+  transform: rotate(-90deg);
+}
+
+.ss-sentencekey__glyph.is-up {
+  transform: rotate(180deg);
+}
+
+/* 浮层：小浮层的纸面（ss-layer：paper + hairline + float 12 圆角 + 浮层投影），盖在队的原位——宿主里绝对定位，
+   左右各出 8、顶对齐最上面那条（NoticeQueueMore 量好写进 top），内边距 8 让回去，第一条不跳；各条间 8。
+   最高到窗口底下（写进 max-height），放不下在纸里滚动、边缘渐隐。高过列头与吸顶的页面头，低过提示条 */
+/* 带上 .ss-layer：压过它的 position: fixed（FloatingLayer.css） */
+.ss-layer.ss-noticequeue__layer {
+  position: absolute;
+  right: -8px;
+  left: -8px;
+  animation: ss-noticequeue-layer var(--motion-fast) var(--ease-mech);
+}
+
+.ss-noticequeue__list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
+  padding: var(--space-xs);
+}
+
+/* 浮层里的每一条已经展开，不走进出的高度动画、不带外距；第一条之后的几条从上面那条下面滑出一点 */
+.ss-noticequeue__list > .ss-noticepanel-slide {
+  margin: 0;
+  transition: none;
+}
+
+.ss-noticequeue__list > .ss-noticepanel-slide + .ss-noticepanel-slide {
+  animation: ss-noticequeue-unfold var(--dur-drawer) var(--ease-mech);
+}
+
+@keyframes ss-noticequeue-layer {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes ss-noticequeue-unfold {
+  from {
+    opacity: 0;
+    translate: 0 -8px;
+  }
+}
+
+/* 换条（#418 定稿第 6 条）：不走高度动画（都是一行，高度不变）。关掉一条、来了更要紧的一条、有一条被提到最前：
+   走的那条当即不画，换上的那条原位淡入 */
+.ss-noticepanel-slide--swap {
+  transition: none;
+}
+
+.ss-noticepanel-slide--swap:not(.is-open) {
+  display: none;
+}
+
+.ss-noticepanel-slide--swap.is-open .ss-noticepanel {
+  animation: ss-noticequeue-in var(--dur-drawer) var(--ease-mech);
+}
+
+@keyframes ss-noticequeue-in {
+  from {
+    opacity: 0;
+  }
+}
+
+/* 队位的读屏区（NoticeQueueLive）：看不见、读屏念得到 */
+.ss-noticequeue__live {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* 始终一行（oneLine，每页顶部的提示，#418）：主句放不下末尾截断「…」，原因与补充在停上去出的提示框里 */
+.ss-noticepanel .ss-noticepanel__message--line {
+  display: block;
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  word-break: normal;
+}
+
+/* 灰面板里的默认键改平贴纸面键（#418 定稿第 1 条；产品负责人：灰面板上再抬起一颗键像「浮层上再浮一层」）：
+   纸面 + 1px hairline 细边、不带投影；手靠近才抬起（raise-hover，细边让给投影的环），按下照旧（raise-pressed）。
+   只改灰面板里的默认键；托盘照旧是系统小按键（它的键经变量钩子换成了系统样式）。键盘焦点时照常（焦点环用 outline） */
+html:not([data-window="tray"])
+  .ss-noticepanel
+  .ss-btn:not(.ss-btn--quiet):not(.ss-btn--primary):not(:disabled):not(:focus-visible) {
+  box-shadow: none;
+  outline: 1px solid var(--hairline);
+  outline-offset: -1px;
+}
+
+html:not([data-window="tray"])
+  .ss-noticepanel
+  .ss-btn:not(.ss-btn--quiet):not(.ss-btn--primary):not(:disabled):not(:focus-visible):hover {
+  box-shadow: var(--raise-hover);
+  outline-color: transparent;
+}
+
+html:not([data-window="tray"])
+  .ss-noticepanel
+  .ss-btn:not(.ss-btn--quiet):not(.ss-btn--primary):not(:disabled):not(:focus-visible):active {
+  box-shadow: var(--raise-pressed);
+  outline-color: transparent;
 }
 
 /* ===== 10. 确认框 Confirm（DESIGN「浮层」「材料与工艺 › 对话框」）=====
@@ -1633,6 +2188,11 @@ textarea,
   align-items: center;
   justify-content: center;
   padding: var(--space-xl);
+}
+
+/* 填短表单的弹窗让位给叠在上面的确认框（没保存就关的那一问）：连遮罩一起藏，确认框自己的遮罩接上，不叠两层 */
+.ss-confirm-layer--hidden {
+  visibility: hidden;
 }
 
 .ss-confirm-veil {
@@ -1658,13 +2218,37 @@ textarea,
   color: var(--ink);
 }
 
-/* 标题 head：Condensed 16/600，原样、字距 0（确认框标题是汉字与专名，不经 Cap） */
+/* 放不下时标题与键区钉住、中间滚动（`scrollBody`；DESIGN-components「确认框 › 高度」：以最小窗口 1100 × 560 下不滚动为目标，
+   先删减，最后才靠这一条）：确认框最高到窗口减去遮罩层上下各 24，正文一块在里面滚。正文左右各外扩 8、再用内距让回来——
+   单选行与勾选行的悬停带比文字外扩 8，滚动容器会把伸出去的那一截裁掉 */
+.ss-confirm--scroll {
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100vh - 2 * var(--space-xl));
+}
+
+.ss-confirm--scroll > .ss-confirm__body {
+  min-height: 0;
+  margin-right: calc(-1 * var(--space-xs));
+  margin-left: calc(-1 * var(--space-xs));
+  padding: 0 var(--space-xs);
+  overflow-y: auto;
+}
+
+/* 标题 head：Barlow 16/600，原样、字距 0 */
 .ss-confirm__title {
-  font-family: var(--font-cond);
+  font-family: var(--font-ui);
   font-size: var(--size-head);
   font-weight: 600;
   letter-spacing: 0;
   line-height: var(--leading-head);
+}
+
+/* 标题前有 `!`（单键说明的原文入口，#444）：同出错页标题，图形与字按中线对齐、间距 8 */
+.ss-confirm__title--details {
+  display: flex;
+  align-items: center;
+  gap: var(--space-xxs);
 }
 
 .ss-confirm__body {
@@ -1926,7 +2510,7 @@ textarea,
 }
 
 .ss-feedback__remove:focus-visible {
-  outline: 1px solid var(--ink);
+  outline: 1px solid var(--accent);
   outline-offset: 2px;
 }
 
@@ -2006,8 +2590,26 @@ textarea,
   flex-shrink: 0;
 }
 
-/* 首字母方块：图标缺席时的占位，永远和名字一起出现。14 方、4 圆角、1px ctl-border 边、
-   Condensed 11/600（六档之外的唯一例外：14 方里放不下 12），字母经 Cap（mark 档）大写 */
+/* 角标（#500，同列头 .mx-colbtn__badge 一档：11px、线宽 1.0、ink-mute）：只画图标的一组里同一品牌出现了几个产品时
+   挂在标志右下角外侧——左沿贴着标志的右沿、底比标志格低 3，不压标志笔画。组里图标挨着排，所以这里往右让出角标的宽 11
+   再多 2（角标到下一枚图标比图标间的 4 多一点，节奏才匀；列头是列够宽、不占宽）；不垫底色：这几处没有从角标底下穿过的
+   虚线框 */
+.ss-mark__badged {
+  position: relative;
+  display: inline-flex;
+  flex-shrink: 0;
+  padding-right: 13px;
+}
+
+.ss-mark__badge {
+  position: absolute;
+  right: 2px;
+  bottom: -3px;
+  color: var(--ink-mute);
+}
+
+/* 首字母方块：图标缺席时的占位，可以单独出现（矩阵列头只画图标，全名在提示框里，#468）。14 方、4 圆角、1px ctl-border 边、
+   Barlow 11/600（六档之外的唯一例外：14 方里放不下 12），首字母取大写、字距 0 */
 .ss-mark__box {
   display: inline-flex;
   align-items: center;
@@ -2018,32 +2620,17 @@ textarea,
   height: 14px;
   border: 1px solid var(--ctl-border);
   border-radius: var(--radius-mark);
-  font-family: var(--font-cond);
+  font-family: var(--font-ui);
   font-size: 11px;
   font-weight: 600;
   line-height: 1;
 }
 
-/* ===== 12.1 Cap：只给拉丁 run 套 Condensed + 大写 + 字距（DESIGN「字距：汉字永远 0」）=====
-   全应用的 text-transform: uppercase 与正字距只许出现在这几条规则里（lint-ui 的 cap-only）。
-   字号字重由所在位置给；汉字 run 不进 .ss-cap，字距 0、不变换 */
-.ss-cap {
-  font-family: var(--font-cond);
-  text-transform: uppercase;
-  letter-spacing: var(--track-label);
-}
-
-.ss-cap-wrap--nav .ss-cap {
-  letter-spacing: var(--track-nav);
-}
-
-.ss-cap-wrap--head .ss-cap {
-  letter-spacing: var(--track-head);
-}
-
-/* 首字母方块里单个字母：只大写，字距 0（加字距会把字母挤出方块中线） */
-.ss-cap-wrap--mark .ss-cap {
-  letter-spacing: 0;
+/* 两个字母的首字母方块（一张表里首字母撞了，#468）：宽随字，左右 2 */
+.ss-mark__box--two {
+  width: auto;
+  min-width: 14px;
+  padding: 0 2px;
 }
 
 /* ===== 详情 Details 与页面兜底 PageFault（spec 2026-10-04-local-diagnostics R7 / R13）=====
@@ -2066,17 +2653,17 @@ textarea,
   border: 0;
   border-radius: var(--radius-control);
   background: transparent;
-  color: inherit;
+  color: var(--bad);
   cursor: default;
   transition:
     background-color var(--motion-fast) var(--ease-mech),
     color var(--motion-fast) var(--ease-mech);
 }
 
+/* 悬停、卡开着只出底色：「!」始终是 bad 红（#513，原来转 ink） */
 .ss-markbtn:hover,
 .ss-markbtn.is-open {
   background: var(--surface);
-  color: var(--ink);
 }
 
 .ss-noticepanel .ss-markbtn:hover,
@@ -2085,7 +2672,7 @@ textarea,
 }
 
 .ss-markbtn:focus-visible {
-  outline: 1px solid var(--ink);
+  outline: 1px solid var(--accent);
   outline-offset: 2px;
 }
 
@@ -2102,11 +2689,131 @@ textarea,
   vertical-align: middle;
 }
 
+/* 带短词的「!」（#498 2026-10-12，同说明记号键的短词）：图形 + 4 + 13 号短词，图形与字都取 bad；宽随短词 */
+.ss-markbtn--row.has-label {
+  gap: var(--space-xxs);
+  width: auto;
+  margin: -3px 0;
+  padding: 0 var(--space-xxs) 0 3px;
+}
+
+.ss-markbtn--row.has-label:hover,
+.ss-markbtn--row.has-label.is-open {
+  background: var(--hairline);
+}
+
+/* 短词正文色，红色只上三角（#633，同说明记号键）；键本身是 bad，所以这里写明 */
+.ss-markbtn__label {
+  color: var(--ink);
+  font-family: var(--font-ui);
+  font-size: var(--size-label);
+  font-weight: 400;
+  line-height: 20px;
+  white-space: nowrap;
+}
+
 /* 出错页标题前：同灰面板 16 / 命中 24；左沿让 4，图形与下面那句话的字对齐；和标题字之间 8（标题按中线排，见 .ss-pagefault__title） */
 .ss-markbtn--title {
   width: var(--hit-min);
   height: var(--hit-min);
   margin: calc(var(--space-xxs) * -1) 0 calc(var(--space-xxs) * -1) calc(var(--space-xxs) * -1);
+}
+
+/* 说明记号键 HintMark（#498 2026-10-12）：冲突 / 风险说明的「!」与 git 记号，提示框是纯文字、无复制（技术原文用上面的详情）。
+   20 见方、14 图形，无边无底（同图标键）；手放上去 hairline 底（放它的行悬停时已是 surface，同灰面板上的图标键）。
+   警示的小三角 bad 红、短词 ink（#633：红色只上记号，同风险提醒）；git 的 ink-mute，悬停转 ink（同 MCP 提交状态键） */
+.ss-hintmark {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--ink-mute);
+  cursor: default;
+  transition:
+    background-color var(--motion-fast) var(--ease-mech),
+    color var(--motion-fast) var(--ease-mech);
+}
+
+.ss-hintmark:hover {
+  background: var(--hairline);
+  color: var(--ink);
+}
+
+.ss-hintmark--warn > svg {
+  color: var(--bad);
+}
+
+.ss-hintmark:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* 带短词的（#498 2026-10-12）：图形 + 4 + 短词（13 / 400，正文色 ink），同一颗键、同一个命中区；宽随短词，
+   底左右各比图形 / 字外扩 3、4。短词不折行（放不下由放它的地方换更短的写法或只留图形，ScopeMarkKeys） */
+.ss-hintmark.has-label {
+  gap: var(--space-xxs);
+  width: auto;
+  padding: 0 var(--space-xxs) 0 3px;
+}
+
+.ss-hintmark__label {
+  font-family: var(--font-ui);
+  font-size: var(--size-label);
+  font-weight: 400;
+  line-height: 20px;
+  color: var(--ink);
+  white-space: nowrap;
+}
+
+/* 警示的短词是正文色，红色只上小三角（2026-11-14 #633 产品负责人：同风险提醒的「红色警示符 + 黑字」；
+   取代 2026-10-12「警示图标加红色字更好」）：短词随 .ss-hintmark__label 的 ink */
+
+/* 能在访达中显示的那几条（#633）：按下钉出的是悬浮卡（纸卡、能点），宽同宽档提示框 344，在弹窗里与正文同宽；
+   一条一块，句子下面靠右一颗浅键（同详情卡的 `复制详情`、提示条键区的浅键），条与条之间 8 */
+.ss-hintmark__card {
+  box-sizing: border-box;
+  width: 344px;
+  max-width: calc(100vw - 32px);
+  padding: var(--space-sm);
+}
+
+.ss-hintmark__items {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
+}
+
+.ss-hintmark__item {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xxs);
+}
+
+.ss-hintmark__text {
+  margin: 0;
+  font-family: var(--font-ui);
+  font-size: var(--size-label);
+  line-height: var(--leading-caption);
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.ss-hintmark__actions {
+  display: flex;
+  justify-content: flex-end;
+}
+
+/* 提示框里一条一行，条与条之间 4 */
+.ss-hintmark__lines {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xxs);
 }
 
 /* 详情的悬浮卡（FloatingLayer 的 className）：宽 440，窄窗口（托盘）里收到窗口左右边距之内 */
@@ -2138,7 +2845,7 @@ textarea,
 }
 
 .ss-details__text:focus-visible {
-  outline: 1px solid var(--ink);
+  outline: 1px solid var(--accent);
   outline-offset: 2px;
 }
 
@@ -2156,14 +2863,15 @@ textarea,
   padding: var(--space-xl);
 }
 
-/* 块内文字靠左、限宽：标题 15/600 → 一句 13 ink-mute → 墨键 → 详情 */
+/* 块内文字靠左、限宽：标题 15/600 → 一句 13 ink-mute → 墨键 → 详情。
+   块随内容宽（最宽 460）：看得见的那一块相对机面居中（#472：原来块定宽 460、字只占左半，看上去是相对窗口居中） */
 .ss-pagefault__block {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
   gap: var(--space-md);
   box-sizing: border-box;
-  width: 100%;
+  width: fit-content;
   max-width: 460px;
   text-align: left;
 }
@@ -2181,12 +2889,20 @@ textarea,
   color: var(--ink);
 }
 
+/* 外壳出错页标题前的静态「!」（#513）：与带原文的图标键同一处——图形左沿对齐下面那句话，和标题字之间 8 */
+.ss-pagefault__mark {
+  display: inline-flex;
+  flex-shrink: 0;
+  margin-right: var(--space-xxs);
+  color: var(--bad);
+}
+
 .ss-pagefault__sentence {
   margin: calc(var(--space-xs) * -1) 0 0;
   font-family: var(--font-ui);
   font-size: var(--size-caption);
   line-height: var(--leading-caption);
-  color: var(--ink-mute);
+  color: var(--ink-faint);
 }
 
 /* 一行键：墨键 `重新加载` +（上报关着时）默认键 `报告这个问题` + 默认键 `详情`（同高 28），间 8 */
@@ -2209,6 +2925,7 @@ textarea,
 }
 
 .ss-pagefault--narrow .ss-pagefault__block {
+  width: 100%;
   gap: var(--space-sm);
 }
 
@@ -2230,7 +2947,7 @@ textarea,
   line-height: var(--leading-body);
 }
 
-/* 首次扫描（busy）：那一句退一档，13 ink-mute */
+/* 首次扫描（busy）：那一句退一档，14 ink-mute（忙碌的一句） */
 .ss-empty.is-busy .ss-empty__description {
   color: var(--ink-mute);
   font-size: var(--size-caption);
@@ -2240,7 +2957,7 @@ textarea,
   max-width: 420px;
   font-family: var(--font-ui);
   font-size: var(--size-caption);
-  color: var(--ink-mute);
+  color: var(--ink-faint);
   line-height: var(--leading-caption);
 }
 
@@ -2261,13 +2978,21 @@ textarea,
   margin-bottom: var(--space-md);
 }
 
-/* 深色外观：插图是黑猫与黑线文件夹，放在深色机面上会隐没。不反相（反相成了白猫黑眼，产品负责人：「太恐怖了」），
-   四周描一圈 1px 轮廓光（--cat-rim，与字标动效里猫的描边同一个值），像夜里被月光勾出轮廓（2026-09-30 定稿，
-   设计稿 7ZoeBtNk7RbTLKoWnPEDY8 第 4 组 A） */
+/* 两种外观的图都画，媒体查询切显隐（Empty.tsx；同 tokens.css 只认 prefers-color-scheme 一处），切外观当场换。
+   深色版（scripts/empty-art-dark.py 生成）：仍是黑猫白眼、不反相（反相成了白猫黑眼，产品负责人：「太恐怖了」），
+   四周 1px 轮廓光（--cat-rim 的深色值）画在图里、只描猫；文件夹不再是白块，线是深色 ink-mute、底是深色机面
+   （#472；原来整张图描 drop-shadow，白底文件夹在深色机面上是一块纯白） */
+.ss-empty__art--dark {
+  display: none;
+}
+
 @media (prefers-color-scheme: dark) {
-  .ss-empty__art {
-    filter: drop-shadow(1px 0 0 var(--cat-rim)) drop-shadow(-1px 0 0 var(--cat-rim))
-      drop-shadow(0 1px 0 var(--cat-rim)) drop-shadow(0 -1px 0 var(--cat-rim));
+  .ss-empty__art--light {
+    display: none;
+  }
+
+  .ss-empty__art--dark {
+    display: block;
   }
 }
 
@@ -2278,18 +3003,20 @@ textarea,
 }
 
 .ss-empty__art--noDirs,
-.ss-empty__art--emptyFolder {
+.ss-empty__art--emptyFolder,
+.ss-empty__art--noProviders {
   width: 250px;
   height: 110px;
 }
 
 /* 图的上沿离机面上沿的距离（DESIGN「位置页 › 空态」表）：扫描中 190、没有 agent 目录 230、
-   来源里还没有 skill 270。减去上面已被占掉的高度（Empty above → --empty-above，默认 50＝紧跟页面头） */
+   空文件夹 270。减去上面已被占掉的高度（Empty above → --empty-above，默认 50＝紧跟页面头） */
 .ss-empty.has-art:has(> .ss-empty__art--scanning) {
   padding-top: calc(190px - var(--empty-above, 50px));
 }
 
-.ss-empty.has-art:has(> .ss-empty__art--noDirs) {
+.ss-empty.has-art:has(> .ss-empty__art--noDirs),
+.ss-empty.has-art:has(> .ss-empty__art--noProviders) {
   padding-top: calc(230px - var(--empty-above, 50px));
 }
 
@@ -2314,9 +3041,57 @@ textarea,
 
 /* ===== 13.0 忙碌门槛 BusySlot（全应用一个 0.3 秒门槛，三种形态）===== */
 /* 触发键在等、还没过门槛（replace 形态）：只锁这一颗，外观不变；不另占一层 */
+/* BusySlot mode="key"（托盘的键）：键始终是那一颗、不重挂（焦点留在它上面）。过了门槛：键原位、宽度不变，
+   平贴禁用的样子（同禁用键：透明底、无投影、禁用描边画在 outline 上；键盘焦点在它上面时 outline 让给焦点环），
+   字透明，刻度画在键里居中 */
+.ss-busyslot-key {
+  position: relative;
+  display: inline-flex;
+}
+
+.ss-busyslot-key.is-busy .ss-btn,
+.ss-busyslot-key.is-busy .ss-btn:hover,
+.ss-busyslot-key.is-busy .ss-btn:active {
+  background: transparent;
+  box-shadow: none;
+  color: transparent;
+  transform: none;
+  cursor: default;
+}
+
+.ss-busyslot-key.is-busy .ss-btn:not(:focus-visible) {
+  outline: var(--border-disabled);
+  outline-offset: 0;
+}
+
+.ss-busyslot-key__tick {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+}
+
+/* 替换形态的包层：不占盒子，只用来记焦点；忙而未过门槛时（`ss-locked`）键点不动 */
+.ss-busyhost {
+  display: contents;
+}
+
 .ss-locked {
   display: contents;
   pointer-events: none;
+}
+
+/* 键没了时 `BusySlot` 把焦点交给的落脚处（机面内容区、抽屉、选模型浮层、推入页）：只供程序放焦点，不画焦点环 */
+[data-focus-fallback]:focus,
+[data-focus-fallback]:focus-visible {
+  outline: none;
+}
+
+/* 替换形态：那一句只是接焦点的落脚处，不是可操作的东西，不画焦点环 */
+.ss-busyslot:focus {
+  outline: none;
 }
 
 /* dim 形态：包层一直在，忙了就锁，过了门槛变淡（键留在原位，不换字） */
@@ -2352,44 +3127,84 @@ textarea,
   white-space: nowrap;
 }
 
-/* ===== 13.1 刚变化的格子闪一下：120ms 反色再回落（ink 底、点转 face）=====
-   格子（或任何刚变化的块）加上 data-flash 属性即播一次；里面的 StateDot 跟着 currentColor 转 face。
-   调用方在 animationend 时拿掉它，下次变化再加（公开钩子，同 data-checkrow） */
-[data-flash] {
-  animation: ss-flash var(--motion-fast) var(--ease-mech);
+/* ===== 13.1 刚写入的格子：实心从中心长出来 + 一块浅灰涟漪（DESIGN-components「格子记号 › 刚写入」，#427）=====
+   取代整格 120ms 反色闪：格子底不变色，只动记号。格子（公开钩子，同 data-checkrow）加上 data-flash 即播一次，
+   调用方播完（--dur-fill-ripple + 错开）拿掉，下次写入再加——首次渲染、滚动、重新渲染不播。
+   加上：实心 scale 0 → 1（--dur-fill，--spring-slide，过冲 1.5%）、○ 的细环同时淡出、一块浅灰圆面 1 → 2.6 倍（10 → 26px）淡出；
+   去掉（只在上一个样子是 ● 时，data-from）：实心缩回、细环淡入，不出涟漪。
+   批量加上、去掉按行错开：格子上的 --flash-delay 是这一格的延迟（表格按 --dur-fill-stagger 与封顶 --dur-fill-stagger-max 算）；
+   单格不给，即 0。颜色不动：点仍是 ink（禁用时 ctl-edge），悬停光晕照常（格子不再变墨底，没有要压的） */
+
+[data-flash] .ss-dot--linked .ss-dot__fill {
+  animation: ss-fill-grow var(--dur-fill) var(--spring-slide) var(--flash-delay, 0ms) both;
 }
 
-@keyframes ss-flash {
-  0%,
-  60% {
-    background-color: var(--ink);
-    color: var(--face);
+[data-flash] .ss-dot--linked .ss-dot__ring {
+  animation: ss-fill-ring-out var(--dur-fill-ring) var(--ease-mech) var(--flash-delay, 0ms) both;
+}
+
+[data-flash] .ss-dot--linked .ss-dot__ripple {
+  /* forwards 不是 both：批量里还没轮到的格在延迟期间保持平时的透明，不先套上 from 帧（#461） */
+  animation: ss-fill-ripple var(--dur-fill-ripple) var(--ease-mech) var(--flash-delay, 0ms) forwards;
+}
+
+[data-flash] .ss-dot--missing[data-from="linked"] .ss-dot__fill {
+  animation: ss-fill-shrink var(--dur-fill) var(--spring-slide) var(--flash-delay, 0ms) both;
+}
+
+[data-flash] .ss-dot--missing[data-from="linked"] .ss-dot__ring {
+  animation: ss-fill-ring-in var(--dur-fill-ring) var(--ease-mech) var(--flash-delay, 0ms) both;
+}
+
+@keyframes ss-fill-grow {
+  from {
+    transform: scale(0);
   }
-  100% {
-    background-color: transparent;
+  to {
+    transform: scale(1);
   }
 }
 
-[data-flash] .ss-dot {
-  animation: ss-flash-dot var(--motion-fast) var(--ease-mech);
+@keyframes ss-fill-shrink {
+  from {
+    transform: scale(1);
+  }
+  to {
+    transform: scale(0);
+  }
 }
 
-/* 闪的那一帧是墨底：不出悬停光晕——指针还停在格上时，墨底上会冒出一圈浅灰。
-   与悬停规则同一特异性、写在它后面 */
-[data-flash] .ss-dot-btn .ss-dot[data-hoverable] .ss-dot__halo {
-  opacity: 0;
-  transition: none;
+@keyframes ss-fill-ring-out {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
 }
 
-@keyframes ss-flash-dot {
-  0%,
-  60% {
-    color: var(--face);
+@keyframes ss-fill-ring-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes ss-fill-ripple {
+  from {
+    opacity: var(--ripple-o);
+    transform: scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: scale(2.6);
   }
 }
 
 /* ===== 13.2 抽屉（DESIGN「抽屉（展开与收起）」）=====
-   拉手 DrawerHandle：名字前自成一列的一枚 10px 线形箭头（1.4 描边、ink-mute），没有键面、不抬起；
+   拉手 DrawerHandle：名字前自成一列（表格行在名字与记号之后）的一枚 10px 线形箭头（1.4 描边、ink-mute），没有键面、不抬起；
    命中区 18 方（看不见）。收起朝右 ›，拉开时 260ms 弹簧转 90° 朝下 ˅（全应用一个方向）。
    有勾选框的行平时不画，悬停这一行（data-drawer-row）、键盘焦点在这一行上、已拉开时才出；
    没有勾选框的行（网关行，is-always）常显 */
@@ -2563,7 +3378,7 @@ html[data-input="keyboard"] [data-drawer-row]:focus-within .ss-drawerhandle,
   }
 }
 
-/* 页面头（PageHead）：不被下面的内容压矮，与内容同宽 776 */
+/* 页面头（PageHead）：不被下面的内容压矮，与内容同宽 --panel-w */
 .ss-pushed > .page-head {
   flex-shrink: 0;
   max-width: var(--panel-w);
@@ -2574,6 +3389,14 @@ html[data-input="keyboard"] [data-drawer-row]:focus-within .ss-drawerhandle,
   display: flex;
   align-items: center;
   gap: 10px;
+}
+
+/* 页面名旁的小字（范围）：同块名后的计数（13 / 400 ink-faint）；与页面名基线对齐，不抢页面名 */
+.ss-pushed__aside {
+  font-family: var(--font-ui);
+  font-size: var(--size-count);
+  font-weight: var(--weight-count);
+  color: var(--ink-faint);
 }
 
 /* 页面头下的内容：铺满余下的高度，哪一块滚动由内容自己定 */
@@ -2687,10 +3510,10 @@ html[data-input="keyboard"] [data-drawer-row]:focus-within .ss-drawerhandle,
   color: var(--ink);
 }
 
-/* ===== 17. 菜单 Menu / MenuItem（DESIGN「浮层：下拉」；裁决：项高 30、13 号字）=====
+/* ===== 17. 菜单 Menu / MenuItem（DESIGN「浮层：下拉」；裁决：项高 30、14 号字）=====
    一项一行：悬停与键盘高亮 surface、control 7、左右内缩 4（面板里 6，文字左沿对齐面板的 16）；左右内距 10。
    单选：当前项前 ✓（占 16 一格，没打勾的文字照样对齐）；多选：勾选框 14，没勾的名字 ink-mute。
-   副行 12 ink-mute、可折行（原因写全）。菜单宽随内容、不设定宽（最宽由 maxWidth 给） */
+   副行 13 ink-mute、可折行（原因写全）。菜单宽随内容、不设定宽（最宽由 maxWidth 给） */
 .ss-menulist {
   display: flex;
   flex-direction: column;
@@ -2704,13 +3527,42 @@ html[data-input="keyboard"] [data-drawer-row]:focus-within .ss-drawerhandle,
   padding: 0;
 }
 
-/* 一句问话（`notion 有 3 份，写进哪一份？`）：13 ink，左沿对齐项的文字，不是可点的项 */
+/* 一句问话（`notion 有 3 份，写进哪一份？`、`加到哪个生效范围`）：照 macOS 系统菜单的分节标题——小一号、灰、加粗、
+   不能点：13 / 600 `ink-faint`，上 8、下 4，块高约 31.5，不等于一行（30）
+   （2026-12-06 产品负责人选画板 I；12-01 的 13 / 500 `ink-mute`、上 6 下 2 块高约 27.5，正好占一个行位，读起来像第一项）。
+   左沿对齐项的文字（项外距 4 + 内距 10）；不加分隔线、不垫底色（菜单里底色就是悬停）、不转大写 */
 .ss-menulist__title {
-  padding: 6px 14px;
+  padding: var(--space-xs) 14px var(--space-xxs);
+  font-family: var(--family-count);
+  font-size: var(--size-count);
+  font-weight: var(--weight-section);
+  line-height: var(--leading-label);
+  color: var(--ink-faint);
+}
+
+/* 菜单顶上的提示段（Menu notice，#675）：几句说明，不是问话也不是项——13 号字、400；风险那句正文色带红三角（RiskNote），
+   其余灰字 ink-faint；句与句间 4。下接一道分隔线（Menu 画）：标题位不加分隔线，提示段的字比标题长、不加粗，
+   不隔开就读成第一项（#675 前借标题位时正是这样）。
+   左沿：红三角落在项的图标列（项外距 4 + 内距 10），三角后 8 同项里图标后的间距，字与项的名字同一条左沿；
+   项有图标列时，不带三角的灰字也退到名字那条左沿（图标 14 + 8），没有图标列时与项的文字同起 */
+.ss-menulist__notice {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xxs);
+  padding: var(--space-xxs) calc(var(--space-xxs) + 10px);
   font-family: var(--font-ui);
-  font-size: var(--size-caption);
-  line-height: var(--leading-caption);
-  color: var(--ink);
+  font-size: var(--size-label);
+  font-weight: var(--weight-count);
+  line-height: var(--leading-label);
+  color: var(--ink-faint);
+}
+
+.ss-menulist__notice .ss-risk {
+  gap: var(--space-xs);
+}
+
+.ss-menulist:has(.ss-menuitem__icon) .ss-menulist__notice > :not(.ss-risk) {
+  padding-left: calc(14px + var(--space-xs));
 }
 
 .ss-menuitem {
@@ -2720,7 +3572,7 @@ html[data-input="keyboard"] [data-drawer-row]:focus-within .ss-drawerhandle,
   box-sizing: border-box;
   min-height: var(--menu-item-h, 30px);
   margin: 0 var(--space-xxs);
-  padding: var(--menu-item-pad, var(--space-xxs)) 10px;
+  padding: var(--menu-item-pad, var(--space-xxs)) var(--menu-item-pad-x, 10px);
   border: 0;
   border-radius: var(--menu-item-radius, var(--radius-control));
   background: none;
@@ -2734,12 +3586,18 @@ html[data-input="keyboard"] [data-drawer-row]:focus-within .ss-drawerhandle,
 }
 
 .ss-menulist--panel .ss-menuitem {
-  margin: 0 6px;
+  margin: 0 var(--menu-panel-inset, 6px);
 }
 
 .ss-menuitem:hover:not(:disabled) {
   background: var(--menu-hover-bg, var(--surface));
   color: var(--menu-hover-ink, var(--ink));
+}
+
+/* 高亮时行尾计数与名字后的灰字跟着换（托盘：系统菜单高亮的那一项，次要字也转白）；默认照旧 ink-faint */
+.ss-menuitem:hover:not(:disabled) .ss-menuitem__count,
+.ss-menuitem:hover:not(:disabled) .ss-menuitem__note {
+  color: var(--menu-hover-aux, var(--ink-faint));
 }
 
 /* 键盘移到的那一项同悬停；指针操作时程序放的焦点不画（src/inputModality.ts） */
@@ -2751,6 +3609,13 @@ html:not([data-input="pointer"]) .ss-menuitem:focus-visible,
 html[data-input="keyboard"] .ss-menuitem:focus {
   background: var(--menu-hover-bg, var(--surface));
   color: var(--menu-hover-ink, var(--ink));
+}
+
+html:not([data-input="pointer"]) .ss-menuitem:focus-visible .ss-menuitem__count,
+html[data-input="keyboard"] .ss-menuitem:focus .ss-menuitem__count,
+html:not([data-input="pointer"]) .ss-menuitem:focus-visible .ss-menuitem__note,
+html[data-input="keyboard"] .ss-menuitem:focus .ss-menuitem__note {
+  color: var(--menu-hover-aux, var(--ink-faint));
 }
 
 /* 单选：✓ 在行尾一格 16，推到右端、离名字至少 12；有计数时紧跟计数之后（间距同项里的 8）。
@@ -2774,6 +3639,13 @@ html[data-input="keyboard"] .ss-menuitem:focus {
   flex-shrink: 0;
 }
 
+/* 有副行的项（MenuItem iconTop，只在真有副行时加）：图形对齐名字那一行，不在两行之间居中。名字 14 号字、行高 21，
+   14 的图形居中该下移 3.5；取整 3（差 0.5，1 倍屏上不糊边）。没有副行的项照常居中，正好在名字中线上（#675） */
+.ss-menuitem__icon--top {
+  align-self: flex-start;
+  margin-top: 3px;
+}
+
 .ss-menuitem__text {
   display: flex;
   flex-direction: column;
@@ -2791,6 +3663,13 @@ html[data-input="keyboard"] .ss-menuitem:focus {
 }
 
 .ss-menuitem:disabled .ss-menuitem__name {
+  color: var(--ink-faint);
+}
+
+/* 名字后同一行的灰字（MenuItem note，#665：重名项目的上一级文件夹）：13 ink-faint，离名字 6；放不下随名字一起截 */
+.ss-menuitem__note {
+  margin-left: 6px;
+  font-size: var(--size-count);
   color: var(--ink-faint);
 }
 
@@ -2819,18 +3698,33 @@ html[data-input="keyboard"] .ss-menuitem:focus {
 }
 
 /* ===== 18. 勾选行 CheckRow 与画出来的方框 CheckMark（DESIGN「勾选框」）=====
-   方框是 span、吃不到 :disabled：行（按钮）禁用时同 Checkbox 的禁用——平贴 hairline、透明底、无投影；
-   勾上的退到 ctl-border 底 */
-:disabled > .ss-checkmark {
-  border-color: var(--hairline);
-  background: transparent;
+   方框是 span、吃不到 :disabled：行（按钮）禁用时同 Checkbox 的禁用——平贴、ctl-edge 边、没勾的一道斜线；
+   勾上的退到 ctl-edge 底。勾着不能取消的行（`.is-locked`，设置里的 `用户级`）方框同禁用的勾上，字照常 */
+:disabled > .ss-checkmark,
+.ss-checkrow.is-locked > .ss-checkmark {
+  border-color: var(--ctl-edge);
+  background: var(--paper);
   box-shadow: none;
+  overflow: hidden;
+}
+
+/* 行禁用、没勾：方框里一道斜线（同上面 Checkbox 的禁用） */
+:disabled > .ss-checkmark:not(.is-on):not(.is-mixed)::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 1px;
+  height: 18px;
+  background: var(--ctl-edge);
+  transform: translate(-50%, -50%) rotate(45deg);
 }
 
 :disabled > .ss-checkmark.is-on,
-:disabled > .ss-checkmark.is-mixed {
+:disabled > .ss-checkmark.is-mixed,
+.ss-checkrow.is-locked > .ss-checkmark.is-on {
   border-color: transparent;
-  background: var(--ctl-border);
+  background: var(--ctl-edge);
 }
 
 /* 单选圈 RadioMark（单选行 RadioRow）：同勾选框 14、1px ink-faint、paper 面；选中 ink 实心 + 中间 6 paper 点。
@@ -2899,7 +3793,7 @@ html[data-input="keyboard"] .ss-menuitem:focus {
   height: 36px;
 }
 
-/* 小档（2026-10-06，DESIGN-components「勾选行 › 字号随场景」）：表单里附加的一个选项（安装页「同时加进 .gitignore」、
+/* 小档（2026-10-06，DESIGN-components「勾选行 › 字号随场景」）：表单里附加的一个选项（安装页「不随仓库提交」、
    网关表单的同步勾选）。名字 13、框与字 8、行高 28；行宽随内容，悬停带铺满这一行，套了提示框时包层也只有这一行宽 */
 .ss-checkrow--small {
   gap: var(--space-xs);
@@ -2911,22 +3805,23 @@ html[data-input="keyboard"] .ss-menuitem:focus {
   font-size: var(--size-caption);
 }
 
-.ss-checkrow:hover:not(:disabled),
+.ss-checkrow:hover:not(:disabled):not(.is-locked),
 .ss-checkrow.is-noted {
   background: var(--surface);
 }
 
 /* 不可选：图标（currentColor）和名字一起退到 ink-faint，不回应悬停 */
+/* 页面可在外层设 `--checkrow-off-ink` 换禁用行的字色（选模型浮层里暂时用不了的官方模型用 ink-mute，#536） */
 .ss-checkrow:disabled {
-  color: var(--ink-faint);
+  color: var(--checkrow-off-ink, var(--ink-faint));
 }
 
 .ss-checkrow:focus-visible {
-  outline: 1px solid var(--ink);
+  outline: 1px solid var(--accent);
   outline-offset: -1px;
 }
 
-/* 禁用时原因提示框的包层占满行宽：整行都能悬停出说明 */
+/* 提示框（禁用原因、名额满了、包含什么）的包层占满行宽：整行都能悬停出说明 */
 .ss-tipwrap:has(> .ss-checkrow) {
   display: flex;
   width: 100%;
@@ -2958,32 +3853,56 @@ html[data-input="keyboard"] .ss-menuitem:focus {
   overflow: hidden;
 }
 
-/* 紧跟名字的一句（note）：12 ink-mute、离名字 8（行内 gap 10 − 2）、不截断——名字至多让到一半宽
-   （2026-09-30 真机：长原因把 `kimi-k2.5` 挤成 `ki…`，读不出是哪一行），一句先折行，行高随之长高
-   （上下各留 6，框与图标仍在第一行的中线上）；名字本身超过一半才截 */
-.ss-checkrow.has-note .ss-checkrow__name {
-  flex-shrink: 0;
-  max-width: 50%;
-}
-
+/* 紧跟名字的一句（note）：14 ink-faint、离名字 8、不截断。名字与这一句是一块（`__text`，折行的一行行）：
+   名字后放得下 10 个字，这一句跟在名字后、在那里折行；放不下（窄窗口的两列网格、长名字）整句挪到名字下一行，
+   从名字左沿起铺满这一块（2026-10-10：英文窄窗口里原因在名字旁挤成一字宽的竖条）。名字从不为它让宽
+   （2026-09-30 真机：长原因把 `kimi-k2.5` 挤成 `ki…`），比整块还宽才截。
+   行高随之长高；框与图标在第一行（名字那一行）的中线上，第一行的位置与没有这一句的行相同 */
 .ss-checkrow.has-note {
+  align-items: flex-start;
   height: auto;
   min-height: var(--row-h);
-  padding-top: 6px;
-  padding-bottom: 6px;
+  padding-top: calc((var(--row-h) - var(--leading-caption) * var(--size-body)) / 2);
+  padding-bottom: calc((var(--row-h) - var(--leading-caption) * var(--size-body)) / 2);
 }
 
 .ss-checkrow--grid.has-note {
   min-height: 36px;
+  padding-top: calc((36px - var(--leading-caption) * var(--size-body)) / 2);
+  padding-bottom: calc((36px - var(--leading-caption) * var(--size-body)) / 2);
 }
 
-.ss-checkrow__note {
-  flex: 0 1 auto;
+.ss-checkrow.has-note > .ss-checkmark,
+.ss-checkrow.has-note > .ss-radiomark {
+  margin-top: calc((var(--leading-caption) * var(--size-body) - 14px) / 2);
+}
+
+.ss-checkrow.has-note > .ss-checkrow__icon {
+  align-items: center;
+  height: calc(var(--leading-caption) * var(--size-body));
+}
+
+.ss-checkrow__text {
+  display: flex;
+  flex: 1 1 auto;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: var(--space-xs);
   min-width: 0;
-  margin-left: -2px;
-  font-size: var(--size-label);
+}
+
+.ss-checkrow__text > .ss-checkrow__name {
+  min-width: 0;
+}
+
+/* 想要的宽是 10 个字（短句是它自己的宽）：名字后剩的不到这些就折到下一行；留在名字后时长到余下的宽 */
+.ss-checkrow__note {
+  flex: 1 1 10em;
+  min-width: 0;
+  max-width: max-content;
+  font-size: var(--size-caption);
   line-height: var(--leading-caption);
-  color: var(--ink-mute);
+  color: var(--ink-faint);
   text-align: left;
   white-space: normal;
 }
@@ -2992,49 +3911,94 @@ html[data-input="keyboard"] .ss-menuitem:focus {
   color: var(--ink-faint);
 }
 
-/* 名字下的一行小字（sub，#251 设置里品牌下已装的产品）：12 ink-mute，名字与小字叠成一块；行高随之长高（上下各 6），
-   框与图标落在名字那一行的中线上（名字行高 15 × 1.5 = 22.5：框 14 下移 4、图标 16 下移 3） */
-.ss-checkrow.has-sub {
+/* 单选行的两行形态（#481，删原件确认框）：名字一行、下面一句灰字说选它的后果（14 ink-faint，上距 2，不截断、折行）。
+   单选圈在名字那一行的中线上；上下内距同一行时，行高随这一句长高 */
+.ss-radiorow.is-two-line {
   align-items: flex-start;
   height: auto;
   min-height: var(--row-h);
-  padding-top: 6px;
-  padding-bottom: 6px;
+  padding-top: calc((var(--row-h) - var(--leading-caption) * var(--size-body)) / 2);
+  padding-bottom: calc((var(--row-h) - var(--leading-caption) * var(--size-body)) / 2);
 }
 
-.ss-checkrow--grid.has-sub {
-  min-height: 36px;
+.ss-radiorow.is-two-line > .ss-radiomark {
+  margin-top: calc((var(--leading-caption) * var(--size-body) - 14px) / 2);
 }
 
-.ss-checkrow.has-sub > .ss-checkmark {
-  margin-top: var(--space-xxs);
-}
-
-.ss-checkrow.has-sub > .ss-checkrow__icon {
-  margin-top: 3px;
-}
-
-.ss-checkrow__stack {
+.ss-radiorow__text {
   display: flex;
+  flex: 1 1 auto;
   flex-direction: column;
+  gap: 2px;
   min-width: 0;
 }
 
-.ss-checkrow__sub {
-  overflow: hidden;
-  font-size: var(--size-label);
+.ss-radiorow__detail {
+  font-size: var(--size-caption);
   line-height: var(--leading-caption);
-  color: var(--ink-mute);
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  color: var(--ink-faint);
+  white-space: normal;
 }
 
-.ss-checkrow:disabled .ss-checkrow__sub {
-  color: var(--ink-faint);
+/* 名字后跟图标键的行（`CheckRow` / `RadioRow` 的 `after`，#498 修改生效范围：选中那一项的「!」与 git 记号、同名清单里
+   在 git 仓库里的那一行）：键不能套在行这颗键里，画在行外、紧挨名字。没有键时行这颗键照常占满行宽（整行命中）；
+   有键时（`has-after`）它与提示框包层随内容收窄（名字放不下时截断），悬停带改由外面这一层铺满（同行的 surface、
+   control 7），图标键跟在后面，第一枚的图形离名字 8。小档勾选行本来就随内容宽，外面这一层也随内容 */
+.ss-checkrow__line {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-width: 0;
+  border-radius: var(--radius-control);
+  transition: background-color var(--motion-fast) var(--ease-mech);
+}
+
+.ss-checkrow__line:has(.ss-checkrow--small) {
+  display: inline-flex;
+  width: auto;
+}
+
+.ss-checkrow__line.has-after:hover {
+  background: var(--surface);
+}
+
+.ss-checkrow__line.has-after > .ss-tipwrap:has(> .ss-checkrow) {
+  flex: 0 1 auto;
+  width: auto;
+  min-width: 0;
+}
+
+.ss-checkrow__line.has-after .ss-checkrow.ss-checkrow {
+  flex: 0 1 auto;
+  width: auto;
+  min-width: 0;
+  padding-right: 0;
+  background: none;
+}
+
+.ss-checkrow__after {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 2px;
+  margin-left: 5px;
+  padding-right: var(--space-xs);
+}
+
+/* 网格档（安装页 `给谁用`，#512）：带槽的那一层贴格子顶、不被网格拉成整行高——邻格名字后一句折成两行时，
+   这一格照旧贴顶，悬停带也只有这一行高；名字后一句折行时键对齐名字那一行（行高 36、键高 20，上下各让 8） */
+.ss-checkrow__line:has(> .ss-tipwrap > .ss-checkrow--grid, > .ss-checkrow--grid) {
+  align-self: start;
+  align-items: flex-start;
+}
+
+.ss-checkrow__line:has(> .ss-tipwrap > .ss-checkrow--grid, > .ss-checkrow--grid)
+  > .ss-checkrow__after {
+  margin-top: var(--space-xs);
 }
 
 /* ===== 19. 列表行 ListRow（DESIGN「网关」「添加来源」同一骨架）=====
-   [勾选 24] [拉手 18 · 6] 名字 15 / 第二行 12 ink-mute（上距 3）[行尾动作列，键间 4、左距 12]；
+   [勾选 24] [拉手 18 · 6] 名字 15 / 第二行 14 ink-faint（上距 3）[行尾动作列，键间 4、左距 12]；
    上下 10。整行可点（有抽屉时）：悬停 surface 行带，左右各外扩 8、文字起点不变、control 7；拉开着不出悬停带。
    行与行之间 1px row-line，画在「行 + 抽屉」这一组的底下（最后一行不画） */
 .ss-listrow {
@@ -3060,11 +4024,61 @@ html[data-input="keyboard"] .ss-menuitem:focus {
   background: var(--surface);
 }
 
+/* 整行推入档（onOpen）：悬停出行带；整行键透明、盖满整行连同外扩 8 的行带，勾选格、名字、说明、动作列画在它上面。
+   键盘焦点到整行键时出行带（同榜单行），不另画框 */
+.ss-listrow__main[data-open-row] {
+  position: relative;
+}
+
+/* 点行＝调用方的事（onRowClick，合集成员行点整行＝勾选）：悬停出行带，同整行推入档 */
+.ss-listrow__main[data-click-row]:hover {
+  background: var(--surface);
+}
+
+.ss-listrow__main[data-open-row]:hover,
+html:not([data-input="pointer"])
+  .ss-listrow__main[data-open-row]:has(.ss-listrow__open:focus-visible),
+html[data-input="keyboard"] .ss-listrow__main[data-open-row]:has(.ss-listrow__open:focus) {
+  background: var(--surface);
+}
+
+/* 勾选格这一列（有勾选控件时）整行高、连同左边外扩的 8 都只管勾选：不在勾选框周围误点推入。
+   画在整行键上面，点到它的不会落到键上；已装行里是对勾，没有 is-control，照样推入。
+   拉成整行高后勾选框仍落在第一行名字的正中（同没有推入的行）：第一格行高＝名字那一行 */
+.ss-listrow__main[data-open-row] > .ss-listrow__check.is-control {
+  box-sizing: border-box;
+  display: grid;
+  grid-template-rows: calc(var(--size-body) * var(--leading-caption));
+  align-content: start;
+  align-items: center;
+  justify-items: center;
+  align-self: stretch;
+  width: 32px;
+  height: auto;
+  margin: -10px 0 -10px calc(var(--space-xs) * -1);
+  padding: 10px 0 0 var(--space-xs);
+}
+
+.ss-listrow__main[data-open-row] > * {
+  position: relative;
+}
+
+.ss-listrow__main[data-open-row] > .ss-listrow__open {
+  position: absolute;
+  inset: 0;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: none;
+  outline: none;
+  cursor: default;
+}
+
 .ss-listrow.is-open .ss-listrow__main[data-drawer-row]:hover {
   background: none;
 }
 
-/* 刚加进来的一行（ListRow flash）：surface 行带闪一下（同来源行 srcline-flash）；减少动效时 --dur-flash 为 0 */
+/* 刚加进来的一行（ListRow flash）：surface 行带闪一下；减少动效时 --dur-flash 为 0 */
 .ss-listrow.is-flash .ss-listrow__main {
   animation: ss-listrow-flash var(--dur-flash) var(--ease-mech);
 }
@@ -3091,6 +4105,25 @@ html[data-input="keyboard"] .ss-menuitem:focus {
 [data-rowband]:hover,
 [data-rowband="lit"] {
   background: var(--surface);
+}
+
+/* 钉顶档（pinned）：钉在滚动区顶上，face 底盖住滚上来的行。要 z-index：后面行里的勾选框、提示外壳也是定位元素，
+   不写就按文档顺序画到它上面（同 .install-pick.is-pinned）；同一层的滚动区上沿渐隐排在它前面，也就压不淡它 */
+.ss-listrow.is-pinned {
+  position: sticky;
+  top: 0;
+  z-index: var(--z-fade);
+  background: var(--face);
+}
+
+/* 已完成档（done）：勾选格的位置是 ok 绿的对勾，名字退到 ink-mute（全应用里绿色对勾＝已安装） */
+.ss-listrow__done {
+  display: inline-flex;
+  color: var(--ok);
+}
+
+.ss-listrow.is-done .ss-listrow__title {
+  color: var(--ink-mute);
 }
 
 /* 勾选格与拉手格：与第一行名字同高、居中 */
@@ -3134,9 +4167,9 @@ html[data-input="keyboard"] .ss-menuitem:focus {
   align-items: flex-start;
   min-width: 0;
   margin-top: 3px;
-  font-size: var(--size-label);
+  font-size: var(--size-caption);
   line-height: var(--leading-caption);
-  color: var(--ink-mute);
+  color: var(--ink-faint);
   white-space: nowrap;
 }
 
@@ -3148,22 +4181,24 @@ html[data-input="keyboard"] .ss-menuitem:focus {
   margin-left: var(--space-sm);
 }
 
-/* 这一行没写成的灰面板：行下 8，与抽屉之间 12 */
+/* 这一行没写成的灰面板：行下 8，与抽屉之间 12；纵向排，`section` 档的面板占满行宽
+   （DESIGN-components「灰面板」：放进哪一块就铺满哪一块） */
 .ss-listrow__notice {
   display: flex;
+  flex-direction: column;
   margin-top: var(--space-xs);
   padding-bottom: var(--space-sm);
 }
 
-/* ===== 20. 区块小标 SectionLabel（裁决：Condensed 12 / 600 ink-mute，可选下 7 一条 hairline）===== */
+/* ===== 20. 区块小标 SectionLabel（裁决：全应用一种，ink-mute，可选下 7 一条 hairline；原样、字距 0）===== */
 .ss-sectionlabel {
   display: flex;
   align-items: flex-end;
   justify-content: space-between;
   gap: var(--space-sm);
-  font-family: var(--font-cond);
+  font-family: var(--font-ui);
   font-size: var(--size-label);
-  font-weight: 600;
+  font-weight: var(--weight-label);
   line-height: var(--leading-label);
   color: var(--ink-mute);
 }
@@ -3182,7 +4217,7 @@ html[data-input="keyboard"] .ss-menuitem:focus {
   flex-shrink: 0;
 }
 
-/* ===== 21. 胶囊行 ChipRow：行首标签（12 / 500 ink-mute，与第一行胶囊同高居中）+ 8 + 胶囊（间 6、行间 8）===== */
+/* ===== 21. 胶囊行 ChipRow：行首标签（13 / 500 ink-mute，与第一行胶囊同高居中）+ 8 + 胶囊（间 6、行间 8）===== */
 .ss-chiprow {
   display: flex;
   align-items: flex-start;
@@ -3219,7 +4254,27 @@ html[data-input="keyboard"] .ss-menuitem:focus {
   max-width: 100%;
 }
 
-/* ===== 22. 灰字一句 Note：13 ink-mute，可带一颗紧凑键（间 8）===== */
+/* ===== 22. 灰字一句 Note：14 ink-faint（说明，#313 R1），可带一颗紧凑键（间 8）===== */
+/* 风险提醒（RiskNote）：句首红三角（bad）+ 正文色一句；三角与字的首行对齐，字折行时三角留在首行。
+   全应用异常只有红三角这一种记号（2026-10-12）；字号随所在处 */
+.ss-risk {
+  display: inline-flex;
+  align-items: flex-start;
+  gap: var(--space-xxs);
+  color: var(--ink);
+  white-space: normal;
+}
+
+.ss-risk--block {
+  display: flex;
+}
+
+.ss-risk__mark {
+  flex-shrink: 0;
+  margin-top: 2px;
+  color: var(--bad);
+}
+
 .ss-note {
   display: flex;
   align-items: center;
@@ -3228,7 +4283,7 @@ html[data-input="keyboard"] .ss-menuitem:focus {
   font-family: var(--font-ui);
   font-size: var(--size-caption);
   line-height: var(--leading-caption);
-  color: var(--ink-mute);
+  color: var(--ink-faint);
 }
 
 /* ===== 23. 等宽读数 Mono：id、路径、版本号——Plex Mono 12 ink-faint、数字等宽、可拖选，放不下任意处折行 ===== */
@@ -3276,7 +4331,7 @@ html[data-input="keyboard"] .ss-menuitem:focus {
   min-height: 22px;
   font-family: var(--font-ui);
   font-size: var(--size-label);
-  font-weight: 600;
+  font-weight: var(--weight-label);
   line-height: var(--leading-caption);
   color: var(--ink-mute);
   white-space: nowrap;
@@ -3307,8 +4362,9 @@ html[data-input="keyboard"] .ss-menuitem:focus {
   justify-self: end;
 }
 
-/* ===== 25. 引导气泡 Coach（DESIGN-components「引导气泡」，#265）=====
-   纸面 + 1px hairline 边 + float 12 圆角 + 浮层投影；一句话 13 ink + 12 + 紧凑默认键「知道了」；最宽 300。
+/* ===== 25. 引导气泡 Coach（DESIGN-components「引导气泡」，#265 立、#342 退役、#488 复活）=====
+   纸面 + 1px hairline 边 + float 12 圆角 + 浮层投影；一句话 13 ink（--size-label，规格写的 13；#265 的实现用了 14 的
+   --size-caption，#488 复活时按规格改回 13）+ 12 + 紧凑默认键「知道了」；最宽 300。
    顶上一枚指向目标的小箭头（12 方转 45°，同纸面、上与左两道 hairline）。位置由 Coach 量目标后写进 left / top，
    箭头的横向位置写进 --arrow-x。外层是一直在的 status 区（读屏在句子出来时读），本身不占位 */
 .ss-coach-live {
@@ -3319,7 +4375,8 @@ html[data-input="keyboard"] .ss-menuitem:focus {
 
 .ss-coach {
   position: fixed;
-  z-index: var(--z-tip);
+  /* 同浮起小窗（兼任的是提示条）：低过下拉与确认框，不压住它们 */
+  z-index: var(--z-toast);
   display: flex;
   align-items: center;
   gap: var(--space-sm);
@@ -3333,7 +4390,7 @@ html[data-input="keyboard"] .ss-menuitem:focus {
   box-shadow: var(--elev-float);
   color: var(--ink);
   font-family: var(--font-ui);
-  font-size: var(--size-caption);
+  font-size: var(--size-label);
   line-height: var(--leading-caption);
   animation: ss-coach-in var(--dur-push) var(--ease-mech);
 }
@@ -3487,9 +4544,11 @@ html[data-input="keyboard"] .ss-menuitem:focus {
     margin-inline-end: var(--space-xs);
   }
 
-  /* 反色闪退化为无：变化本身（点亮 / 熄灭）已即时可见 */
-  [data-flash],
-  [data-flash] .ss-dot {
-    animation: none;
+  /* 刚写入：实心、细环直接到位，不出涟漪（时长 token 已置 0，这里再关一道）；变化本身已即时可见。
+     上面的播放规则特异性更高（带 .ss-dot--linked / [data-from]），只能用 !important 压住 */
+  [data-flash] .ss-dot__fill,
+  [data-flash] .ss-dot__ring,
+  [data-flash] .ss-dot__ripple {
+    animation: none !important;
   }
 }

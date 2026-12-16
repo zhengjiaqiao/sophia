@@ -223,7 +223,7 @@ fn unwritten_services_of_a_subscribed_source_are_rows_with_missing_cells() {
     assert_eq!(state("proj"), McpCellState::Missing);
     assert_eq!(state("proj-codex"), McpCellState::Missing);
 
-    let page = list(&f.pkey(), &overview, &subs, &[]);
+    let page = list(&f.pkey(), &overview, &subs, &[], &BTreeMap::new());
     let rows: Vec<(&str, bool, Vec<&str>)> = page
         .subscribed
         .iter()
@@ -275,7 +275,7 @@ fn a_fresh_subscription_with_nothing_written_is_listed() {
     attach(&mut overview, &subs);
     assert_eq!(overview.subscribed[&f.pkey()], vec!["codex".to_string()]);
 
-    let page = list(&f.pkey(), &overview, &subs, &[]);
+    let page = list(&f.pkey(), &overview, &subs, &[], &BTreeMap::new());
     let labels: Vec<&str> = page
         .subscribed
         .iter()
@@ -292,11 +292,11 @@ fn a_fresh_subscription_with_nothing_written_is_listed() {
     assert_eq!(page.detected[0].source.place, "other");
 
     // 从 other 看：proj 的 .mcp.json 没人订阅 → 检测到的；全局 codex 已订阅
-    let from_other = list(&f.okey(), &overview, &subs, &[]);
+    let from_other = list(&f.okey(), &overview, &subs, &[], &BTreeMap::new());
     assert_eq!(from_other.subscribed[1].source.id, "codex");
     assert_eq!(from_other.detected[0].source.id, f.id("proj"));
     // 从全局看：codex 是自己的；proj 与 other 的都是检测到的
-    let from_global = list("global", &overview, &subs, &[]);
+    let from_global = list("global", &overview, &subs, &[], &BTreeMap::new());
     assert!(from_global.subscribed.iter().all(|s| s.own));
     assert_eq!(from_global.detected.len(), 2);
 
@@ -312,7 +312,7 @@ fn a_fresh_subscription_with_nothing_written_is_listed() {
         &fresh.join(".mcp.json"),
     ));
     let overview = scan(&more);
-    let page = list(&fkey, &overview, &subs, &[]);
+    let page = list(&fkey, &overview, &subs, &[], &BTreeMap::new());
     assert_eq!(page.elsewhere.len(), 1);
     assert_eq!(page.elsewhere[0].source.id, "codex");
     let used: Vec<&str> = page.elsewhere[0]
@@ -513,7 +513,13 @@ fn rule_on_a_subscribed_source_only_takes_later_services() {
         .collect();
     assert_eq!(picked, vec![("fmt".to_string(), f.id("proj"))]);
     // 开着的规则也是订阅的证据
-    let page = list(&f.pkey(), &scan(&locations), &subs, &rules);
+    let page = list(
+        &f.pkey(),
+        &scan(&locations),
+        &subs,
+        &rules,
+        &BTreeMap::new(),
+    );
     assert_eq!(page.subscribed[0].auto_targets, vec![f.id("proj")]);
 }
 
@@ -620,6 +626,7 @@ fn source_list_serializes_flat_and_camel_case() {
         },
         own: false,
         auto_targets: Vec::new(),
+        auto_sync: false,
         last_auto: None,
     };
     assert_eq!(
@@ -628,7 +635,7 @@ fn source_list_serializes_flat_and_camel_case() {
             "id": "codex", "label": "Codex · User", "harnessId": "codex", "domain": "global",
             "place": "用户级", "path": "/h/.codex/config.toml", "unreadable": false,
             "services": [{"name": "lint", "portable": false}], "own": false, "autoTargets": [],
-            "lastAuto": null
+            "autoSync": false, "lastAuto": null
         })
     );
     let ran = McpSubscribedSource {

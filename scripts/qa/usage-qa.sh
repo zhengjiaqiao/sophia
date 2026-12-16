@@ -13,11 +13,23 @@
 #                                                 环境变量 QA_EXTRA_ENV="A=1 B=2" 会额外传给应用（验证探测不带它们）
 #   scripts/qa/usage-qa.sh stop                   停掉测试实例
 #   scripts/qa/usage-qa.sh claude <场景>          ok | ratelimited | noplan | error | exit | hang | exhausted | passed | soon
+#                                                 | slowexit（回完用量再忙 10 秒才退，冒充换登录凭据；做完记进 claude-slowexit.log，#686）
+#   scripts/qa/usage-qa.sh claude-version <版本|none>   假 claude 装成哪个版本（同官方安装脚本：~/.local/bin/claude 链到
+#                                                 ~/.local/share/claude/versions/<版本>；none＝普通文件、读不出版本）。默认 2.1.346；
+#                                                 早于 2.1.317 时 Sophia 不起 auth status、卡片说要更新（#686）
 #   scripts/qa/usage-qa.sh codex <场景>           ok | auth | ratelimit | noplan | exit | hang
 #   scripts/qa/usage-qa.sh rollout <fresh|stale|none>   Codex 本机会话记录：刚写的 / 2 小时前的 / 没有
 #   scripts/qa/usage-qa.sh signin <claude|codex> <on|off>
+#   scripts/qa/usage-qa.sh signin claude apikey   Claude 命令行走 API Key（用户设置里给的，只看项目设置时没登录），
+#                                                 账号文件照留（#608 画板 D1：给「登录 Claude Code」）
+#   scripts/qa/usage-qa.sh login <ok|deny>        回应 Sophia 起的假 `claude auth login`：ok＝登上订阅账号（API Key
+#                                                 照留，只看项目设置时是订阅）、deny＝浏览器里拒绝。假登录不交出授权页地址，
+#                                                 Sophia 不会打开浏览器
+#   scripts/qa/usage-qa.sh account <a|b>          换成假账号 a / b（两家一起换；#606 按账号记读数；#607 几秒内跟上）
+#   scripts/qa/usage-qa.sh use                    假装用了一下 Claude Code（写一行会话记录）：#607 没用过时后台不起 claude
 #   scripts/qa/usage-qa.sh install <claude|codex> <on|off>
-#   scripts/qa/usage-qa.sh calls [claude|codex]   看调用记录（相对现在多久之前）
+#   scripts/qa/usage-qa.sh calls [claude|claude-auth|codex]   看调用记录（相对现在多久之前）；
+#                                                 claude-auth 是认账号的 `claude auth status` 与 `claude auth login`，与取数分开记
 #   scripts/qa/usage-qa.sh procs                  看此刻有没有 claude / codex 子进程
 #   scripts/qa/usage-qa.sh private                检查账号标识有没有落进文件与日志
 #   scripts/qa/usage-qa.sh settings               打印测试实例的 settings.json 里的 usage 一节
@@ -34,19 +46,67 @@ BIN="$APP/Contents/MacOS/Sophia"
 PIDFILE="$ROOT/app.pid"
 LOG="$ROOT/app.log"
 
-# 假账号标识：出现在假回复里，任何文件与日志里都不该出现（R8、AC29）
+# 假账号标识：出现在假回复里，任何文件与日志里都不该出现（R8、AC29）。账号 b 只在 `account b` 之后用
 FAKE_EMAIL="qa-private@example.invalid"
 FAKE_ORG="QA Private Org"
 FAKE_ACCOUNT="acct-qa-SECRET-0001"
+FAKE_ORG_ID="00000000-0000-4000-8000-0000000qa0aa"
+FAKE_EMAIL_B="qa-private-b@example.invalid"
+FAKE_ACCOUNT_B="acct-qa-SECRET-0002"
+FAKE_ORG_ID_B="00000000-0000-4000-8000-0000000qa0bb"
 
 die() { echo "usage-qa: $*" >&2; exit 1; }
 
+# 假 claude 装在哪：版本是 none 时直接放 ~/.local/bin/claude（读不出版本）；否则同官方安装脚本，放进
+# ~/.local/share/claude/versions/<版本>、~/.local/bin/claude 链过去（Sophia 从软链目标读版本，#686）
 write_fake_claude() {
-  cat > "$H/.local/bin/claude" <<'FAKE'
+  local version target
+  version=$(cat "$Q/claude-version" 2>/dev/null || echo 2.1.346)
+  rm -f "$H/.local/bin/claude"
+  if [ "$version" = none ]; then
+    target="$H/.local/bin/claude"
+  else
+    mkdir -p "$H/.local/share/claude/versions"
+    target="$H/.local/share/claude/versions/$version"
+    ln -s "$target" "$H/.local/bin/claude"
+  fi
+  cat > "$target" <<'FAKE'
 #!/bin/bash
-# 假的 claude：只认 Sophia 用量探测（-p stream-json，initialize + get_usage 两个控制请求）
+# 假的 claude：只认 Sophia 用量探测（-p stream-json，initialize + get_usage 两个控制请求）、认账号的
+# `auth status --json`（#606；回 $Q/claude-auth-status*.json，由 signin / account 写。带 `--setting-sources project`
+# 的回只看项目设置时的样子，#608）与 `auth login`（#608；等 `usage-qa.sh login ok|deny`）。场景只作用于取数
 Q="$HOME/.qa"
 mode=$(cat "$Q/claude-mode" 2>/dev/null || echo ok)
+ARGS="$*"
+log_auth() {
+  printf '%s\tpid=%s\tmode=%s\tcwd=%s\targs=%s\tenv=%s\n' "$(date +%s)" "$$" "$1" "$PWD" "$ARGS" \
+    "$(env | cut -d= -f1 | sort | tr '\n' ',')" >> "$Q/claude-auth-calls.log"
+}
+case "$*" in
+  *"auth status"*)
+    log_auth auth
+    f="$Q/claude-auth-status-plain.json"
+    case "$*" in *"--setting-sources project"*) f="$Q/claude-auth-status.json" ;; esac
+    cat "$f"
+    # 真的 claude 没登录时退出码是 1
+    grep -q '"loggedIn":true' "$f" || exit 1
+    exit 0
+    ;;
+  *"auth login"*)
+    log_auth login
+    rm -f "$Q/claude-login"
+    # 真的会经 $BROWSER 交出授权页地址；假的不交（Sophia 不打开浏览器，界面上没有「再打开」）
+    echo "Opening browser to sign in…"
+    for _ in $(seq 1 600); do
+      case "$(cat "$Q/claude-login" 2>/dev/null)" in
+        ok) rm -f "$Q/claude-login"; echo "Login successful."; exit 0 ;;
+        deny) rm -f "$Q/claude-login"; echo "Login failed: access denied" >&2; exit 1 ;;
+      esac
+      sleep 1
+    done
+    exit 1
+    ;;
+esac
 printf '%s\tpid=%s\tmode=%s\tcwd=%s\targs=%s\tenv=%s\n' "$(date +%s)" "$$" "$mode" "$PWD" "$*" \
   "$(env | cut -d= -f1 | sort | tr '\n' ',')" >> "$Q/claude-calls.log"
 case "$mode" in
@@ -87,12 +147,17 @@ while IFS= read -r line; do
         *) body=$(usage_body) ;;
       esac
       printf '{"type":"control_response","response":{"subtype":"success","request_id":"sophia-usage","response":%s}}\n' "$body"
+      if [ "$mode" = slowexit ]; then
+        # 回完再忙 10 秒（冒充换登录凭据）：Sophia 不该在这之前结束它（#686，原来 3 秒就结束）
+        sleep 10
+        printf '%s\tpid=%s\tfinished\n' "$(date +%s)" "$$" >> "$Q/claude-slowexit.log"
+      fi
       exit 0
       ;;
   esac
 done
 FAKE
-  chmod +x "$H/.local/bin/claude"
+  chmod +x "$target"
 }
 
 write_fake_codex() {
@@ -131,16 +196,74 @@ FAKE
   chmod +x "$H/.local/bin/codex"
 }
 
-# 测试主目录里 Sophia 给 Claude 定的配置目录是 $H/.claude（gateway `Account::in_home`），登录记录看它下面的 .claude.json
-signin() { # agent on|off
-  case "$1:$2" in
-    claude:on) printf '{"oauthAccount":{"emailAddress":"%s","organizationName":"%s","accountUuid":"%s"},"projects":{}}\n' "$FAKE_EMAIL" "$FAKE_ORG" "$FAKE_ACCOUNT" > "$H/.claude/.claude.json" ;;
-    claude:off) printf '{"projects":{}}\n' > "$H/.claude/.claude.json" ;;
-    codex:on) printf '{"tokens":{"account_id":"%s"}}\n' "$FAKE_ACCOUNT" > "$H/.codex/auth.json" ;;
-    codex:off) rm -f "$H/.codex/auth.json" ;;
-    *) die "signin <claude|codex> <on|off>" ;;
+# 当前假账号（a / b）的邮箱、账号 id、组织 id
+account_fields() {
+  case "$(cat "$Q/account" 2>/dev/null || echo a)" in
+    b) ACC_EMAIL="$FAKE_EMAIL_B"; ACC_ID="$FAKE_ACCOUNT_B"; ACC_ORG="$FAKE_ORG_ID_B" ;;
+    *) ACC_EMAIL="$FAKE_EMAIL"; ACC_ID="$FAKE_ACCOUNT"; ACC_ORG="$FAKE_ORG_ID" ;;
   esac
+}
+
+# 假 claude 的 `auth status --json` 回什么（格式同真的 Claude Code 2.x）：只看项目设置时（claude-auth-status.json）按
+# $Q/claude-signin（on | off）与当前账号；读全部设置时（claude-auth-status-plain.json）$Q/claude-apikey 是 on 就是
+# 用户设置里给的 API Key，否则同前者
+write_auth_status() {
+  account_fields
+  case "$(cat "$Q/claude-signin" 2>/dev/null || echo on)" in
+    on) printf '{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty","email":"%s","orgId":"%s","orgName":"%s","subscriptionType":"max"}\n' "$ACC_EMAIL" "$ACC_ORG" "$FAKE_ORG" ;;
+    *) printf '{"loggedIn":false,"authMethod":"none","apiProvider":"firstParty"}\n' ;;
+  esac > "$Q/claude-auth-status.json"
+  if [ "$(cat "$Q/claude-apikey" 2>/dev/null || echo off)" = on ]; then
+    printf '{"loggedIn":true,"authMethod":"api_key","apiProvider":"firstParty","apiKeySource":"/login managed key"}\n' > "$Q/claude-auth-status-plain.json"
+  else
+    cp "$Q/claude-auth-status.json" "$Q/claude-auth-status-plain.json"
+  fi
+}
+
+# 测试主目录里 Sophia 给 Claude 定的配置目录是 $H/.claude（gateway `Account::in_home`），登录记录看它下面的 .claude.json；
+# Sophia 认 Claude 账号以 `claude auth status` 为准（#606），.claude.json 的 oauthAccount 只用来交叉核对
+signin() { # agent on|off|apikey
+  account_fields
+  case "$1:$2" in
+    claude:on) write_oauth; echo off > "$Q/claude-apikey" ;;
+    claude:off) printf '{"projects":{}}\n' > "$H/.claude/.claude.json"; echo off > "$Q/claude-apikey" ;;
+    claude:apikey) echo on > "$Q/claude-apikey" ;; # 账号文件照留：命令行走 API Key，只看项目设置时没登录
+    codex:on) printf '{"tokens":{"account_id":"%s"}}\n' "$ACC_ID" > "$H/.codex/auth.json" ;;
+    codex:off) rm -f "$H/.codex/auth.json" ;;
+    *) die "signin <claude|codex> <on|off>，或 signin claude apikey" ;;
+  esac
+  if [ "$1" = claude ]; then
+    if [ "$2" = on ]; then echo on; else echo off; fi > "$Q/claude-signin"
+    write_auth_status
+  fi
   echo "已把 $1 的登录状态设为 $2"
+}
+
+write_oauth() {
+  account_fields
+  printf '{"oauthAccount":{"emailAddress":"%s","organizationName":"%s","organizationUuid":"%s","accountUuid":"%s"},"projects":{}}\n' "$ACC_EMAIL" "$FAKE_ORG" "$ACC_ORG" "$ACC_ID" > "$H/.claude/.claude.json"
+}
+
+# 回应 Sophia 起的假 `claude auth login`（#608）：ok 先写下登录记录（同真的：令牌与 oauthAccount 由 Claude Code 写），
+# 用户设置里的 API Key 照留；deny 什么都不写
+login() { # ok|deny
+  case "$1" in
+    ok) write_oauth; echo on > "$Q/claude-signin"; write_auth_status ;;
+    deny) ;;
+    *) die "login <ok|deny>" ;;
+  esac
+  echo "$1" > "$Q/claude-login"
+  echo "已回应假登录：$1"
+}
+
+# 换成假账号 a / b：登着的那几家一起换（Claude 看 claude-signin 是 on，Codex 看 auth.json 在不在）
+account() { # a|b
+  case "$1" in a | b) ;; *) die "account <a|b>" ;; esac
+  echo "$1" > "$Q/account"
+  [ "$(cat "$Q/claude-signin" 2>/dev/null || echo on)" = on ] && write_oauth
+  write_auth_status
+  [ -f "$H/.codex/auth.json" ] && signin codex on >/dev/null
+  echo "已换成假账号 ${1}"
 }
 
 install() { # agent on|off
@@ -152,6 +275,14 @@ install() { # agent on|off
     *) die "install <claude|codex> <on|off>" ;;
   esac
   echo "已把 $1 设为$([ "$2" = on ] && echo 已安装 || echo 没安装)"
+}
+
+# 假装用了一下 Claude Code：往配置目录的会话记录里追加一行（Sophia 只看修改时刻，#607）
+use_claude() {
+  local f="$H/.claude/projects/-qa-project/qa-session.jsonl"
+  mkdir -p "$(dirname "$f")"
+  printf '{"type":"user","timestamp":"%s"}\n' "$(date -u +%Y-%m-%dT%H:%M:%S.000Z)" >> "$f"
+  echo "已写一行 Claude Code 会话记录（${f}）"
 }
 
 rollout() { # fresh|stale|none
@@ -204,7 +335,7 @@ start() {
 
 calls() { # [claude|codex]
   local now; now=$(date +%s)
-  for a in ${1:-claude codex}; do
+  for a in ${1:-claude claude-auth codex}; do
     local f="$Q/$a-calls.log"
     echo "== ${a}（共 $( [ -f "$f" ] && wc -l < "$f" | tr -d ' ' || echo 0) 次）"
     [ -f "$f" ] || continue
@@ -225,7 +356,7 @@ private() {
   local hits=0
   for f in "$DATA"/settings.json "$DATA"/usage-last.json "$LOG" "$REAL_DATA_ROOT"/AppData/Sophia/settings.json "$REAL_DATA_ROOT"/AppData/Sophia/usage-last.json; do
     [ -f "$f" ] || continue
-    if grep -n -E "$FAKE_EMAIL|$FAKE_ORG|$FAKE_ACCOUNT|accountId|accountUuid|emailAddress|organizationName|\"email\"" "$f"; then
+    if grep -n -E "qa-private|$FAKE_ORG|acct-qa-SECRET|$FAKE_ORG_ID|$FAKE_ORG_ID_B|accountId|accountUuid|emailAddress|organizationName|\"email\"" "$f"; then
       echo "  ↑ 出现在 $f"; hits=1
     fi
   done
@@ -237,13 +368,16 @@ setup() {
   stop
   rm -rf "$H"
   mkdir -p "$H/.local/bin" "$H/.codex" "$H/.claude" "$Q" "$DATA"
+  echo 2.1.346 > "$Q/claude-version"
   write_fake_claude
   write_fake_codex
+  echo a > "$Q/account"
   signin claude on >/dev/null
   signin codex on >/dev/null
   echo ok > "$Q/claude-mode"
   echo ok > "$Q/codex-mode"
   : > "$Q/claude-calls.log"
+  : > "$Q/claude-auth-calls.log"
   : > "$Q/codex-calls.log"
   echo "测试目录已就绪：${H}（Claude、Codex 都已登录、已安装，场景 ok，没有会话记录，没有 settings.json）"
   if [ -x /Applications/Codex.app/Contents/Resources/codex ] || [ -x /Applications/ChatGPT.app/Contents/Resources/codex ]; then
@@ -259,11 +393,17 @@ case "$cmd" in
   claude) [ -n "${1:-}" ] || die "claude <场景>"; echo "$1" > "$Q/claude-mode"; echo "Claude 场景：$1" ;;
   codex) [ -n "${1:-}" ] || die "codex <场景>"; echo "$1" > "$Q/codex-mode"; echo "Codex 场景：$1" ;;
   rollout) rollout "${1:-}" ;;
+  use) use_claude ;;
   signin) signin "${1:-}" "${2:-}" ;;
+  login) login "${1:-}" ;;
+  account) account "${1:-}" ;;
   install) install "${1:-}" "${2:-}" ;;
+  claude-version)
+    [ -n "${1:-}" ] || die "claude-version <版本|none>"
+    echo "$1" > "$Q/claude-version"; write_fake_claude; echo "假 claude 的版本：$1" ;;
   calls) calls "${1:-}" ;;
   procs) procs ;;
   private) private ;;
   settings) python3 -c "import json;print(json.dumps(json.load(open('$DATA/settings.json')).get('usage'),ensure_ascii=False,indent=1))" 2>/dev/null || echo "还没有 settings.json" ;;
-  *) sed -n '2,25p' "$0"; exit 1 ;;
+  *) sed -n '2,35p' "$0"; exit 1 ;;
 esac

@@ -4,8 +4,8 @@ Sophia 包含以下 MIT 许可证项目的派生内容：
   crates/core/data/harnesses.json 的 harness 目录表整理自其 src/agents.ts；
   crates/core/src/fs.rs 的链接策略（Unix 相对软链、Windows junction）参考其 src/installer.ts。
 - yetone/magpie (https://github.com/yetone/magpie), Copyright (c) 2026 yetone
-  crates/core/data/market/mcp-curated.json 的精选 MCP 清单以其 internal/library/market.go（commit b3f613a）为起点，
-  逐条对照各家官方 README / 文档核实后改写；
+  原精选 MCP 清单（#695 起删除）以其 internal/library/market.go（commit b3f613a）为起点，逐条对照各家官方 README / 文档
+  核实后改写；crates/core/data/market/mcp-rules.json 装法修正表里的部分条目沿用了它核实过的定义；
   crates/core/data/provider-presets.json 的服务商预设合并自其 internal/provider/presets.go（2026-10-05）。
 - farion1231/cc-switch (https://github.com/farion1231/cc-switch), Copyright (c) farion1231
   crates/core/data/provider-presets.json 的服务商预设以其 src/config/codexProviderPresets.ts、claudeProviderPresets.ts
@@ -15,8 +15,19 @@ Sophia 包含以下 MIT 许可证项目的派生内容：
   crates/core/src/codex_models/catalog.rs 的第三方模型条目字段取自其 cmd/launch/codex_app.go 的 codexAppCatalogEntry（commit 6383a0f）；
   crates/gateway/src/router 的结构参照其 internal/proxy/codex_desktop.go；
   crates/gateway/src/translate 的转换规则与发给 Codex 的事件序列参照其 openai/responses.go（commit 6383a0f）。
+- lobehub/lobe-icons (https://github.com/lobehub/lobe-icons), Copyright (c) 2023 LobeHub
+  src/ui/brandMarks.ts 的模型提供商与 agent 单色标志取自其 @lobehub/icons-static-svg 1.95.1 的 icons/*.svg（单色版，
+  含 Pi 的 icons/pi.svg），path 原样，只改画框。
+- xingkongliang/skills-manager (https://github.com/xingkongliang/skills-manager), Copyright (c) 2026 Tianliang Zhang
+  src/ui/brandMarks.ts 的 Augment 标志取自其 public/agent-icons/augment.svg，path 原样、转单色，只改画框。
 
-以上各项目的许可证（MIT）：
+src/ui/brandMarks.ts 里的品牌标志，商标归各公司所有；这里只用来在界面上指明对应的产品。
+Droid 的标志（键 factory）是 Factory 官网（factory.ai）的 favicon 图形，经 yetone/magpie 的
+internal/gui/assets/icons/factory.svg 取得；图形不在 magpie 的 MIT 授权之内，商标与著作权归 Factory 所有。
+WorkBuddy 的标志（键 workbuddy）由腾讯 WorkBuddy 官方 App 图标（WorkBuddy.app 的 icon.icns）描成单色剪影（头形实心、
+脸板镂空、眼睛实心，去掉底色），只用来在界面上指明 WorkBuddy；商标与著作权归腾讯（Tencent Technology (Shenzhen) Company Limited）所有。
+
+以上各项目（Droid、WorkBuddy 标志除外）的许可证（MIT）：
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -40,3 +51,31 @@ GSAP（GreenSock Animation Platform，https://gsap.com），Copyright 2008-2026 
 版本 3.15.0，随站点打包发布（不走 CDN）。GSAP 不是 MIT：按其 Standard "no charge" License（https://gsap.com/standard-license）使用，
 该许可允许在网站与 Web 应用里免费商用，包括随站点打包；限制是不得用 GSAP 做与 Webflow 竞争的、让用户通过可视化界面创建 / 编辑 / 管理动画的工具，
 也不得反向工程它来做竞品，并且不得删除其专有声明。Sophia 官网不属于被限制的用途；压缩会吃掉 GSAP 文件头的注释，所以随站另放 website/public/THIRD-PARTY-NOTICES.txt 保留它的版权与许可声明。
+
+MCP `发现` 的榜单与搜索数据（#695）来自 GitHub MCP Registry（https://api.mcp.github.com，含各仓库的 GitHub star）与
+Official MCP Registry（https://registry.modelcontextprotocol.io，CC0 1.0）：每日任务取回后过滤、裁剪，随应用与每日快照发布
+（crates/core/data/market/mcp-board.json 为随包的一份）；不转发 GitHub MCP Registry 带的 README。
+
+simple-icons（https://github.com/simple-icons/simple-icons），CC0 1.0（公有领域，不要求署名，这里照样记一笔）：src/ui/AgentIcon.tsx 的 OpenAI 绳结与
+src/ui/brandMarks.ts 的小米标志取自其 icons/*.svg，path 原样。
+
+lucide-icons/lucide（https://github.com/lucide-icons/lucide），ISC：src/ui/icons.tsx 里标「Lucide」的图标（monitor、sun、moon、zap、plug、bot、
+gauge、folder-cog、file-cog、folder-git-2、laptop、triangle-alert、globe）取自 lucide-static 0.460.0 的 icons/*.svg，path 原样，
+只改画框与描边（24 画布缩到 16px、描边折合 1.4；agent 角标缩到 11px、描边 1.0）；Code / CLI 的角标照 square-terminal 的框改画，框里只留放大的 `>`。
+许可原文：
+
+ISC License
+
+Copyright (c) for portions of Lucide are held by Cole Bemis 2013-2022 as part of Feather (MIT). All other copyright (c) for Lucide are held by Lucide Contributors 2022.
+
+Permission to use, copy, modify, and/or distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.

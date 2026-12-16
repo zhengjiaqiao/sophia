@@ -1,7 +1,7 @@
 /// agent 能力注册表的类型与取用（DESIGN「模型页」「扩展预留：用量与会话」；spec 2026-09-26-object-first-navigation R11）。
 ///
 /// **两个扩展点之一**（另一个是 destinations.ts 的目的地表，它决定侧栏）：这张表生成模型页里的节、
-/// 托盘面板的块与行（节带 `trayRow` 画法，面板按表画，不认得具体哪一节），并决定侧栏「模型」一项在不在、
+/// 托盘面板 `第三方模型` 段的行（节带 `trayRow` 画法，面板按表画，不认得具体哪一节；托盘的 `用量` 段按用量视图画，不走这张表），并决定侧栏「模型」一项在不在、
 /// 名字后亮不亮橙点。每一项：id、名字（原样大小写）、图标（`AgentIcon` 按 id 取）、指示点条件、能力节列表。
 /// **只列有能力节的 agent**：节列表为空、或此刻不可用的，不列、也不灰着列；一个都没有时侧栏不列「模型」。
 ///
@@ -21,7 +21,7 @@ export interface AgentState {
   gateway: GatewayState | null;
   /// 后端支不支持第三方模型（只有 macOS 支持）；还没问出来是 null
   modelsSupported: boolean | null;
-  /// 用量（托盘的用量行、块头后的重置时间）；还没读回来、或这台机器没有用量是 null
+  /// 用量（托盘的 `用量` 段、Codex 那一行的额度提示）；还没读回来、或这台机器没有用量是 null
   usage: UsageView | null;
   /// 模型状态整个读不回来（命令本身失败，spec 2026-10-04-local-diagnostics R11）：入口照常在，模型页顶上说；没有为缺省 / null
   gatewayError?: GatewayUnreadable | null;
@@ -56,10 +56,10 @@ export interface AgentListRow {
   status: (s: AgentState) => string;
   /// 第二行后面的一句灰字（开着时的代价、换了端口要重启……）；没有为 null
   note?: (s: AgentState) => string | null;
-  /// 右端控件列：条件出现的键（`重启生效` / `启动 Codex` / `打开 Claude`）+ 12 + `已选 N 个模型 ▾`（`pick`）+ 12 + 开关。
+  /// 右端控件列：条件出现的键（`重启生效` / `启动 Codex` / `启动 Claude`）+ 12 + `已选 N 个模型 ▾`（`pick`）+ 12 + 开关。
   /// 开关按下即写、不确认；禁用时按下即说原因
   Controls: ComponentType<AgentListRowProps>;
-  /// 行下的待办条（接管、重新写入……）；没有就不给
+  /// 行下的待办条（接管、修复……）；没有就不给
   Todos?: ComponentType<AgentListRowProps>;
 }
 
@@ -79,12 +79,16 @@ export interface TrayHost {
   rereadUsage: () => Promise<void>;
 }
 
-/// 托盘面板里一节的那一行拿到的
+/// 托盘面板 `第三方模型` 段里一行拿到的
 export interface TrayRowProps {
-  /// 这一块是哪个 agent（注册表的 id）：同一种行（用量）在几块里各画各的
+  /// 这一行是哪个 agent（注册表的 id）：行首的图标按它取
   agent: string;
-  /// 节名（`第三方模型`），行首写它
+  /// 行名：这一家在模型页里的名字（`Codex`、`Claude 桌面应用`），行首图标后写它
+  name: string;
+  /// 节名（`第三方模型`）：开关的读屏名用（`启用 Codex 的第三方模型`）
   title: string;
+  /// 把没做成的那一句（灰面板）交给这一家事先就挂着的读屏区念出来（`✓ 已启动` 那一窗自己念）
+  announce: (text: string) => void;
   /// 面板读回来的只读状态（与侧栏同一种 AgentState）
   state: AgentState;
   tray: TrayHost;
@@ -93,28 +97,28 @@ export interface TrayRowProps {
 /// agent 的一种能力：模型页里的一行（`listRow`）、模型页里铺开的一节（`Component`）和 / 或托盘里的一行（`trayRow`），
 /// 至少给一样
 export interface AgentSection {
-  /// 稳定标识（`third-party-models`、`usage`）
+  /// 稳定标识（`third-party-models`）
   id: string;
-  /// 节名（`第三方模型`），托盘的能力行也用它
+  /// 节名（`第三方模型`），托盘那一行开关的读屏名也用它
   title: string;
-  /// 节级可用：此刻这一节在不在（`用量`＝这个 agent 登录了；Claude 的 `第三方模型`＝本机支持第三方模型）。
+  /// 节级可用：此刻这一节在不在（Claude 的 `第三方模型`＝本机支持、装了桌面应用）。
   /// 不给＝跟着 agent 走；null＝还不知道，先不画
   available?: (s: AgentState) => boolean | null;
-  /// 铺在模型页里的一节（没有 `listRow` 时）。都不给就不进模型页（`用量` 有自己的一页，只在托盘里占一行）
+  /// 铺在模型页里的一节（没有 `listRow` 时）。都不给就不进模型页
   Component?: ComponentType<AgentSectionProps>;
   /// 模型页里这一家那一行（第三方模型）
   listRow?: AgentListRow;
-  /// 托盘面板里这一节的一行怎么画（DESIGN「托盘面板」一种能力一行）。不给就不进托盘
+  /// 托盘面板 `第三方模型` 段里这一家的一行怎么画（DESIGN「托盘面板」）。不给就不进托盘
   trayRow?: ComponentType<TrayRowProps>;
 }
 
 export interface AgentEntry {
   /// 与 harness id 一致（`codex`），`AgentIcon` 按它取图标，落点记忆存它
   id: string;
-  /// 原样大小写（专名）。托盘块头、用量页用它
+  /// 原样大小写（专名）。没给 `modelsName` 时模型页与托盘 `第三方模型` 段用它
   name: string;
-  /// 模型页里的显示名（那一行、选模型浮层标题、提供商页说到这一家）；不给就用 `name`。
-  /// Claude 在托盘里叫 `Claude`（块里的用量是账号的），在模型页里叫 `Claude 桌面应用`（这一行只改桌面应用）。
+  /// 模型页里的显示名（那一行、选模型浮层标题、提供商页说到这一家，托盘 `第三方模型` 段那一行）；不给就用 `name`。
+  /// Claude 在用量里叫 `Claude`（额度是账号的），在模型页与托盘开关那一行叫 `Claude 桌面应用`（这一行只改桌面应用）。
   /// 照界面语言取，所以是函数
   modelsName?: () => string;
   /// 这一块的第三方模型读网关状态里的哪一家（spec「家」）：`codex` → `codex`，`claude-code` → `claude`。
@@ -124,9 +128,7 @@ export interface AgentEntry {
   available: (s: AgentState) => boolean | null;
   /// 名字后画不画 6px 橙点：这个 agent 上有能力开着、在生效
   indicator: (s: AgentState) => boolean;
-  /// 托盘块头名字后的一段弱字（用量：「2:58 后重置 · 2 小时前更新」）；不给或 null 不画
-  headNote?: (s: AgentState) => string | null;
-  /// 能力节，按页内先后（以后 `用量` 排在 `第三方模型` 上面）
+  /// 能力节，按页内先后
   sections: ReadonlyArray<AgentSection>;
 }
 
@@ -169,4 +171,23 @@ export function visibleAgents(
     if (pages.includes(true)) agents.push(entry);
   }
   return { agents, known };
+}
+
+/// 侧栏「模型」一项与模型页的落点（App 壳用，判断只在这一处）：
+/// - `listed` 侧栏列不列「模型」；`loading` 页里出不出忙碌空态；`available` 落点据它退回（null＝还不知道，不退）
+/// - 模型状态整个读不回来（`unreadable`：命令本身失败，spec 2026-10-04-local-diagnostics R11）：入口照常列，
+///   进去是页面头下「无法读取第三方模型的状态」的灰面板（#472；原来读不到就因为一家都判断不出而把入口藏掉）
+/// - 上次停在模型页、还没问出支不支持（`onModels` 且有一项还不知道）：照样列并选中它，页里出忙碌空态
+export function modelsEntry(
+  visible: { agents: ReadonlyArray<AgentEntry>; known: boolean },
+  unreadable: boolean,
+  onModels: boolean,
+): { listed: boolean; loading: boolean; available: boolean | null } {
+  if (unreadable) return { listed: true, loading: false, available: true };
+  const loading = !visible.known && onModels;
+  return {
+    listed: visible.agents.length > 0 || loading,
+    loading,
+    available: visible.known ? visible.agents.length > 0 : null,
+  };
 }

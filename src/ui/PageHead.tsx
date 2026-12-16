@@ -5,7 +5,7 @@ import "./PageHead.css";
 
 /// 页面头（DESIGN「壳：侧栏 + 一块机面 › 页面头」，组件规格「页面头 PageHead」）：机面顶上一行，高 34（容得下 28 高的
 /// 页签外加槽的上下各 3），宽同内容。左端是这一页的主控件或页面名，右端是这一页的动作（间距 8）。
-/// 页面名一律 `title` Condensed 20 / 700，原样、字距 0（不经 `Cap`：页面名是内容，不是结构词）。
+/// 页面名一律 `title` 档 Barlow，原样、不大写、字距 0。
 /// 全应用只有这一种页面头：位置页、agent 页、设置、推入页（`PushedPage` 在页面名前放 `←`）都用它。
 ///
 /// **拖窗区**（D17）：这一行里没有控件的地方能拖窗、双击按系统设置缩放（`data-tauri-drag-region="deep"`：
@@ -49,7 +49,7 @@ export function PageHead({ lead, actions, children, location = false }: PageHead
   );
 }
 
-/// 页面名：`title` Condensed 20 / 700，原样；`icon` 在名字前 10（agent 页的 24px agent 图标）。
+/// 页面名：`title` 档 Barlow，原样；`icon` 在名字前 10（agent 页的 24px agent 图标）。
 /// 它是文字不是控件——外层的 false 只挡拖窗，页面名本身照样能拖。
 /// `focusRef`：这一页打开时焦点落在页面名上（推入页），读屏先读页面名；页面名只是程序放焦点的落点
 /// （`tabIndex={-1}`，Tab 走不到它，也不画焦点框）

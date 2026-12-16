@@ -1,0 +1,5 @@
+# Cloudflare Pages 的跳转规则（#548）：官网发在 Pages 上的那份（境外访客）下载走 GitHub Releases 的最新版。
+# 境内访客的那份在阿里云服务器上，同两个路径由 nginx 跳到 COS（website/deploy/nginx/sophiakit.com.conf）。
+# 目标要和 src/site.config.ts 的 DOWNLOADS 一致，tests/download-redirects.test.ts 把关。
+/download/mac-arm64 https://github.com/zhengjiaqiao/sophia/releases/latest/download/Sophia_aarch64.dmg 302
+/download/mac-x64 https://github.com/zhengjiaqiao/sophia/releases/latest/download/Sophia_x64.dmg 302

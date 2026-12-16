@@ -1,5 +1,6 @@
-//! 只读 `~/.agents/.skill-lock.json`（R13，T2 负责）：`npx skills` 装的 skill 也能查更新。
-//! 只认版本 3、`sourceType` 为 `github` 的条目；读不懂（版本不对、字段不对、文件坏了）就当没有，不报错。
+//! 只读 `~/.agents/.skill-lock.json`（R13，T2 负责）：`npx skills` 装的 skill 也能查更新、认得来源（#692）。
+//! 查更新（`read`）只认版本 3、`sourceType` 为 `github` 的条目；认来源（`read_sources`）每一条都要，只取
+//! `source` 与 `sourceType`。读不懂（版本不对、字段不对、文件坏了）就当没有，不报错。
 //! Sophia 从不写这个文件。
 //! 条目的 `ref`（装时指定的分支或 tag，`npx skills` 按它做「认 ref 的更新」）决定查更新对着哪一处比，见 `UpdateRef`。
 use serde_json::Value;
@@ -68,20 +69,32 @@ pub fn lock_path(home: &Path, xdg_state_home: Option<&str>) -> PathBuf {
 /// `npx skills` 现行的 lock 版本；它升版本时会整体清空旧记录，我们也只认这一版
 const SUPPORTED_VERSION: u64 = 3;
 
+/// lock 里一条的来源（#692 认来源用）：不管能不能查更新，原样带出 `sourceType` 与 `source`
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LockSource {
+    /// skill 名（lock 的 key），也是 `~/.agents/skills/<name>` 的文件夹名
+    pub name: String,
+    /// `sourceType`：`github` `gitlab` `git` `local` `well-known` `download` `node_modules`（vercel-labs/skills 的
+    /// `SourceType`），旧版还有别的（`mintlify`）
+    pub source_type: String,
+    /// `source`：github 是 `owner/repo`；git / gitlab 是地址；local 是本机路径；well-known 是站点标识
+    pub source: String,
+}
+
+/// 读出 lock 的版本号与 `skills` 那张表；文件不存在、不是 JSON、没有这两样都返回 None
+fn load(path: &Path) -> Option<(Option<u64>, serde_json::Map<String, Value>)> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let root = serde_json::from_str::<Value>(&text).ok()?;
+    let version = root.get("version").and_then(Value::as_u64);
+    let skills = root.get("skills").and_then(Value::as_object)?.clone();
+    Some((version, skills))
+}
+
 /// 读 lock；文件不存在或读不懂都返回空。按 skill 名排序。
 /// 单条不合格（不是 github、缺字段、`skillFolderHash` 不是 40 位十六进制、名字不能当文件夹名）
 /// 只跳过那一条：`skillFolderHash` 在 `npx skills` 的克隆兜底路径里会是别的哈希，比不了
 pub fn read(path: &Path) -> Vec<LockEntry> {
-    let Ok(text) = std::fs::read_to_string(path) else {
-        return Vec::new();
-    };
-    let Ok(root) = serde_json::from_str::<Value>(&text) else {
-        return Vec::new();
-    };
-    if root.get("version").and_then(Value::as_u64) != Some(SUPPORTED_VERSION) {
-        return Vec::new();
-    }
-    let Some(skills) = root.get("skills").and_then(Value::as_object) else {
+    let Some((Some(SUPPORTED_VERSION), skills)) = load(path) else {
         return Vec::new();
     };
     let mut entries: Vec<LockEntry> = skills
@@ -90,6 +103,31 @@ pub fn read(path: &Path) -> Vec<LockEntry> {
         .collect();
     entries.sort_by(|a, b| a.name.cmp(&b.name));
     entries
+}
+
+/// 读 lock 里每一条的来源（#692）。与 `read` 读同一个文件，但不挑版本（`npx skills` 读旧版本时迁移、保留
+/// `source`，2026-12）、不挑 `sourceType`、不要 `skillFolderHash`：钉死的、哈希还没补上的、不是 GitHub 的，
+/// 也知道是从哪里装的。名字不能当文件夹名、`source` 或 `sourceType` 不是字符串的跳过。按 skill 名排序
+pub fn read_sources(path: &Path) -> Vec<LockSource> {
+    let Some((Some(_), skills)) = load(path) else {
+        return Vec::new();
+    };
+    let mut out: Vec<LockSource> = skills
+        .iter()
+        .filter_map(|(name, entry)| {
+            let field = |key: &str| entry.get(key).and_then(Value::as_str);
+            if !is_folder_name(name) {
+                return None;
+            }
+            Some(LockSource {
+                name: name.clone(),
+                source_type: field("sourceType")?.trim().to_string(),
+                source: field("source")?.trim().to_string(),
+            })
+        })
+        .collect();
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    out
 }
 
 fn parse_entry(name: &str, entry: &Value) -> Option<LockEntry> {
@@ -341,6 +379,48 @@ mod tests {
                 "{pinned}"
             );
         }
+    }
+
+    /// 认来源（#692）：每一条都要，不挑 `sourceType`、不要哈希、不挑版本；名字不能当文件夹名的、缺 `source` 的跳过
+    #[test]
+    fn sources_keep_every_entry() {
+        let t = TempTree::new();
+        let names = |v: &[LockSource]| v.iter().map(|e| e.name.clone()).collect::<Vec<_>>();
+        let all = read_sources(&write(&t, V3));
+        assert_eq!(
+            names(&all),
+            [
+                "bad-source",
+                "bun",
+                "cloned",
+                "darwin-skill",
+                "dotdot",
+                "empty-ref",
+                "find-skills",
+                "no-path",
+                "pinned-tag",
+                "xlsx"
+            ]
+        );
+        assert_eq!(
+            all[1],
+            LockSource {
+                name: "bun".into(),
+                source_type: "mintlify".into(),
+                source: "mintlify/bun.com".into(),
+            }
+        );
+        // 旧版本（`npx skills` 读到时迁移、保留 source）：照认
+        let v1 = r#"{"version": 1, "skills": {
+            "old": {"source": "o/old", "sourceType": "github", "skillFolderHash": ""},
+            "local": {"source": "/Users/me/x", "sourceType": "local"},
+            "../bad": {"source": "o/r", "sourceType": "github"},
+            "nosource": {"sourceType": "github"}
+        }}"#;
+        assert_eq!(names(&read_sources(&write(&t, v1))), ["local", "old"]);
+        assert!(read(&write(&t, v1)).is_empty());
+        assert!(read_sources(&write(&t, r#"{"skills": {}}"#)).is_empty());
+        assert!(read_sources(&write(&t, "not json")).is_empty());
     }
 
     #[test]

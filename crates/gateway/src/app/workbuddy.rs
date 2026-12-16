@@ -5,7 +5,10 @@
 //!
 //! 「开着」是用户在模型页的选择（`WorkBuddyGatewaySettings.enabled`），只由开关改变；「写着」是 models.json 里
 //! 此刻有 Sophia 的条目。退出、关机、路由起不来只拿掉条目，不改「开着」，下次打开 Sophia 时写回。
-use super::{internal, Agent, App, AppError, Untouched};
+use super::{
+    data_unread, file_write_sentence, folder_failed, internal, write_failed, Agent, App, AppError,
+    Untouched,
+};
 use sophia_core::atomicfile::{self, FileState};
 use sophia_core::codex_models::catalog;
 use sophia_core::model_providers::picks::shown_name;
@@ -33,6 +36,8 @@ pub struct WorkBuddyAgentView {
     pub written: bool,
     /// models.json 读不懂（不是合法 JSON、模型列表不是数组……）时的说明；读得懂为空
     pub file_issue: String,
+    /// 读不懂在哪一处（文件路径与原因，家目录写成 `~`），进「!」；读得懂为空
+    pub file_issue_detail: String,
     /// 用户的 models.json 自带可用模型名单（`availableModels`），Sophia 写的有不在名单里的：WorkBuddy 不列出它们。
     /// Sophia 不替用户改名单，只在行下说一声
     pub hidden_by_allow_list: bool,
@@ -40,11 +45,11 @@ pub struct WorkBuddyAgentView {
 
 impl App {
     pub(super) fn load_workbuddy(&self) -> Result<WorkBuddyGatewaySettings, AppError> {
-        (self.deps.load_workbuddy)().map_err(internal)
+        (self.deps.load_workbuddy)().map_err(data_unread)
     }
 
     fn save_workbuddy(&self, settings: &WorkBuddyGatewaySettings) -> Result<(), AppError> {
-        (self.deps.save_workbuddy)(settings).map_err(internal)
+        (self.deps.save_workbuddy)(settings).map_err(|e| self.data_unsaved(e))
     }
 
     fn workbuddy_models_path(&self) -> PathBuf {
@@ -67,8 +72,8 @@ impl App {
     }
 
     /// models.json 里此刻有没有 Sophia 的条目；读不出、读不懂的报出原因
-    fn workbuddy_written_or_issue(&self) -> Result<bool, String> {
-        let state = self.read_workbuddy_models().map_err(|e| e.message)?;
+    fn workbuddy_written_or_issue(&self) -> Result<bool, AppError> {
+        let state = self.read_workbuddy_models()?;
         let FileState::Present(snapshot) = state else {
             return Ok(false);
         };
@@ -77,7 +82,7 @@ impl App {
         }
         models_file::sophia_ids(&snapshot.bytes)
             .map(|ids| !ids.is_empty())
-            .map_err(|e| self.invalid_models_file(e).message)
+            .map_err(|e| self.invalid_models_file(e))
     }
 
     /// 用户的可用模型名单挡住了 Sophia 写的条目（读不出、读不懂当没有）
@@ -100,15 +105,14 @@ impl App {
         self.load_workbuddy().is_ok_and(|s| s.enabled) || self.workbuddy_written()
     }
 
+    /// models.json 读不懂：主句说哪份文件、未改动（家目录写成 `~`），读不懂在哪一处进详情
     fn invalid_models_file(&self, error: sophia_core::jsonedit::Error) -> AppError {
+        let path = sophia_core::redact::redact(&self.workbuddy_models_path().display().to_string());
         AppError::new(
             "invalid",
-            sophia_core::t!(
-                "models.workbuddy.fileInvalid",
-                path = self.workbuddy_models_path().display(),
-                error = error
-            ),
+            sophia_core::t!("models.workbuddy.fileInvalid", path = &path),
         )
+        .with_detail(format!("{path}: {error}"))
     }
 
     /// 把 models.json 带到「Sophia 的条目恰是 `entries`」：只增删、校正自己的条目，写前备份、原子替换
@@ -124,27 +128,36 @@ impl App {
             FileState::Missing => None,
             FileState::Present(snapshot) => Some(snapshot.bytes.as_slice()),
         };
-        let Some(bytes) = models_file::plan(current, entries, port, token)
+        // 设置读不出不挡着拿掉条目（退出、关机也走这里）：当没有记号，照旧行为
+        let mut settings = self.load_workbuddy().ok();
+        let added_models = settings.as_ref().and_then(|s| s.added_models);
+        let Some(planned) = models_file::plan(current, entries, port, token, added_models)
             .map_err(|e| self.invalid_models_file(e))?
         else {
             return Ok(());
         };
+        // 先记下再写文件：文件没写成时，下次从没有 Sophia 条目写起会重新认定
+        if let Some(settings) = settings
+            .as_mut()
+            .filter(|_| planned.added_models != added_models)
+        {
+            settings.added_models = planned.added_models;
+            self.save_workbuddy(settings)?;
+        }
         if matches!(state, FileState::Missing) {
             if let Some(parent) = path.parent() {
                 std::fs::create_dir_all(parent).map_err(|e| {
-                    internal(self.workbuddy_write_failed(atomicfile::write_error_text(&path, &e)))
+                    write_failed(atomicfile::write_failure_reason(&path, &e), &e, |reason| {
+                        self.workbuddy_write_failed(reason)
+                    })
                 })?;
             }
         }
-        self.put_workbuddy_models(&state, &bytes)
+        self.put_workbuddy_models(&state, &planned.bytes)
     }
 
-    fn workbuddy_write_failed(&self, error: String) -> String {
-        sophia_core::t!(
-            "models.app.fileWriteFailed",
-            path = self.workbuddy_models_path().display(),
-            error = error
-        )
+    fn workbuddy_write_failed(&self, reason: Option<String>) -> String {
+        file_write_sentence(&self.workbuddy_models_path(), reason)
     }
 
     /// 把 `bytes` 写进 models.json；`state` 是算它时读到的那一份。WorkBuddy 自己也会改这个文件：
@@ -158,8 +171,8 @@ impl App {
             &self.workbuddy_models_path(),
             state,
             bytes,
-            |error| self.workbuddy_write_failed(error),
-            || self.workbuddy_write_failed(sophia_core::t!("common.write.changed")),
+            |reason| self.workbuddy_write_failed(reason),
+            || self.workbuddy_write_failed(Some(sophia_core::t!("common.write.changed"))),
         )
     }
 
@@ -200,7 +213,8 @@ impl App {
                     plain_name: plain,
                     vendor: provider.map_or_else(|| p.provider.clone(), |found| found.name.clone()),
                     max_input_tokens: p.model.context_window.filter(|n| *n > 0),
-                    supports_images: p.model.vision,
+                    supports_images: !p.model.text_only,
+                    supports_reasoning: p.model.reasoning,
                 }
             })
             .collect();
@@ -223,7 +237,7 @@ impl App {
             .ok_or_else(|| internal(sophia_core::t!("models.app.routerTokenMissing")))?;
         let path = self.workbuddy_routing_path();
         if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(internal)?;
+            std::fs::create_dir_all(parent).map_err(|e| folder_failed(&path, &e))?;
         }
         self.write_own_file(&path, &routing)?;
         self.apply_workbuddy_models(&entries, settings.port, &token)
@@ -312,11 +326,13 @@ impl App {
             Ok(written) => WorkBuddyAgentView {
                 written,
                 file_issue: String::new(),
+                file_issue_detail: String::new(),
                 hidden_by_allow_list: written && self.workbuddy_hidden_by_allow_list(),
             },
             Err(issue) => WorkBuddyAgentView {
                 written: false,
-                file_issue: issue,
+                file_issue: issue.message,
+                file_issue_detail: issue.detail.unwrap_or_default(),
                 hidden_by_allow_list: false,
             },
         };

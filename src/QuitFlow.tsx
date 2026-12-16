@@ -3,7 +3,14 @@ import type { ReactNode } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { api } from "./api.ts";
 import { t } from "./i18n.ts";
-import { quitBusyText, quitConfirmText, quitFailureText, quitNeedsConfirm } from "./quitView.ts";
+import { copyDetails } from "./diagnostics.ts";
+import {
+  quitBusyText,
+  quitConfirmText,
+  quitFailureDetail,
+  quitFailureText,
+  quitNeedsConfirm,
+} from "./quitView.ts";
 import type { QuitFailure, QuitPreview, QuitStep } from "./types.ts";
 import { Confirm } from "./ui/index.ts";
 
@@ -126,6 +133,7 @@ export function useQuitFlow(inline = false): QuitFlow {
     );
   } else if (stage.kind === "failed") {
     const text = quitFailureText(stage.failures);
+    const detail = quitFailureDetail(stage.failures);
     if (text !== null) {
       // 单键：读完只能退出（收尾已经做过）；换一个 key 重新挂上，焦点落在 `退出` 上
       dialog = (
@@ -135,6 +143,7 @@ export function useQuitFlow(inline = false): QuitFlow {
           title={text.title}
           confirmLabel={t("shell.quit.confirm")}
           onConfirm={() => void api.appExitNow()}
+          details={detail === null ? undefined : { text: detail, onCopy: copyDetails }}
         >
           {text.body}
         </Confirm>

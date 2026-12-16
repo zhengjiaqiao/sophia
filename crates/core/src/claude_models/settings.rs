@@ -12,13 +12,22 @@ use serde_json::Value;
 #[serde(rename_all = "camelCase", default)]
 pub struct ClaudeGatewaySettings {
     // 2026-09-30 起 Sophia 不设默认模型（以 Claude 客户端里的选择为准）：去掉了 `defaultModel` /
-    // `backgroundModel`。旧文件里的这两个键读入时忽略（本结构不拒收未知字段），再存时不写回
+    // `backgroundModel`。旧文件里的这两个键与旧版按 agent 存的 `providers` 读入时丢掉，再存时不写回
     /// 开关（想要的值）
     pub enabled: bool,
     /// 开着时允许顶替别家的生效配置（R35）；关掉时清
     pub takeover: bool,
     /// 写入的值与原值记录；`None`＝桌面应用配置里没有 Sophia 写的东西
     pub applied: Option<Applied>,
+    /// 认不出的成员（以后版本加的）：原样带着写回（#356）
+    #[serde(flatten, deserialize_with = "retired")]
+    pub extra: serde_json::Map<String, Value>,
+}
+
+fn retired<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<serde_json::Map<String, Value>, D::Error> {
+    crate::store::extra_without(d, &["defaultModel", "backgroundModel", "providers"])
 }
 
 /// 写入进行到哪一步（R32）
@@ -241,6 +250,7 @@ mod tests {
             enabled: true,
             takeover: true,
             applied: Some(applied()),
+            extra: serde_json::Map::new(),
         };
         let value = serde_json::to_value(&settings).unwrap();
         // 2026-09-30 起 Sophia 不设默认模型：不再有 `defaultModel` / `backgroundModel`

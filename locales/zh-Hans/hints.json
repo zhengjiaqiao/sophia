@@ -5,9 +5,8 @@
   "hints.firstScan.skillsLocal": {
     "other": "在本机找到 {count} 个 skill"
   },
-  "hints.firstScan.emptyWithAgents": "{agents}中还没有 skill",
-  "hints.firstScan.emptyLocal": "本机还没有 skill",
-  "hints.firstModels": "打开一个 agent 的开关，会改它的一处设置，让它能用第三方模型；关掉就恢复原样。要重启才生效的，行上会提示。",
+  "hints.firstModels": "打开一个 agent 的开关，它就能用第三方模型",
+  "hints.firstModelsTip": "会改它的一处设置，关掉就恢复原样。用第三方模型时，Sophia 要保持开着。",
   "hints.firstScan.searched": "已查找的文件夹",
   "hints.mcpOpenCode": "MCP 暂不支持 OpenCode，这一页没有它的列",
   "hints.log.markFailed": "记录新手提示看过失败",

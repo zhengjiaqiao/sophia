@@ -1,0 +1,60 @@
+---
+// 404 页（#189）：每种语言一份，放在该语言目录下（/404.html、/zh-hans/404.html、/zh-hant/404.html），
+// Cloudflare Pages 按就近的 404.html 回，服务器的 nginx 按路径前缀选（deploy/nginx/sophiakit.com.conf）。
+// 版式沿用首页：顶栏（锚点与「下载」跳回这种语言的首页）、区块小标 + 两行标题、墨色主键、页脚；不收录
+import "../styles/site.css";
+import favicon from "../../../assets/logo/mark.svg";
+import { SITE } from "../site.config.ts";
+import { t, type Lang } from "../i18n.ts";
+import Header from "../components/Header.astro";
+import Footer from "../components/Footer.astro";
+
+interface Props {
+  lang: Lang;
+}
+const { lang } = Astro.props;
+const home = SITE.href(SITE.langs.find((l) => l.code === lang)!.path);
+---
+
+<!doctype html>
+<html lang={lang}>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="robots" content="noindex" />
+    <title>{t(lang, "notFound.metaTitle")}</title>
+    <link rel="icon" type="image/svg+xml" href={favicon.src} />
+  </head>
+  <body>
+    <div class="site" id="top">
+      <Header lang={lang} home={home} />
+      <main class="nf">
+        <div class="wrap">
+          <div class="kicker">404</div>
+          <h1 class="h2"><span class="ph">{t(lang, "notFound.title1")}</span><span class="ph">{t(lang, "notFound.title2")}</span></h1>
+          <a class="btn btn--ink btn--hero" href={home}><span class="t"><b>{t(lang, "notFound.home")}</b></span></a>
+        </div>
+      </main>
+      <Footer lang={lang} />
+    </div>
+  </body>
+</html>
+
+<style>
+  /* 留白取区块的上下留白（--mk-section），页脚贴底：内容短也不让页脚浮在半屏 */
+  .site {
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+  }
+  .nf {
+    flex: 1;
+    padding-block: var(--mk-section);
+  }
+  /* .btn--hero 的左右内边距（22 / 28）是给左边带图标的下载键的；这里只有字，左右取同一个值 */
+  .nf .btn {
+    margin-top: 36px;
+    padding-inline: 28px;
+  }
+</style>

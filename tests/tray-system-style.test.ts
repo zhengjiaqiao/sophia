@@ -80,15 +80,22 @@ test("共享组件暴露变量钩子，默认值就是现在的样子（主窗�
     ui,
     /html\[data-input="keyboard"\] \.ss-menuitem:focus \{\s*background: var\(--menu-hover-bg, var\(--surface\)\);\s*color: var\(--menu-hover-ink, var\(--ink\)\);/,
   );
-  // 行高真能到 22：上下内边距也是钩子（原来 4 + 19.5 + 4 把 min-height 22 撑到 27.5）
+  // 行高真能到 24：上下内边距也是钩子（原来 4 + 19.5 + 4 把 min-height 22 撑到 27.5）；左右内距与面板里的外距也是钩子（#618）
   assert.match(
     block(ui, ".ss-menuitem"),
-    /padding: var\(--menu-item-pad, var\(--space-xxs\)\) 10px/,
+    /padding: var\(--menu-item-pad, var\(--space-xxs\)\) var\(--menu-item-pad-x, 10px\)/,
+  );
+  assert.match(
+    block(ui, ".ss-menulist--panel .ss-menuitem"),
+    /margin: 0 var\(--menu-panel-inset, 6px\)/,
   );
   const gauge = read("../src/usage/UsageWindows.css");
-  assert.match(
-    block(gauge, ".usage-win__bar > i"),
-    /background: var\(--gauge-fill, var\(--ink\)\)/,
+  // 用量条：一律灰（2026-10-09 状态小脸）——凹槽 gauge-groove、条 gauge-fill，不按档上色；托盘经钩子换系统色
+  assert.match(block(gauge, ".usage-win__bar"), /background: var\(--gauge-groove\)/);
+  assert.match(block(gauge, ".usage-win__bar > i"), /background: var\(--gauge-fill\)/);
+  assert.doesNotMatch(
+    gauge,
+    /\.is-(tight|out) \.usage-win__bar|--gauge-(ok|tight|out)|usage-win__dot/,
   );
 });
 
@@ -99,25 +106,30 @@ test("托盘窗口：网页不画底，文字与分隔线换系统色、字体�
   for (const [name, value] of [
     ["ink", "var(--sys-label)"],
     ["ink-mute", "var(--sys-secondary)"],
+    ["ink-faint", "var(--sys-secondary)"],
     ["hairline", "var(--sys-separator)"],
     ["row-line", "var(--sys-separator)"],
     ["track", "var(--sys-fill)"],
     ["font-ui", "var(--font-system)"],
-    ["gauge-fill", "var(--sys-accent)"],
+    // 字号钉在系统菜单的 13 / 11（#618 实测 macOS 26 的 NSMenu；主窗口是 14 / 13）；用量条不走系统强调色：条随 ink-faint 落到系统次要色，凹槽系统填充色
+    ["size-caption", "var(--size-system)"],
+    ["size-label", "var(--size-system-small)"],
     ["switch-on-track", "var(--sys-accent)"],
     ["switch-scribe", "transparent"],
     ["menu-hover-bg", "var(--sys-accent)"],
     ["menu-item-pad", "0"],
+    ["gauge-groove", "var(--sys-fill)"],
   ]) {
     assert.match(root, new RegExp(`--${name}: ${value.replace(/[()]/g, "\\$&")};`), name);
   }
   assert.doesNotMatch(css, /#[0-9a-f]{3,8}\b|rgba?\(/i);
   assert.doesNotMatch(css, /\.ss-/);
+  assert.doesNotMatch(css, /--gauge-fill:/, "条不另设：跟着 --ink-faint 落到系统次要色");
   // 标记只给托盘窗口打
   assert.match(read("../src/main.tsx"), /document\.documentElement\.dataset\.window = "tray"/);
 });
 
-test("用量两行版式（stacked）：上一行窗口名 + 读数，下一行满宽进度条；用量页照旧一行三列", async () => {
+test("用量两行版式（#578 K′）：上一行窗口名 + 重置，下一行进度条 + 状态小脸 + 百分比；托盘（stacked，小脸 16）与用量页（card，小脸 20）同一种版式，只换字号与颜色", async () => {
   const { UsageWindows } = await import("../src/usage/UsageWindows.tsx");
   const usage = {
     agent: "claude-code",
@@ -127,6 +139,8 @@ test("用量两行版式（stacked）：上一行窗口名 + 读数，下一行�
         label: "5 小时",
         percentText: "剩 87%",
         gaugePercent: 13,
+        level: "great",
+        face: "full",
         emphasize: false,
         resetText: "3:04 后重置",
       },
@@ -136,26 +150,33 @@ test("用量两行版式（stacked）：上一行窗口名 + 读数，下一行�
   const stacked = render(UsageWindows, { usage, stacked: true });
   assert.match(
     stacked,
-    /class="usage-wins usage-wins--stacked"[^]*?class="usage-win__line">[^]*?<span class="usage-win__label">5 小时<\/span>[^]*?<span class="usage-win__text">[^]*?剩 87%[^]*?<\/span><\/span><span class="usage-win__bar"/,
+    /class="usage-wins usage-wins--stacked"[^]*?class="usage-win__line">[^]*?<span class="usage-win__label">5 小时<\/span>[^]*?<span class="usage-win__reset">3:04 后重置<\/span><\/span><span class="usage-win__gauge"><span class="usage-win__bar"[^]*?<\/span><svg class="ss-face ss-face--full" width="16"[^]*?<\/svg><span class="usage-win__pct">剩 87%<\/span><\/span>/,
   );
-  assert.doesNotMatch(render(UsageWindows, { usage }), /usage-wins--stacked|usage-win__line/);
   assert.match(
-    read("../src/usage/UsageTrayRow.tsx"),
+    render(UsageWindows, { usage }),
+    /class="usage-wins usage-wins--card"[^]*?class="usage-win__line">[^]*?<span class="usage-win__gauge"><span class="usage-win__bar"[^]*?<\/span><svg class="ss-face ss-face--full" width="20"[^]*?<\/svg><span class="usage-win__pct">剩 87%</,
+  );
+  assert.match(
+    read("../src/usage/UsageTrayBlock.tsx"),
     /<UsageWindows\s+usage=\{[^}]*\}\s+stacked\b/,
   );
 });
 
-test("原生层：托盘面板底下垫系统菜单材质，网页不画底；圆角 10、带系统窗口投影", () => {
+test("原生层：macOS 26 起垫新玻璃（圆角 12），更早的系统垫老菜单材质（圆角 10）；网页不画底、带系统窗口投影", () => {
   const rs = read("../src-tauri/src/tray.rs");
+  // 按类在不在判断（类不在时直接用会崩），不按版本号
+  assert.match(rs, /AnyClass::get\(c"NSGlassEffectView"\)/);
+  assert.match(rs, /NSGlassEffectViewStyle::Regular/);
+  assert.match(rs, /GLASS_RADIUS: f64 = 12\.0/);
   assert.match(rs, /NSVisualEffectMaterial::Menu/);
   assert.match(rs, /NSVisualEffectBlendingMode::BehindWindow/);
+  assert.match(rs, /MENU_RADIUS: f64 = 10\.0/);
   assert.match(rs, /"drawsBackground"/);
-  assert.match(rs, /setCornerRadius\(10\.0\)/);
   assert.match(rs, /setHasShadow\(true\)/);
 });
 
 /// 托盘里的键（2026-09-30 真机「按钮的颜色是不是可以改改」，设计稿第 9 组 C）：macOS 小按键——半透明底、
-/// 0.5px 细边、圆角 5、12 号常规字重；只经默认键的变量钩子换，主窗口的键不变
+/// 0.5px 细边；#618 起照 macOS 26 是胶囊形、高 22；只经默认键的变量钩子换，主窗口的键不变
 test("默认键暴露变量钩子（默认照旧）；托盘设成系统小按键，取值在 tokens.css 两套外观里", () => {
   const ui = read("../src/ui/ui.css");
   const btn = block(ui, ".ss-btn");
@@ -163,7 +184,7 @@ test("默认键暴露变量钩子（默认照旧）；托盘设成系统小按�
   assert.match(btn, /background: var\(--key-bg, var\(--paper\)\)/);
   assert.match(btn, /box-shadow: var\(--key-shadow, var\(--raise\)\)/);
   assert.match(btn, /font-size: var\(--key-size, var\(--size-caption\)\)/);
-  assert.match(btn, /font-weight: var\(--key-weight, 600\)/);
+  assert.match(btn, /font-weight: var\(--key-weight, var\(--weight-button\)\)/);
   assert.match(
     block(ui, ".ss-btn:hover:not(:disabled)"),
     /box-shadow: var\(--key-shadow-hover, var\(--raise-hover\)\)/,
@@ -179,7 +200,7 @@ test("默认键暴露变量钩子（默认照旧）；托盘设成系统小按�
     ["key-shadow", "var(--sys-key-shadow)"],
     ["key-shadow-hover", "var(--sys-key-shadow)"],
     ["key-shadow-pressed", "var(--sys-key-shadow)"],
-    ["key-radius", "5px"],
+    ["key-radius", "999px"],
     ["key-size", "var(--size-caption)"],
     ["key-weight", "500"],
   ]) {
@@ -230,10 +251,7 @@ test("托盘宽 300；窗口名放不下截断并悬停出全名，读数不收�
   const label = block(css, ".usage-win__label");
   assert.match(label, /overflow: hidden/);
   assert.match(label, /text-overflow: ellipsis/);
-  assert.match(block(css, ".usage-win__text"), /flex-shrink: 0/);
-  // 一行三列（用量页）：窗口名那一列能收窄
-  assert.match(
-    block(css, ".usage-wins"),
-    /grid-template-columns: minmax\(0, max-content\) minmax\(48px, 1fr\) max-content/,
-  );
+  // 重置与百分比不收窄
+  assert.match(block(css, ".usage-win__reset"), /flex: none/);
+  assert.match(block(css, ".usage-win__gauge > .usage-win__pct"), /flex: none/);
 });

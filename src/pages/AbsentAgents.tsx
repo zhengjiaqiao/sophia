@@ -1,5 +1,5 @@
 import { t } from "../i18n.ts";
-import { AgentIcon, SectionLabel } from "../ui/index.ts";
+import { AgentIcon } from "../ui/index.ts";
 
 /// 设置页「› 未安装的 N 个」展开后的那一节（DESIGN「设置页」）：**它是信息，不是设置**——
 /// 不放复选框，只列名字（`ink-mute`，带图标 / 首字母方块，三列按行读，同已安装那一节）。
@@ -13,7 +13,7 @@ export function AbsentAgents({
 }) {
   return (
     <div className="settings-page__absent">
-      <SectionLabel>{t("sources.absent.title")}</SectionLabel>
+      <div className="settings-page__groupname">{t("sources.absent.title")}</div>
       <div className="settings-page__grid">
         {agents.map((agent) => (
           <div key={agent.id} className="settings-page__cell">

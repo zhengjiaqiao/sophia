@@ -1,20 +1,22 @@
 // issue #111：装完提示「去处理」直达同名那一行（画板 #105 第七稿第 2、3 节）。
-// 有「没链上」时右下提示条两行（「已安装 pdf」/「Claude Code 没链上：那里已有同名的」在左，键与 × 在右侧跨两行居中），
+// 有「没链上」时底部居中提示条两行（「已安装 pdf」/「Claude Code 没链上：那里已有同名的」在左，键与 × 在右侧跨两行居中），
 // 紧凑键「去处理」排在「撤销」前；点了切到 SKILLS · 我的，按位置 key + skill 名找到那一行、拉开抽屉；
-// 抽屉里「N 份不一样」改用差异表 DiffTable：一行一份，行首位置名，只有「原件」一列，行尾「只留这份」
+// 抽屉里同名几份是一段话 + 并排的 `只留X那份`（画板「skill 同名两份」1A，取代差异表）
 import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";
 import { createElement } from "react";
 import { render } from "./ui-render.ts";
 import {
+  mcpInstalledRow,
   skillHandleTarget,
+  skillInstalledRow,
   skillInstalledToast,
   withTakenSkipped,
 } from "../src/market/installView.ts";
 import { DEFAULT_NAV, goFace, goLocation, goDestination, goRow } from "../src/shell/nav.ts";
 import { rowForHandle, type SkillRow } from "../src/skillsView.ts";
-import { skillDiffTable } from "../src/skillDiffTable.ts";
+import { adviceHolds, skillDiffTable, skillDupChoice } from "../src/skillDiffTable.ts";
 import type { CellState, InstallOutcome } from "../src/types.ts";
 import type { MarketService } from "../src/market/service.ts";
 
@@ -85,7 +87,7 @@ test("去处理落到 SKILLS · 我的；当前位置看不见那一行时换到
   const discover = goFace(DEFAULT_NAV, "discover");
   const fromAll = goRow(discover, PROJECT, projects);
   assert.equal(fromAll.destination, "skills");
-  assert.equal(fromAll.face.skills, "mine");
+  assert.equal(fromAll.face, "mine");
   assert.equal(fromAll.location.skills, "all", "全部里本来就有这个项目，不动");
   // 当前停在用户级、装到了项目：换到这个项目
   const onUser = goLocation(discover, "user");
@@ -93,11 +95,48 @@ test("去处理落到 SKILLS · 我的；当前位置看不见那一行时换到
   // 当前停在另一个项目、装到了用户级：换到用户级
   const onOther = goLocation(discover, "project:/w/other");
   assert.equal(goRow(onOther, "global", projects).location.skills, "user");
-  // MCP 页的位置、面不跟着动
+  // MCP 页的位置不跟着动
   const fromMcp = goDestination(goLocation(goDestination(DEFAULT_NAV, "mcp"), PROJECT), "mcp");
   const went = goRow(fromMcp, "global", projects);
   assert.equal(went.location.mcp, PROJECT);
-  assert.equal(went.face.mcp, "mine");
+  assert.equal(went.face, "mine");
+});
+
+test("#624 从 我的 推入的那一页装完落到哪一行：装到的位置 + 第一个装上的；MCP 是第一条写成的；一个都没有时不跳", () => {
+  assert.deepEqual(skillInstalledRow(outcome([]), PROJECT), { domainKey: PROJECT, name: "pdf" });
+  assert.equal(skillInstalledRow({ ...outcome([]), installed: [] }, "global"), null);
+  const entry = (name: string, outcome: "created" | "skipped" | "failed") => ({
+    name,
+    targetId: "global::cursor",
+    outcome,
+    message: "",
+    backupPath: null,
+  });
+  assert.deepEqual(
+    mcpInstalledRow(
+      {
+        entries: [entry("a", "failed"), entry("brave", "created"), entry("c", "created")],
+        undoId: null,
+      },
+      "global",
+    ),
+    { domainKey: "global", name: "brave" },
+  );
+  assert.equal(mcpInstalledRow({ entries: [entry("a", "skipped")], undoId: null }, "global"), null);
+});
+
+test("#624 goRow 也能落到 MCP · 我的：位置看不见那一行时换过去，SKILLS 的位置不动", () => {
+  const projects = [PROJECT];
+  const skillsOn = goLocation(goFace(DEFAULT_NAV, "discover"), "user");
+  const mcpOnOther = goLocation(goDestination(skillsOn, "mcp"), "project:/w/other");
+  const went = goRow(mcpOnOther, PROJECT, projects, "mcp");
+  assert.equal(went.destination, "mcp");
+  assert.equal(went.face, "mine");
+  assert.equal(went.location.mcp, PROJECT);
+  assert.equal(went.location.skills, "user");
+  // 全部里本来就看得见：不动
+  const all = goLocation(goDestination(DEFAULT_NAV, "mcp"), "all");
+  assert.equal(goRow(all, PROJECT, projects, "mcp").location.mcp, "all");
 });
 
 const cell = (targetId: string, state: CellState) => ({
@@ -137,9 +176,9 @@ test("按位置 key + skill 名找那一行：同名几份里先找没链上的�
   );
 });
 
-// ───────── 抽屉里的表 ─────────
+// ───────── 抽屉里的那段话与键 ─────────
 
-test("抽屉表：一行一份（与表格同序），行首位置名，只有「原件」一列；两份时行尾「只留这份」", () => {
+test("同名几份：与表格同序，位置名、路径照原样；两份时每份的对家是另一份", () => {
   const table = skillDiffTable([
     { id: "a", place: "~/.agents", path: "/Users/you/.agents/skills/pdf" },
     { id: "b", place: "Claude Code", path: "/Users/you/.claude/skills/pdf" },
@@ -157,7 +196,7 @@ test("抽屉表：一行一份（与表格同序），行首位置名，只有�
   assert.equal(table.rows[1].otherId, "a");
 });
 
-test("抽屉表：另一份在应用包里时这一份的「只留这份」禁用并说原因；三份以上没有键那一列", () => {
+test("同名几份：另一份在应用包里时这一份的键禁用并说原因；三份以上没有对家", () => {
   const app = skillDiffTable([
     { id: "a", place: "~/.agents", path: "/Users/you/.agents/skills/ego" },
     { id: "b", place: "ego lite", path: "/Applications/ego lite.app/Contents/skills/ego" },
@@ -174,12 +213,113 @@ test("抽屉表：另一份在应用包里时这一份的「只留这份」禁�
   assert.equal(three.rows[0].otherId, null);
 });
 
-test("抽屉里那一段用 DiffTable（段首小标「N 份不一样」），原来的一句推荐加键去掉", () => {
+test("抽屉那段话：几处各有一份、哪里不一样、只能用上一份、推荐留哪份与为什么；推荐那颗在前、是墨键", () => {
+  const now = new Date(2026, 8, 30, 12);
+  const sep20 = new Date(2026, 8, 20, 9).getTime();
+  const aug30 = new Date(2026, 7, 30, 9).getTime();
+  const two = skillDiffTable([
+    { id: "a", place: "通用仓库", path: "/u/.agents/skills/xlsx" },
+    { id: "b", place: "Claude Code", path: "/u/.claude/skills/xlsx" },
+  ]);
+  const differ = skillDupChoice(
+    "xlsx",
+    two,
+    [
+      { entries: 14, modified: sep20, content: "x" },
+      { entries: 12, modified: aug30, content: "y" },
+    ],
+    { keep: "a", why: "它改得最近" },
+    now,
+  );
+  assert.equal(
+    differ.para,
+    "通用仓库和 Claude Code 各有一份 xlsx，内容不一样：通用仓库那份改于 9月20日、14 个文件；" +
+      "Claude Code 那份改于 8月30日、12 个文件。同一个生效范围里只能用上一份，推荐留通用仓库那份：它改得最近。",
+  );
+  assert.deepEqual(
+    differ.keys.map((k) => [k.id, k.label, k.recommended]),
+    [
+      ["a", "只留通用仓库那份", true],
+      ["b", "只留 Claude Code 那份", false],
+    ],
+  );
+  // 推荐的是第二份：它的键排到前面
+  const same = skillDupChoice(
+    "xlsx",
+    two,
+    [
+      { entries: 14, modified: sep20, content: "x" },
+      { entries: 14, modified: aug30, content: "x" },
+    ],
+    { keep: "b", why: "它较新（9月20日）" },
+    now,
+  );
+  assert.equal(
+    same.para,
+    "通用仓库和 Claude Code 各有一份 xlsx，一模一样。同一个生效范围里只能用上一份，推荐留 Claude Code 那份：它较新（9月20日）。",
+  );
+  assert.deepEqual(
+    same.keys.map((k) => [k.id, k.recommended]),
+    [
+      ["b", true],
+      ["a", false],
+    ],
+  );
+  // 读数还没取到：不说一模一样还是不一样；没有推荐就没有墨键
+  const pending = skillDupChoice("xlsx", two, [undefined, undefined], undefined, now);
+  assert.equal(
+    pending.para,
+    "通用仓库和 Claude Code 各有一份 xlsx。同一个生效范围里只能用上一份。",
+  );
+  assert.ok(pending.keys.every((k) => !k.recommended));
+  // 三份：照说推荐，没有键（「只留这份」一次只挪走一份）
+  const three = skillDiffTable([
+    { id: "a", place: "通用仓库", path: "/a/xlsx" },
+    { id: "b", place: "Claude Code", path: "/b/xlsx" },
+    { id: "c", place: "WeiboAP", path: "/c/xlsx" },
+  ]);
+  const many = skillDupChoice("xlsx", three, [undefined, undefined, undefined], {
+    keep: "a",
+    why: "它改得最近",
+  });
+  assert.match(many.para, /^通用仓库、Claude Code 和 WeiboAP 各有一份 xlsx。.*推荐留通用仓库那份/);
+  assert.deepEqual(many.keys, []);
+});
+
+test("推荐的那份按不了（要挪走的在应用包里）时不推荐：没有墨键，那颗键灰着，段落补一句原因", () => {
+  const app = skillDiffTable([
+    { id: "a", place: "通用仓库", path: "/u/.agents/skills/ego" },
+    { id: "b", place: "ego lite", path: "/Applications/ego lite.app/Contents/skills/ego" },
+  ]);
+  assert.equal(adviceHolds(app, "a"), false, "留 a 要删应用包里的 b");
+  assert.equal(adviceHolds(app, "b"), true);
+  const choice = skillDupChoice("ego", app, [undefined, undefined], {
+    keep: "a",
+    why: "多数 agent 直接读这里",
+  });
+  assert.equal(
+    choice.para,
+    "通用仓库和 ego lite 各有一份 ego。同一个生效范围里只能用上一份。" +
+      "ego lite 那份在 ego lite.app 里面，是应用自己带的，Sophia 不改别的应用。",
+  );
+  assert.deepEqual(
+    choice.keys.map((k) => [k.label, k.recommended, k.disabledReason !== undefined]),
+    [
+      ["只留通用仓库那份", false, true],
+      ["只留 ego lite 那份", false, false],
+    ],
+  );
+});
+
+test("抽屉那一段走共用的 KeepChoice（同 MCP 两处都有）；差异表与「N 份不一样」小标去掉", () => {
   const dv = readFileSync(new URL("../src/DomainView.tsx", import.meta.url), "utf8");
-  assert.match(dv, /<DiffTable/);
-  assert.match(dv, /tn\("skills\.dup\.differ", /);
-  assert.match(dv, /actionLabel=\{table\.keep \? t\("skills\.keep\.label"\) : undefined\}/);
-  assert.doesNotMatch(dv, /skills\.dup\.advice"|skills\.dup\.adviceOther|mx-detail__keep/);
+  assert.match(dv, /<KeepChoice/);
+  assert.match(dv, /skillDupChoice\(/);
+  assert.doesNotMatch(dv, /<DiffTable|skills\.dup\.differ|mx-copies/);
+  // 推荐按不了时行上的 `推荐保留` 也不挂
+  assert.match(dv, /adviceHolds\(table, rawAdvice\.keep\)/);
+  const mcp = readFileSync(new URL("../src/McpDiffPanel.tsx", import.meta.url), "utf8");
+  assert.match(mcp, /<KeepChoice/);
 });
 
 // ───────── 装完那一窗 ─────────
@@ -224,7 +364,7 @@ test("有「没链上」时提示条里有「去处理」，排在「撤销」�
   assert.match(plain, />撤销</);
 });
 
-test("右下两行：字在左（第一行「已安装 pdf」、第二行「Claude Code 没链上：…」），键与 × 在右侧一格", () => {
+test("底部居中两行：字在左（第一行「已安装 pdf」、第二行「Claude Code 没链上：…」），键与 × 在右侧一格", () => {
   const html = render(NoticeLines, {
     wrapped: true,
     main: createElement("span", { className: "probe-main" }, "已安装 pdf"),
@@ -263,7 +403,7 @@ test("右下两行：字在左（第一行「已安装 pdf」、第二行「Clau
   );
 });
 
-test("文案三种语言同一套键：去处理、N 份不一样", async () => {
+test("文案三种语言同一套键：去处理、同名那段话", async () => {
   for (const lang of ["zh-Hans", "zh-Hant", "en"]) {
     const market = JSON.parse(
       readFileSync(new URL(`../locales/${lang}/market.json`, import.meta.url), "utf8"),
@@ -272,6 +412,6 @@ test("文案三种语言同一套键：去处理、N 份不一样", async () => 
       readFileSync(new URL(`../locales/${lang}/skills.json`, import.meta.url), "utf8"),
     );
     assert.ok(market["market.action.handle"], `${lang} market.action.handle`);
-    assert.ok(skills["skills.dup.differ"], `${lang} skills.dup.differ`);
+    assert.ok(skills["skills.dup.para.differ"], `${lang} skills.dup.para.differ`);
   }
 });

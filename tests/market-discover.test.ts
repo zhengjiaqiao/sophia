@@ -12,10 +12,14 @@ import {
   mcpConnection,
   mcpFieldFacts,
   mcpNeeds,
+  mcpRowLabel,
   mcpSourceLabel,
+  needsDocker,
+  starFigure,
+  starText,
+  shownError,
   placeName,
   rateLimited,
-  skillHeader,
   skillKey,
   skillQuery,
   sortSkills,
@@ -40,8 +44,8 @@ test("装过的人：一万以下写整数，一万起写「万」并去掉 .0",
   assert.equal(formatInstalls(76_049), "7.6 万");
   assert.equal(formatInstalls(3_577_826), "357.8 万");
   assert.equal(formatInstalls(12_345_678), "1235 万");
-  assert.equal(installsText(62_000), "6.2 万人装过");
-  assert.equal(installsText(812), "812 人装过");
+  assert.equal(installsText(62_000), "6.2 万人安装过");
+  assert.equal(installsText(812), "812 人安装过");
 });
 
 test("装过的人：非中文语言没有「万」，数字交给 Intl 的紧凑写法", () => {
@@ -76,19 +80,12 @@ test("排序：装过的人从多到少，一样多时保持原来的先后，�
   );
 });
 
-test("表头：没输入 `热门 N`，输入后 `搜索结果 N`（空白不算输入）", () => {
-  assert.deepEqual(skillHeader("", 200), { label: "热门", count: 200 });
-  assert.deepEqual(skillHeader("   ", 200), { label: "热门", count: 200 });
-  assert.deepEqual(skillHeader("pdf", 7), { label: "搜索结果", count: 7 });
-});
-
 test("搜 skill 的词：不到 2 个字当没输入，列热门", () => {
   assert.equal(skillQuery(""), "");
   assert.equal(skillQuery(" p "), "");
   assert.equal(skillQuery("表"), "");
   assert.equal(skillQuery(" pdf "), "pdf");
   assert.equal(skillQuery("表格"), "表格");
-  assert.deepEqual(skillHeader("p", 200), { label: "热门", count: 200 });
 });
 
 test("行的身份：同名不同仓库、不同路径是两条", () => {
@@ -184,8 +181,8 @@ test("装在哪：用户级排前，项目写文件夹名，重名只写一次",
   assert.equal(placeName("project:/Users/you/Projects/CardBox"), "CardBox");
   assert.equal(placeName("project:C:\\code\\WeiboAP\\"), "WeiboAP");
   assert.equal(installedLine([]), null);
-  assert.equal(installedLine(["project:/Users/you/CardBox", "global"]), "装在用户级、CardBox");
-  assert.equal(installedLine(["global", "global"]), "装在用户级");
+  assert.equal(installedLine(["project:/Users/you/CardBox", "global"]), "安装在用户级、CardBox");
+  assert.equal(installedLine(["global", "global"]), "安装在用户级");
 });
 
 const npx: McpDefinitionInput = {
@@ -201,7 +198,7 @@ const remote: McpDefinitionInput = {
   headers: { Authorization: "Bearer ${GITHUB_TOKEN}" },
 };
 
-test("MCP 要填什么：要登录优先，其次有密钥，都不是就没有", () => {
+test("MCP 要填什么：要登录优先，其次有 API Key，都不是就没有", () => {
   const secret = {
     key: "GITHUB_TOKEN",
     kind: "header" as const,
@@ -209,7 +206,7 @@ test("MCP 要填什么：要登录优先，其次有密钥，都不是就没有"
     secret: true,
   };
   const plain = { key: "ROOT", kind: "env" as const, required: true, secret: false };
-  assert.equal(mcpNeeds({ fields: [secret], signIn: false }), "要填密钥");
+  assert.equal(mcpNeeds({ fields: [secret], signIn: false }), "要填 API Key");
   assert.equal(mcpNeeds({ fields: [], signIn: true }), "需要登录");
   assert.equal(mcpNeeds({ fields: [secret], signIn: true }), "需要登录");
   assert.equal(mcpNeeds({ fields: [plain], signIn: false }), null);
@@ -227,7 +224,7 @@ test("MCP 运行方式（#276）：本地运行 + 命令，在线服务 + 地址
   });
 });
 
-test("MCP 要填的：说明当名字（没有说明退回键名）+ 必填 · 密钥；没有时说不用填（要登录时补一句）", () => {
+test("MCP 要填的：说明当名字（没有说明退回键名）+ 必填 · API Key；没有时说不用填（要登录时补一句）", () => {
   assert.deepEqual(
     mcpFieldFacts({
       fields: [
@@ -243,14 +240,12 @@ test("MCP 要填的：说明当名字（没有说明退回键名）+ 必填 · �
       signIn: false,
     }),
     [
-      { key: "GITHUB_TOKEN", label: "GitHub 访问令牌", keyed: false, note: "必填 · 密钥" },
+      { key: "GITHUB_TOKEN", label: "GitHub 访问令牌", keyed: false, note: "必填 · API Key" },
       { key: "REGION", label: "REGION", keyed: true, note: "选填" },
     ],
   );
   assert.equal(mcpFieldFacts({ fields: [], signIn: false }), "不用填");
   assert.equal(mcpFieldFacts({ fields: [], signIn: true }), "不用填 · 首次使用时在浏览器里登录");
-  assert.equal(mcpSourceLabel("registry"), "官方目录");
-  assert.equal(mcpSourceLabel("curated"), "精选");
 });
 
 test("离开键：仓库地址指到文件夹", () => {
@@ -263,4 +258,43 @@ test("离开键：仓库地址指到文件夹", () => {
     githubUrl("anthropics/skills", "/skills/pdf", "main"),
     "https://github.com/anthropics/skills/tree/main/skills/pdf",
   );
+});
+
+test("starText / starFigure：卡来历末尾与榜单读数是 star，近一周写新增；没有 star 写 —、暂无 star（#695）", () => {
+  const row = { stars: 66442, weekly: 1234 };
+  assert.equal(starText(row, false, "zh-Hans"), "6.6 万 star");
+  assert.equal(starText(row, true, "zh-Hans"), "近一周新增 1234 star");
+  assert.deepEqual(starFigure(row, false, "zh-Hans"), { value: "6.6 万", unit: "GitHub star" });
+  assert.deepEqual(starFigure(row, true, "zh-Hans"), { value: "1234", unit: "近一周新增 star" });
+  const none = { stars: null, weekly: null };
+  assert.equal(starText(none, false), null);
+  assert.deepEqual(starFigure(none, false), { value: "—", unit: "暂无 star" });
+  assert.deepEqual(starFigure(none, true), { value: "—", unit: "暂无 star" });
+});
+
+test("needsDocker：本机命令是 docker 的要先装 Docker；远程不算", () => {
+  assert.equal(needsDocker({ transport: "stdio", command: "docker" }), true);
+  assert.equal(needsDocker({ transport: "stdio", command: "npx" }), false);
+  assert.equal(needsDocker({ transport: "http", command: null }), false);
+});
+
+test("mcpSourceLabel：介绍页署名写数据来自哪份目录，没有 精选 / 官方目录（#695）", () => {
+  assert.equal(mcpSourceLabel("github"), "数据来自 GitHub MCP Registry");
+  assert.equal(mcpSourceLabel("official"), "数据来自 Official MCP Registry");
+});
+
+test("mcpRowLabel：名字 + 发布方，要填 API Key / 需要登录时带上", () => {
+  const secret = { key: "K", kind: "env" as const, required: true, secret: true };
+  const base = { name: "fetch", publisher: "Anthropic", fields: [], signIn: false };
+  assert.equal(mcpRowLabel(base), "fetch，Anthropic");
+  assert.equal(mcpRowLabel({ ...base, fields: [secret] }), "fetch，Anthropic，要填 API Key");
+  assert.equal(mcpRowLabel({ ...base, signIn: true }), "fetch，Anthropic，需要登录");
+  assert.equal(mcpRowLabel(base, "3.4 万 star"), "fetch，Anthropic，3.4 万 star");
+});
+
+test("shownError：几路都出错只说一句（排在前面的），相同的句子也只是一句；没错是 null", () => {
+  assert.equal(shownError(["精选读不出", "目录读不出"]), "精选读不出");
+  assert.equal(shownError([null, "目录读不出"]), "目录读不出");
+  assert.equal(shownError(["同一句", "同一句"]), "同一句");
+  assert.equal(shownError([null, null]), null);
 });

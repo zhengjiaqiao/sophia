@@ -28,5 +28,30 @@
   ],
   // 每天 UTC 03:17 按保留期清理与汇总
   "triggers": { "crons": ["17 3 * * *"] },
-  "observability": { "enabled": false }
+  "observability": { "enabled": false },
+  // 测试环境（README「测试环境」）：调试版发到这里，与线上分库、分 Worker，测试数据不进线上统计。
+  // 部署与迁移都带 --env test；库、限流不继承顶层，要在这里写全
+  "env": {
+    "test": {
+      "name": "api-test",
+      "d1_databases": [
+        {
+          "binding": "DB",
+          "database_name": "sophia-telemetry-test",
+          "database_id": "bc191c15-3431-4fb7-86a9-1267411a7a48",
+          "migrations_dir": "migrations"
+        },
+        {
+          "binding": "FB",
+          "database_name": "sophia-feedback-test",
+          "database_id": "fbcae030-dc66-4cc8-a42b-ecd0db255275",
+          "migrations_dir": "migrations-feedback"
+        }
+      ],
+      "ratelimits": [
+        { "name": "RL", "namespace_id": "1002", "simple": { "limit": 30, "period": 60 } }
+      ],
+      "triggers": { "crons": ["17 3 * * *"] }
+    }
+  }
 }

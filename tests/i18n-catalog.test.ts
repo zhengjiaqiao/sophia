@@ -81,7 +81,7 @@ test("真目录：中文句子里嵌名字的占位符都写成紧贴的（空�
   for (const lang of ["zh-Hans", "zh-Hant"]) assert.deepEqual(looseNames(byLang[lang]), [], lang);
 });
 
-test("三种语言的区块文件一样；前后端读的区块清单与目录一致；weiboap 只归后端、只在 feature 下编入", () => {
+test("三种语言的区块文件一样；前后端读的区块清单与目录一致", () => {
   const LANGS = ["zh-Hans", "zh-Hant", "en"];
   const filesOf = (lang: string) =>
     readdirSync(new URL(`../locales/${lang}/`, import.meta.url))
@@ -90,7 +90,7 @@ test("三种语言的区块文件一样；前后端读的区块清单与目录�
       .sort();
   const files = filesOf("zh-Hans");
   for (const lang of LANGS) assert.deepEqual(filesOf(lang), files, `locales/${lang}/ 的区块文件`);
-  const shared = files.filter((f) => f !== "weiboap");
+  const shared = files;
   assert.deepEqual([...AREAS].sort(), shared, "src/i18n/catalog.ts 的 AREAS");
   const front = read("src/i18n/catalog.ts");
   const rs = read("crates/core/src/i18n.rs");
@@ -115,16 +115,6 @@ test("三种语言的区块文件一样；前后端读的区块清单与目录�
       `crates/core/src/i18n.rs 的 ${rustAreas[lang]}`,
     );
   }
-  // weiboap：三种语言各一份，整块只在 feature 下编入；别处不 include 它
-  const weibo = rs.match(
-    /#\[cfg\(feature = "weiboap"\)\]\nconst WEIBOAP: \[&str; 3\] = \[\n([^\]]*)\];/,
-  );
-  assert.ok(weibo, "crates/core/src/i18n.rs 的 WEIBOAP 要整块挂在 weiboap feature 下");
-  assert.deepEqual(
-    [...weibo[1].matchAll(/locales\/([\w-]+)\/weiboap\.json/g)].map((m) => m[1]),
-    LANGS,
-  );
-  assert.equal([...rs.matchAll(/weiboap\.json/g)].length, LANGS.length);
 });
 
 test("Rust 里的键引用：只认 t! / tn! 宏与 i18n::t；注释、测试块不算；字符字面量 '\"' 与生命周期不打乱字符串配对", () => {
@@ -140,7 +130,7 @@ test("Rust 里的键引用：只认 t! / tn! 宏与 i18n::t；注释、测试块
   assert.deepEqual(rustKeyRefs(src), ["usage.a", "usage.b", "usage.c"]);
 });
 
-test("代码里引用的键都在目录里，目录里的键都有人用；前端不引用 weiboap 的键", () => {
+test("代码里引用的键都在目录里，目录里的键都有人用", () => {
   const { byLang, areas } = loadLocales(root);
   const catalog = byLang["zh-Hans"];
   const refs = referencedKeys(root, areas["zh-Hans"]);
@@ -150,10 +140,6 @@ test("代码里引用的键都在目录里，目录里的键都有人用；前�
   assert.deepEqual(missing, [], "引用了目录里没有的键");
   const unused = Object.keys(catalog).filter((k) => !refs.front.has(k) && !refs.back.has(k));
   assert.deepEqual(unused, [], "目录里没人用的键");
-  const weiboInFront = [...refs.front]
-    .filter(([k]) => k.startsWith("weiboap."))
-    .map(([k, f]) => `${f}: ${k}`);
-  assert.deepEqual(weiboInFront, [], "前端引用了只归内部版后端的键");
 });
 
 test("src 里的 JSON 数据不写界面文案（写目录键）", () => {

@@ -2,7 +2,7 @@
   <img src="./assets/readme/hero.svg" width="100%" alt="Sophia — one place for the skills, MCP servers and models your AI coding agents share. A table of skills against Claude Code, Codex and Cursor shows which agent has which skill.">
 </p>
 
-<p align="center"><b>English</b> · <a href="./README.zh-CN.md">简体中文</a> · <a href="https://zhengjiaqiao.github.io/sophia/">Website</a></p>
+<p align="center"><b>English</b> · <a href="./README.zh-CN.md">简体中文</a> · <a href="https://www.sophiakit.com/">Website</a></p>
 
 You probably run more than one AI coding agent. Each keeps its own skills folder, its own MCP config file and its own model settings. Making one skill available to Claude Code *and* Codex means symlinking it twice by hand — and when a link breaks, nothing tells you.
 
@@ -16,7 +16,7 @@ Sophia puts it all in one table: **which skill or MCP server each agent can use 
 
 ### Skills across every agent
 
-- **Rows are skills, columns are agents.** ● the agent has it, ○ one click links it in, ⦿ the original lives in that agent's folder. Click a ● again to remove the link.
+- **Rows are skills, columns are agents.** ● the agent has it: solid means the original lives in a folder that agent reads, a ● with a link cut out means a symlink to the original. ○ one click adds a symlink. Click a symlink ● again to remove it.
 - **Sophia reads what is already on disk.** Skills stay where they are — a shared folder such as `~/.agents/skills`, an agent's own folder, or a project. Nothing is imported or moved.
 - **User-wide or per project.** Pick a scope and the table shows what is in effect there.
 - **Knows the skill folders of 41 agents** — Claude Code, Codex, Cursor, Gemini CLI, GitHub Copilot, Windsurf and more — and only shows the ones you have installed.
@@ -38,9 +38,9 @@ Switch the Skills or MCP page from **Yours** to **Discover** to search popular s
   <img src="./assets/readme/en/screen-discover.png" width="100%" alt="The Discover view: popular skills from skills.sh with install counts.">
 </p>
 
-### Third-party models for Codex and Claude (macOS)
+### Third-party models in any agent (macOS)
 
-Use models from other providers in the Codex app and in Claude Desktop, next to the official ones. Sophia runs a small local gateway inside the app that translates between the APIs, so third-party models work while Sophia is open (Sophia turns on **Open at login** the first time you open it, so they stay available after a restart; you can turn it off in Settings). Quitting Sophia asks first, then switches the Codex app and Claude Desktop back to the official models. Add several providers, choose the models each agent should see, and switch it on or off from the app or the menu bar. API keys are kept in a file in the Sophia data folder, readable only by your user account (so any program you run can read it too; it is included in Time Machine backups).
+Use models from other providers in the Codex app, Claude Desktop and WorkBuddy, next to the official ones. Sophia runs a small local gateway inside the app that translates between the APIs, so third-party models work while Sophia is open (Sophia turns on **Open at login** the first time you open it, so they stay available after a restart; you can turn it off in Settings). Quitting Sophia asks first, then switches them back to the official models. Add several providers, choose the models each agent should see, and switch it on or off from the app or the menu bar. API keys are kept in a file in the Sophia data folder, readable only by your user account (so any program you run can read it too; it is included in Time Machine backups).
 
 <p align="center">
   <img src="./assets/readme/en/screen-models.png" width="100%" alt="The Codex models page: two gateway providers, the models chosen from each, and the switch for third-party models.">

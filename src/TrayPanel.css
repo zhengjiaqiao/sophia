@@ -1,8 +1,11 @@
-/* 菜单栏面板（DESIGN「托盘面板」）：2026-09-30 起是 **macOS 菜单风格**（spec 2026-09-30-language-and-theme R14，
-   设计稿 7ZoeBtNk7RbTLKoWnPEDY8 第 6 组）——它挂在系统菜单栏下，和系统菜单是同一类东西，全应用只有它不用拉姆斯配色。
-   - 底：原生窗口里网页底下垫着系统菜单材质（tray.rs 的 style_panel），网页不画底，磨砂随系统
-   - 字：系统字体 13；字色、次要字、分隔线、强调色取系统色（tokens.css 的 --sys-*），随外观与系统强调色自动变
-   - 组件照旧是那一份（开关、键、提示条、确认），外观只经 token 与组件暴露的变量钩子换，这里不碰组件内部类 */
+/* 菜单栏面板（DESIGN「托盘面板」）：macOS 菜单风格（2026-09-30 起），票 618 起照 macOS 26 原生菜单的度量——
+   它挂在系统菜单栏下，和系统菜单是同一类东西，全应用只有它不用拉姆斯配色。
+   - 底：原生窗口里网页底下垫系统材质（tray.rs 的 style_panel）：macOS 26 起是新玻璃（NSGlassEffectView），更早是老菜单材质；
+     网页不画底
+   - 度量（票 618 实测 macOS 26.5 的 NSMenu）：行高 24、上下内边距 5、分隔 11（1px 线 + 上下 5）、字 13 / 小字 11；
+     小标题 11 / 600 次要色、不转大写；高亮条左右各缩 5、圆角 6、文字左沿 16
+   - 字色、次要字、分隔线、强调色取系统色（tokens.css 的 --sys-*），随外观与系统强调色自动变
+   - 组件照旧是那一份（开关、键、菜单项、确认），外观只经 token 与组件暴露的变量钩子换，这里不碰组件内部类 */
 @import "./tokens.css";
 
 /* 托盘窗口的根（main.tsx 打的标记）：挂在 body 上的浮层也在它下面，一并换 */
@@ -17,40 +20,49 @@ html[data-window="tray"] {
   --track: var(--sys-fill);
   --recess: var(--sys-fill);
   --surface: var(--sys-fill);
-  /* 用量条：系统强调色 */
-  --gauge-fill: var(--sys-accent);
+  /* 字号钉在系统菜单的 13 / 11（主窗口的 caption、label 是 14 / 13，托盘不跟） */
+  --size-caption: var(--size-system);
+  --size-label: var(--size-system-small);
+  /* 13 号字的行高 18（原生菜单），不是主窗口的 1.5：句后浅键（`安装方法 ↗`）等跟着句子走的不把行撑高 */
+  --leading-caption: calc(18 / 13);
+  /* 用量条（DESIGN「用量 › 用量条」）：条取系统次要色，凹槽取系统填充色；托盘里高 3 */
+  --gauge-groove: var(--sys-fill);
+  --gauge-h: 3px;
+  --radius-gauge: 1.5px;
   /* 开关：系统样式——开着槽填强调色、圆滑块、没有刻线 */
   --switch-on-track: var(--sys-accent);
   --switch-scribe: transparent;
   --switch-knob: var(--sys-knob);
   --switch-knob-radius: 50%;
   --switch-track-radius: 999px;
-  /* 菜单项：行高 22、圆角 4，悬停整行强调色、字转白 */
-  --menu-item-h: 22px;
-  /* 上下内边距归零：否则 4 + 19.5 + 4 把 22 撑到 27.5 */
+  /* 菜单项：行高 24、高亮条左右各缩 5、圆角 6，文字左沿 16（缩 5 + 内距 11）；悬停整行强调色、字转白 */
+  --menu-item-h: 24px;
+  /* 上下内边距归零：否则行高被撑过 24 */
   --menu-item-pad: 0;
-  --menu-item-radius: 4px;
+  --menu-item-pad-x: 11px;
+  --menu-panel-inset: 5px;
+  --menu-item-radius: 6px;
   --menu-hover-bg: var(--sys-accent);
   --menu-hover-ink: var(--sys-knob);
-  /* 键（`重启生效` 等）：macOS 小按键——半透明底、0.5px 细边、圆角 5（设计稿第 9 组 C）；字 13 / 500
-     （真机「按钮文案太不明显」：12 号常规在磨砂底上太轻） */
+  /* 高亮那一项的行尾灰字（`还有 3 项 ›`）也转白，同系统菜单 */
+  --menu-hover-aux: var(--sys-knob);
+  /* 键（`重启` 等）：macOS 26 的小按键——胶囊形、半透明底、0.5px 细边，高 22；字 13 / 500 */
+  --control-h-compact: 22px;
   --key-bg: var(--sys-key-bg);
   --key-bg-pressed: var(--sys-fill);
   --key-shadow: var(--sys-key-shadow);
   --key-shadow-hover: var(--sys-key-shadow);
   --key-shadow-pressed: var(--sys-key-shadow);
-  --key-radius: 5px;
+  --key-radius: 999px;
   --key-size: var(--size-caption);
   --key-weight: 500;
-  /* 确认（重启 Codex、退出 Sophia，Confirm 窄面板形态）照系统菜单的样子（2026-10-03 产品负责人：「托盘是系统风格」，
-     画板「托盘退出 · A」）：不垫底块，顶上一条系统分隔线、左右与菜单文字同一条沿 16，两颗小按键间 8；
-     主动作是系统默认键（强调色实底、白字、在尾侧），照 HIG 的提示框 */
+  /* 确认（重启 Codex、退出 Sophia，Confirm 窄面板形态）照系统菜单的样子：不垫底块，顶上一条系统分隔线、
+     左右与菜单文字同一条沿 16，两颗小按键间 8；主动作是系统默认键（强调色实底、白字、在尾侧） */
   --confirm-inline-bg: transparent;
   --confirm-inline-radius: 0;
   --confirm-inline-pad: 0 var(--space-md) var(--space-xs);
   --confirm-inline-gap: var(--space-xs);
   --confirm-inline-rule: block;
-  /* 后果照常从左往右排满（系统菜单不做均衡折行），只避免末行剩一个字 */
   --confirm-inline-wrap: pretty;
   --key-primary-bg: var(--sys-accent);
   --key-primary-ink: var(--sys-knob);
@@ -60,6 +72,11 @@ html[data-window="tray"] {
 
 html[data-window="tray"] body {
   background: transparent;
+}
+
+/* 焦点框随系统强调色；只换颜色，粗细与圆角照组件 */
+html[data-window="tray"] :focus-visible {
+  outline-color: var(--sys-accent);
 }
 
 .tray {
@@ -72,108 +89,202 @@ html[data-window="tray"] body {
   color: var(--ink);
   font-family: var(--font-ui);
   font-size: var(--size-caption);
-  line-height: var(--leading-caption);
+  line-height: 18px;
   user-select: none;
   cursor: default;
 }
 
-/* 一块都没有（这台机器不支持、状态没读回来）：只剩菜单，上下都是 6 */
+/* 两段都没有（这台机器不支持、状态没读回来）：只剩菜单 */
 .tray--bare {
   padding-top: 5px;
 }
 
-/* 一条左沿 16（2026-09-25）：块头图标、能力行的名字、菜单项的字（外距 6 + 内距 10）都从面板内 16 起 */
+/* 一条左沿 16：段名、块头图标、行首图标、状态句、菜单项的字（缩 5 + 内距 11）都从面板内 16 起 */
 
-/* 块头：高 26、左右 16；16px 图标 + 8 + 名字（13 / 600，同系统菜单的小标题），不放控件 */
+/* 段名（`用量`、`第三方模型`）：系统菜单的小标题——11 / 600 系统次要色，行高 24、左右 16，不转大写（原生不转） */
+.tray__title {
+  display: flex;
+  align-items: center;
+  box-sizing: border-box;
+  height: 24px;
+  margin: 0;
+  padding: 0 var(--space-md);
+  font-size: var(--size-label);
+  font-weight: 600;
+  line-height: 14px;
+  color: var(--ink-mute);
+}
+
+/* `用量` 段一块的块头：行高 24；16px 标志 + 8 + 名字（13 / 600），贴右沿「3 分钟前更新」 */
 .tray__head {
   display: flex;
   align-items: center;
   gap: var(--space-xs);
   box-sizing: border-box;
-  height: 26px;
+  height: 24px;
   padding: 0 var(--space-md);
 }
 
-/* 块头名字：系统菜单的小标题，13 / 600 */
 .tray__name {
   font-size: var(--size-caption);
   font-weight: 600;
-  line-height: var(--leading-caption);
 }
 
-/* 块头名字后的弱字（用量：「3 分钟前更新」）：12 ink-mute，贴右沿；不是控件 */
+/* 块头名字后的弱字（「3 分钟前更新」）：11 次要色，贴右沿 */
 .tray__head-note {
   margin-left: auto;
   font-size: var(--size-label);
-  line-height: var(--leading-label);
+  line-height: 14px;
   color: var(--ink-mute);
   white-space: nowrap;
 }
 
-/* 用量那一行的外框：左右 16 与块头同一条左沿；窗口的格子与状态句在 usage/UsageWindows.css（与用量页共用） */
-.tray__usage {
-  box-sizing: border-box;
-  padding: 0 var(--space-md) var(--space-xxs);
-}
-
-/* 能力行：高 26（系统菜单的行高）、左右 16（名字与块头图标同一条左沿），13；右端 [键位 12 开关] */
-.tray__cap {
-  display: flex;
-  align-items: center;
-  gap: var(--space-sm);
-  box-sizing: border-box;
-  height: 26px;
-  padding: 0 var(--space-md);
-}
-
-/* 名字一行放不下省略（English 的节名 + 键 + 开关，第三批画板 4A）；包层 TruncTip fit="grow" 撑满键位左边的宽、
-   截断时悬停出全名。简体放得下，照旧整名 */
-.tray__cap-title {
-  min-width: 0;
+/* 块头下一行的账号与来源：与名字同一条左沿（16 + 标志 16 + 8），11 次要色，长邮箱截断 */
+.tray__account {
+  margin: -3px 0 0;
+  padding: 0 var(--space-md) 3px calc(2 * var(--space-md) + var(--space-xs));
   overflow: hidden;
+  font-size: var(--size-label);
+  line-height: 14px;
+  color: var(--ink-mute);
   white-space: nowrap;
   text-overflow: ellipsis;
 }
 
-/* 行尾一组：`重启生效` / `启动 Codex` 占同一位，在开关左边 12（与 Codex 页节头同一关系）。
-   高 24（紧凑键的高）：键消失后 ✓ 已生效 仍浮在键原来的下沿之下 4 */
-.tray__end {
+/* 一块里各窗口与状态句的外框：左右 16 */
+.tray__usage {
+  box-sizing: border-box;
+  padding: 0 var(--space-md);
+}
+
+/* 读不到新数：读数与条调淡，原因照常 */
+.tray__usage.is-dim .usage-wins {
+  opacity: 0.45;
+}
+
+/* 状态句（没有登录、被限流、取数失败、在浏览器里授权……，UsageWindows 的原因行）：同原生菜单里不可点的那一行——
+   13 次要色，单行高 24（行高 18 + 上下 3），放不下照常折行。句首可带刻度（在等）或「!」（原文） */
+.tray__usage .usage-note {
+  margin: 0;
+  padding: 3px 0;
+  font-size: var(--size-caption);
+  line-height: 18px;
+  color: var(--ink-mute);
+}
+
+/* 刚登上、换了账号（票 687）：主色加重，不用次要色 */
+.tray__usage .usage-note--switched {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+/* 要你做的事（`登录`、`再试一次`、`取消`，胶囊小按键高 22）在句子右端、对齐第一行：22 骑在 18 的行上，
+   上下各出 2，仍在这一行的 24 里；忙碌时原位换成刻度 + `正在读取` */
+.tray__usage .usage-note--retry {
+  align-items: flex-start;
+}
+
+.tray__usage .usage-note--retry > :not(.usage-note__text) {
+  margin: -2px 0;
+}
+
+/* 登录键下一行的说明（会用哪个账号登录）：11 次要色，紧贴上一句 */
+.tray__usage .usage-note--hint {
+  margin-top: -3px;
+  padding: 0 0 3px;
+  font-size: var(--size-label);
+  line-height: 14px;
+}
+
+/* `第三方模型` 段的一家：行高 24、左右 16：16px 图标 + 8 + 名字（13）…… 右端 [键 12 开关] */
+.tray__cap {
   display: flex;
   align-items: center;
-  gap: var(--space-sm);
+  gap: var(--space-xs);
+  box-sizing: border-box;
   height: 24px;
+  padding: 0 var(--space-md);
+}
+
+.tray__cap-title {
   white-space: nowrap;
 }
 
-/* 失败的灰面板（NoticePanel scope="section"）在能力行下当场展开：左右外距 10、上 8 下 2（外距归这一行）。
-   确认（ui Confirm 的窄面板形态）的样子见下面「托盘里的确认」 */
-.tray__notice {
-  margin: var(--space-xs) 10px 2px;
+.tray__agent {
+  position: relative;
 }
 
-/* 托盘里的确认（Confirm 窄面板形态）贴着上一行展开，外距归零；它的系统样式走根上的 --confirm-inline-* 钩子 */
-.tray__confirm {
-  margin: 0;
-}
-
-/* 块与块之间留 8：有了用量行之后，下一块的块头不再贴着上一块的最后一行 */
 .tray__agent + .tray__agent {
   margin-top: var(--space-xs);
 }
 
-/* 分隔：1px 系统分隔色，上下 5、左右与内容同一条沿（系统菜单的分隔线不顶到边） */
+.tray__live {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* 第二行灰字：11 次要色，左沿＝名字的左沿 */
+.tray__sub {
+  margin: -3px 0 0;
+  padding: 0 var(--space-md) 3px calc(var(--space-md) * 2 + var(--space-xs));
+  font-size: var(--size-label);
+  line-height: 14px;
+  color: var(--ink-mute);
+}
+
+/* `第三方模型` 段名下那一行（读不到状态 / 无法连接）：同状态句的字（13 次要色），最矮 24，放不下折行 */
+.tray__line {
+  display: flex;
+  align-items: center;
+  gap: var(--space-xs);
+  box-sizing: border-box;
+  min-height: 24px;
+  padding: 0 var(--space-md);
+}
+
+.tray__note {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: var(--size-caption);
+  line-height: 18px;
+  color: var(--ink-faint);
+}
+
+.tray__switch-gap {
+  flex-shrink: 0;
+  width: 34px;
+}
+
+.tray__end {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  margin-left: auto;
+  height: 24px;
+  white-space: nowrap;
+}
+
+/* 失败的灰面板：左右缩 5，同菜单项的高亮条 */
+.tray__notice {
+  margin: var(--space-xxs) var(--menu-panel-inset) 2px;
+}
+
+.tray__confirm {
+  margin: 0;
+}
+
+/* `用量` 段里块与块之间 8（下一块的块头不贴着上一块的最后一行） */
+.tray__block + .tray__block {
+  margin-top: var(--space-xs);
+}
+
+/* 分隔：1px 系统分隔色，上下 5、左右 16（原生菜单的分隔线不顶到边，总高 11） */
 .tray__rule {
   margin: 5px var(--space-md);
   border: 0;
   border-top: var(--border-row);
-}
-
-/* Claude 开着时能力行下一行的代价（DESIGN「托盘面板」：`账号里的对话暂时看不到`）：12 ink-mute，
-   左沿 16 与能力行的名字同一条，紧贴能力行 */
-.tray__cost {
-  margin: 0;
-  padding: 0 var(--space-md) var(--space-xxs);
-  font-size: var(--size-label);
-  line-height: var(--leading-label);
-  color: var(--ink-mute);
 }

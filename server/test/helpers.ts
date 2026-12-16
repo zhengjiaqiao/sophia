@@ -1,8 +1,12 @@
 import { createExecutionContext, waitOnExecutionContext } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import worker from "../src/index";
+import { WORKER_BUDGETS } from "../src/limits";
 
 export { env };
+
+/** Node 那一遍（vitest.node.config.ts，服务器版）为 true：只在两边真不一样的地方用 */
+export const onNode = (env as { TEST_RUNTIME?: string }).TEST_RUNTIME === "node";
 
 let ipSeq = 0;
 /** 每个测试用不同的 IP，避免限流计数互相干扰 */
@@ -10,22 +14,28 @@ export const freshIp = () => `10.0.${Math.floor(++ipSeq / 250)}.${(ipSeq % 250) 
 
 export const ADMIN_TOKEN = "test-admin-token";
 
-export async function call(path: string, init: RequestInit & { ip?: string } = {}): Promise<Response> {
-  const { ip, ...rest } = init;
+/** 这一边运行环境的字节预算（Worker 与服务器版不同） */
+export const budgets = () => env.BUDGETS ?? WORKER_BUDGETS;
+
+export async function call(path: string, init: RequestInit & { ip?: string; env?: Cloudflare.Env } = {}): Promise<Response> {
+  const { ip, env: e = env, ...rest } = init;
   const headers = new Headers(rest.headers);
   headers.set("CF-Connecting-IP", ip ?? freshIp());
   const ctx = createExecutionContext();
   // 测试里构造的请求没有 cf 属性（线上由 Cloudflare 填）；处理函数不读它
-  const req = new Request("https://telemetry.test" + path, { ...rest, headers }) as unknown as Request<unknown, IncomingRequestCfProperties>;
-  const res = await worker.fetch(req, env, ctx);
+  // 流式请求体：Node 要求声明 duplex，workerd 不认这个字段也不报错
+  const duplex = rest.body instanceof ReadableStream ? { duplex: "half" } : {};
+  const req = new Request("https://telemetry.test" + path, { ...rest, ...duplex, headers }) as unknown as Request<unknown, IncomingRequestCfProperties>;
+  const res = await worker.fetch(req, e, ctx);
   await waitOnExecutionContext(ctx);
   return res;
 }
 
-export const postJson = (path: string, body: unknown, ip?: string) =>
+export const postJson = (path: string, body: unknown, ip?: string, e?: Cloudflare.Env) =>
   call(path, {
     method: "POST",
     ip,
+    env: e,
     headers: { "content-type": "application/json" },
     body: typeof body === "string" ? body : JSON.stringify(body),
   });
@@ -67,10 +77,11 @@ export const b64 = (bytes: Uint8Array) => (bytes as Uint8Array & { toBase64(): s
 export const b64Len = (size: number) => 4 * Math.ceil(size / 3);
 
 /** 传截图：给字节就先转成 base64 文本；给字符串 / 流就原样发 */
-export const postShot = (body: Uint8Array | string | ReadableStream, ip?: string, contentType = "text/plain") =>
+export const postShot = (body: Uint8Array | string | ReadableStream, ip?: string, contentType = "text/plain", e?: Cloudflare.Env) =>
   call("/v1/shot", {
     method: "POST",
     ip,
+    env: e,
     headers: { "content-type": contentType },
     body: body instanceof Uint8Array ? b64(body) : body,
   });

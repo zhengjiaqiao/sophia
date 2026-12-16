@@ -21,6 +21,8 @@
 //!   重校验没被改过，挪进暂存、删记录；被改过的不移除、删记录，交还给 agent。
 //! - 删原件（`sync::delete_source_holding`）：它的副本默认一起挪进暂存（别处有同名的改成那一份的副本），
 //!   同一次撤销；不一起删的删记录、交还给 agent。订阅推断与移除来源把副本与软链同样算（`skills::links_to`）。
+//! - 「只从某个 agent 删除」把原件挪进通用仓库（#481，ADR 0005，`DeleteSourcePlan.move_to`）：副本内容不变，记录的 `source`
+//!   跟着改为挪去的那一份（`move_source`），撤销时改回；跨卷挪不了时整份复制过去再核对（`copy_whole`）。
 //! - 共用文件夹（几个 agent 的目录是同一处）里的副本：记录按路径一条，扫描按路径认，共用它的各列都是 Copied。
 use crate::fs::{entry_kind, normalize, real_path, same_real, EntryKind};
 use crate::market::treehash::{content_sha, is_ignored};
@@ -172,20 +174,25 @@ pub(crate) fn forget(store: &Store, path: &Path) -> io::Result<()> {
 /// （Windows 上建不了就跟随着复制内容）；杂项（`treehash::is_ignored`：`.git`、`.DS_Store`、
 /// `__pycache__`…）不带
 fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
+    copy_tree_as(from, to, false)
+}
+
+/// 同 `copy_tree`；`whole` 为真时杂项也带上（原件搬家，见 `copy_whole`）
+fn copy_tree_as(from: &Path, to: &Path, whole: bool) -> io::Result<()> {
     std::fs::create_dir(to)?;
     for entry in std::fs::read_dir(from)? {
         let entry = entry?;
         let name = entry.file_name();
-        if is_ignored(&name.to_string_lossy()) {
+        if !whole && is_ignored(&name.to_string_lossy()) {
             continue;
         }
         let src = entry.path();
         let dst = to.join(&name);
         let ty = entry.file_type()?;
         if ty.is_symlink() {
-            copy_link(&src, &dst)?;
+            copy_link(&src, &dst, whole)?;
         } else if ty.is_dir() {
-            copy_tree(&src, &dst)?;
+            copy_tree_as(&src, &dst, whole)?;
         } else if ty.is_file() {
             std::fs::copy(&src, &dst)?;
         }
@@ -195,14 +202,14 @@ fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
 }
 
 #[cfg(unix)]
-fn copy_link(src: &Path, dst: &Path) -> io::Result<()> {
+fn copy_link(src: &Path, dst: &Path, _whole: bool) -> io::Result<()> {
     std::os::unix::fs::symlink(std::fs::read_link(src)?, dst)
 }
 
 #[cfg(windows)]
-fn copy_link(src: &Path, dst: &Path) -> io::Result<()> {
+fn copy_link(src: &Path, dst: &Path, whole: bool) -> io::Result<()> {
     if src.is_dir() {
-        copy_tree(src, dst)
+        copy_tree_as(src, dst, whole)
     } else if src.is_file() {
         std::fs::copy(src, dst).map(|_| ())
     } else {
@@ -237,12 +244,22 @@ fn stage(source: &Path, dest: &Path) -> Result<PathBuf, CopyFail> {
 /// 用不着了由 `sweep_held` 移进废纸篓
 pub(crate) const HELD_PREFIX: &str = ".sophia-held-";
 
+/// 副本旁边暂存的那份（`HELD_PREFIX`）的时间戳与原处（同一目录下去掉前缀的名字）；不是暂存名为 None
+pub(crate) fn held_parts(item: &Path) -> Option<(u128, PathBuf)> {
+    let (stamp, name) = item
+        .file_name()?
+        .to_str()?
+        .strip_prefix(HELD_PREFIX)?
+        .split_once('-')?;
+    Some((stamp.parse().ok()?, item.parent()?.join(name)))
+}
+
 /// 把 `dest` 这份副本挪到它旁边暂存（`HELD_PREFIX`），返回暂存处。先重校验仍是真实文件夹
 fn hold_beside(dest: &Path) -> io::Result<PathBuf> {
     if entry_kind(dest) != EntryKind::Dir {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            crate::t!("skills.sync.holdNotDir"),
+            "refusing to hold copy: not a real directory",
         ));
     }
     let parent = dest.parent().unwrap_or(Path::new("."));
@@ -270,6 +287,138 @@ fn discard(path: &Path) {
     }
 }
 
+/// 原件跨卷搬家的复制一步（「只从某个 agent 删除」挪原件、改名报跨卷时，ADR 0005）：整份复制到 `to` 旁边的临时名
+/// （`.sophia-copy-<纳秒>-<名字>`，以点开头，扫描与各 agent 都不看），核对两边一样之后一次改名到 `to`——
+/// 不留半份被别的 agent 读到。与放副本不同，杂项也带上（搬的是原件本身，`.git` 之类不能丢），
+/// 尽量保留权限位与修改时间。核对：每一项的相对路径、类别、文件大小、权限位相同，内容指纹（`content_sha`）也相同。
+/// 复制、核对或改名没过就删掉临时那一份（刚建的，删它碰不到别的），原件不动。`to` 须不存在
+pub(crate) fn copy_whole(from: &Path, to: &Path) -> io::Result<()> {
+    copy_whole_by(from, to, &|a, b| {
+        Ok(listing(a)? == listing(b)? && content_sha(a)? == content_sha(b)?)
+    })
+}
+
+/// 同 `copy_whole`，核对这一步可替换（测试模拟核对不过）
+pub(crate) fn copy_whole_by(
+    from: &Path,
+    to: &Path,
+    verify: &dyn Fn(&Path, &Path) -> io::Result<bool>,
+) -> io::Result<()> {
+    if entry_kind(to) != EntryKind::Missing {
+        return Err(io::Error::from(io::ErrorKind::AlreadyExists));
+    }
+    let parent = to.parent().unwrap_or(Path::new("."));
+    let name = to
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or_default();
+    let tmp = parent.join(format!(".sophia-copy-{stamp}-{name}"));
+    let done = copy_tree_as(from, &tmp, true)
+        .map(|()| keep_times(from, &tmp))
+        .and_then(|()| verify(from, &tmp))
+        .and_then(|same| {
+            if same {
+                std::fs::rename(&tmp, to)
+            } else {
+                // 只进日志与内部错误上报的诊断原文，用英文
+                Err(io::Error::other("copy does not match the original"))
+            }
+        });
+    if done.is_err() {
+        discard(&tmp);
+    }
+    done
+}
+
+/// 把 `from` 里每一项的修改时间照搬到 `to` 里同一处（尽力而为：设不上不算失败；文件夹最后设，
+/// 里面的写入会改它）。权限位由 `std::fs::copy` 带上，文件夹的另设
+fn keep_times(from: &Path, to: &Path) {
+    fn walk(from: &Path, to: &Path) {
+        if let Ok(rd) = std::fs::read_dir(from) {
+            for entry in rd.flatten() {
+                let Ok(ty) = entry.file_type() else { continue };
+                let dst = to.join(entry.file_name());
+                if ty.is_dir() {
+                    walk(&entry.path(), &dst);
+                } else if ty.is_file() {
+                    stamp(&entry.path(), &dst);
+                }
+            }
+        }
+        stamp(from, to);
+    }
+    fn stamp(from: &Path, to: &Path) {
+        let Ok(meta) = std::fs::metadata(from) else {
+            return;
+        };
+        if meta.is_dir() {
+            let _ = std::fs::set_permissions(to, meta.permissions());
+        }
+        if let (Ok(modified), Ok(file)) = (meta.modified(), std::fs::File::open(to)) {
+            let _ = file.set_modified(modified);
+        }
+    }
+    walk(from, to);
+}
+
+/// 文件夹里复制得过去的每一项（递归，不跟随软链）：相对路径、类别（文件夹 0 / 文件 1 / 软链 2）、
+/// 文件大小、权限位（软链不比），按路径排好。其余（FIFO、套接字、设备）不复制，也不列
+fn listing(dir: &Path) -> io::Result<Vec<(PathBuf, u8, u64, u32)>> {
+    fn walk(root: &Path, dir: &Path, out: &mut Vec<(PathBuf, u8, u64, u32)>) -> io::Result<()> {
+        for entry in std::fs::read_dir(dir)? {
+            let entry = entry?;
+            let path = entry.path();
+            let rel = path.strip_prefix(root).unwrap_or(&path).to_path_buf();
+            let ty = entry.file_type()?;
+            if ty.is_symlink() {
+                out.push((rel, 2, 0, 0));
+            } else if ty.is_dir() {
+                out.push((rel, 0, 0, mode(&entry.metadata()?)));
+                walk(root, &path, out)?;
+            } else if ty.is_file() {
+                let meta = entry.metadata()?;
+                out.push((rel, 1, meta.len(), mode(&meta)));
+            }
+        }
+        Ok(())
+    }
+    let mut out = Vec::new();
+    walk(dir, dir, &mut out)?;
+    out.sort();
+    Ok(out)
+}
+
+/// 权限位：Unix 取 mode 的低 12 位，别的系统只看只读与否
+fn mode(meta: &std::fs::Metadata) -> u32 {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        meta.permissions().mode() & 0o7777
+    }
+    #[cfg(not(unix))]
+    {
+        u32::from(meta.permissions().readonly())
+    }
+}
+
+/// 原件挪了地方（「只从某个 agent 删除」把原件挪进通用仓库，ADR 0005；撤销时挪回）：`path` 这份副本的记录改为对应 `to`。
+/// 内容没变，指纹不动。没有这条记录时什么都不改，返回 false
+pub(crate) fn move_source(store: &Store, path: &Path, to: &Path) -> io::Result<bool> {
+    let k = key(path);
+    edit(store, |records| {
+        let mut hit = false;
+        for r in records.iter_mut().filter(|r| key(&r.path) == k) {
+            r.source = to.to_path_buf();
+            hit = true;
+        }
+        hit
+    })
+}
+
 /// 给 `dest` 放一份 `source` 的副本并记下。`dest` 已有任何东西（文件夹、链接、断链）都不动；
 /// 目标目录由调用方先建好（`sync::execute` 与建链同一步）。记不进记录就把刚放的副本删掉：
 /// 没有记录的副本会被当成 agent 自己的，宁可这一格没做成
@@ -280,7 +429,10 @@ pub(crate) fn place(
     store: &Store,
 ) -> Result<(), CopyFail> {
     if entry_kind(dest) != EntryKind::Missing {
-        return Err(CopyFail::Reason(crate::t!("skills.sync.spotTaken")));
+        return Err(CopyFail::Reason(crate::sync::taken_reason(
+            dest,
+            crate::sync::TakenWhere::Here,
+        )));
     }
     // 原件是真实文件夹（外部位置的原件路径已是解析后的真实路径）；不在了就不放。
     // 这里有意用跟随软链的 `is_dir()`：问的是原件的内容在不在，原件位置里的条目本身可以是链到别处的
@@ -314,7 +466,7 @@ pub(crate) fn place(
         return Err(io_err("record-copy", dest)(e));
     }
     log::info!(
-        "放了一份副本：{}",
+        "placed a copy: {}",
         crate::redact::redact(&dest.display().to_string())
     );
     Ok(())
@@ -374,7 +526,7 @@ fn replace(dest: &Path, to: Option<&Path>, store: &Store) -> Result<Updated, Cop
     if current != before.copy_sha {
         forget(store, dest).map_err(io_err("record-copy", dest))?;
         log::info!(
-            "副本被改过，不再管理：{}",
+            "copy was modified, no longer managed: {}",
             crate::redact::redact(&dest.display().to_string())
         );
         return Ok(Updated::Released);
@@ -428,7 +580,7 @@ fn replace(dest: &Path, to: Option<&Path>, store: &Store) -> Result<Updated, Cop
         return Err(io_err("record-copy", dest)(e));
     }
     log::info!(
-        "原件变了，更新了副本：{}",
+        "source changed, updated the copy: {}",
         crate::redact::redact(&dest.display().to_string())
     );
     Ok(Updated::Replaced(CopyUndo {
@@ -472,7 +624,7 @@ pub(crate) fn remove(
     if current != before.copy_sha {
         forget(store, dest).map_err(io_err("record-copy", dest))?;
         log::info!(
-            "副本被改过，不移除、不再管理：{}",
+            "copy was modified, not removed and no longer managed: {}",
             crate::redact::redact(&dest.display().to_string())
         );
         return Ok(Removed::Released);
@@ -484,7 +636,7 @@ pub(crate) fn remove(
         return Err(io_err("record-copy", dest)(e));
     }
     log::info!(
-        "移除了一份副本：{}",
+        "removed a copy: {}",
         crate::redact::redact(&dest.display().to_string())
     );
     Ok(Removed::Held(CopyUndo {
@@ -509,14 +661,17 @@ pub(crate) fn readopt(record: &CopyRecord, store: &Store) {
         }
     });
     if let Err(e) = done {
-        log::warn!("副本记录没放回：{e}");
+        log::warn!("copy records were not put back: {e}");
     }
 }
 
 /// 撤销一次移除：把暂存的副本放回原处、记录恢复。原处已被占、暂存的不在了就不动、如实上报
 pub(crate) fn restore(undo: &CopyUndo, store: &Store) -> Result<(), CopyFail> {
     if entry_kind(&undo.path) != EntryKind::Missing {
-        return Err(CopyFail::Reason(crate::t!("skills.sync.linkSpotTaken")));
+        return Err(CopyFail::Reason(crate::sync::taken_reason(
+            &undo.path,
+            crate::sync::TakenWhere::Restore,
+        )));
     }
     if entry_kind(&undo.held) != EntryKind::Dir {
         return Err(CopyFail::Reason(crate::t!("skills.sync.gone")));
@@ -622,19 +777,13 @@ pub(crate) fn sweep_held_with(
             continue;
         };
         for item in rd.flatten().map(|e| e.path()) {
-            let Some((stamp, name)) = item
-                .file_name()
-                .and_then(|n| n.to_str())
-                .and_then(|n| n.strip_prefix(HELD_PREFIX))
-                .and_then(|rest| rest.split_once('-'))
-                .and_then(|(stamp, name)| Some((stamp.parse::<u128>().ok()?, name.to_string())))
-            else {
+            let Some((stamp, orig)) = held_parts(&item) else {
                 continue;
             };
             if stamp > cutoff || entry_kind(&item) != EntryKind::Dir || keep.contains(&key(&item)) {
                 continue;
             }
-            if let Err(e) = crate::sync::release_one(&item, Some(&dir.join(&name)), trash) {
+            if let Err(e) = crate::sync::release_one(&item, Some(&orig), trash) {
                 let reason = crate::sync::io_fail("release-held-copy", &item, &e)
                     .reason_or(|| crate::t!("skills.sync.releaseHeldFailed"));
                 failed.push((item, reason));
@@ -706,7 +855,7 @@ pub fn reconcile(store: &Store) -> io::Result<Reconciled> {
         })?;
         for path in &stale {
             log::info!(
-                "副本不在了或被改过，不再管理：{}",
+                "copy is gone or was modified, no longer managed: {}",
                 crate::redact::redact(&path.display().to_string())
             );
         }
@@ -866,7 +1015,13 @@ mod tests {
                 skill: skill.into(),
                 target_id: target_id.into(),
             };
-            let actions = propose_unlinks(&sources, &targets, &[cell], &self.copies());
+            let actions = propose_unlinks(
+                &sources,
+                &targets,
+                &[cell],
+                &self.copies(),
+                crate::skills::UnlinkScope::Own,
+            );
             assert_eq!(actions.len(), 1);
             actions
         }
@@ -921,6 +1076,16 @@ mod tests {
 
     fn read(path: &Path) -> String {
         std::fs::read_to_string(path).unwrap()
+    }
+
+    /// #336：暂存副本拒绝非真实文件夹时，错误原文是英文诊断，不随界面语言变
+    #[test]
+    fn hold_beside_refusal_text_is_english() {
+        let t = TempTree::new();
+        let f = t.file(&t.root(), "f");
+        let e = hold_beside(&f).expect_err("文件不能暂存");
+        assert_eq!(e.kind(), io::ErrorKind::InvalidInput);
+        assert_eq!(e.to_string(), "refusing to hold copy: not a real directory");
     }
 
     /// 不按 agent 名单改用复制（产品负责人 2026-10-07）：曾核实读不到软链的四家照样建软链，不放副本、不记
@@ -1151,6 +1316,7 @@ mod tests {
             baseline: Some(BTreeSet::new()),
             target_baselines: Default::default(),
             last_auto: Default::default(),
+            off: BTreeSet::new(),
         };
         let mut rules = vec![rule];
         let cells = auto_link_cells(&sources, &targets, &rules);
@@ -1351,6 +1517,49 @@ mod tests {
         assert!(held_beside(&lab.home.join(".continue/skills")).is_empty());
     }
 
+    /// issue #422：「只留这份」淘汰的是 Continue 自己目录里的那一份、那里建不了链接：补上的改放副本
+    /// （走建链的同一条通道）；撤销时副本拿掉、记录删掉、原件放回
+    #[test]
+    fn 淘汰agent自己那份_建不了链接时补副本_撤销拿掉() {
+        let lab = Lab::new();
+        let own = lab.t.skill("home/.continue/skills/a");
+        std::fs::write(own.join("run.sh"), "echo mine\n").unwrap();
+        let (_, targets) = lab.discover();
+        let drop = Skill {
+            name: "a".into(),
+            path: own.clone(),
+            description: None,
+        };
+        let plan = skills::plan_keep(&drop, &lab.original("a"), &targets, &lab.copies());
+        assert!(plan.adopt.is_some(), "{plan:?}");
+
+        let hold = lab.store.held_dir();
+        let (report, undo) = sync::delete_source_holding_by(
+            &plan,
+            Some(&hold),
+            Some(&lab.store),
+            false,
+            &sync::trash,
+            &unsupported,
+            &|from: &Path, to: &Path| std::fs::rename(from, to),
+        );
+        let last = report.entries.last().unwrap();
+        assert_eq!(last.action.kind, ActionKind::PlaceCopy, "{report:?}");
+        assert_eq!(last.outcome, Outcome::Created);
+        assert_eq!(read(&own.join("run.sh")), "echo v1\n");
+        assert_eq!(lab.cell("a", "continue").state, CellState::Copied);
+
+        let back = sync::undo_delete(&undo.expect("挪进了暂存，给撤销"), Some(&lab.store));
+        assert!(
+            back.entries
+                .iter()
+                .all(|e| !matches!(e.outcome, Outcome::Failed(_))),
+            "{back:?}"
+        );
+        assert_eq!(read(&own.join("run.sh")), "echo mine\n");
+        assert!(lab.store.load_copies().unwrap().is_empty());
+    }
+
     /// 只删原件（计划里的副本清单清空）：副本留着、记录删掉，此后它是 Continue 自己的一行；
     /// 撤销时副本没动过，记录也回来
     #[test]
@@ -1519,17 +1728,18 @@ mod tests {
             .clone();
         let team = lab.t.skill("team/b");
         let target = Target {
+            reads: Vec::new(),
             id: "project:p::continue".into(),
             label: "Continue".into(),
             path: lab.home.join(".continue/skills"),
             scope: TargetScope::Project {
                 project: lab.home.clone(),
                 harness_id: "continue".into(),
-                project_label: None,
             },
             exists: true,
             linked_whole_to: Some(team.parent().unwrap().display().to_string()),
             readers: Vec::new(),
+            user_columns: Vec::new(),
         };
         let cell = CellRef {
             source_id: universal.id.clone(),
@@ -1569,7 +1779,8 @@ mod tests {
         );
         assert_eq!(
             taken.entries[0].outcome,
-            Outcome::Failed(crate::t!("skills.sync.spotTaken"))
+            Outcome::Failed(crate::t!("skills.sync.taken.file")),
+            "说出那里是一个同名的文件（#633）"
         );
         assert_eq!(read(&lab.copy("a")), "someone else's");
         assert!(lab.store.load_copies().unwrap().is_empty());
@@ -1875,17 +2086,18 @@ mod tests {
         let dir = project.join(".continue/skills");
         lab.t.link(&dir, &universal.path);
         let target = Target {
+            reads: Vec::new(),
             id: "project:p::continue".into(),
             label: "Continue".into(),
             path: dir.clone(),
             scope: TargetScope::Project {
                 project: project.clone(),
                 harness_id: "continue".into(),
-                project_label: None,
             },
             exists: true,
             linked_whole_to: Some(universal.id.clone()),
             readers: Vec::new(),
+            user_columns: Vec::new(),
         };
 
         let report = skills::split_whole_link(&target, &universal, Some(&lab.store));
@@ -1928,5 +2140,104 @@ mod tests {
             content_sha(&copy).unwrap(),
             content_sha(&lab.original("a")).unwrap()
         );
+    }
+
+    /// 只从 Claude Code 删除（#481，ADR 0005）：Claude Code 目录里的原件 b 有一份 Sophia 给 Continue 放的副本（那里建不了链接），
+    /// 原件挪进通用仓库，副本记录跟着改为对应通用仓库那一份，Continue 那一格照旧是副本；撤销时改回
+    #[test]
+    fn 只从这里删_原件挪进通用仓库_副本记录跟着改() {
+        let lab = Lab::new();
+        let b = lab.t.skill("home/.claude/skills/b");
+        let (sources, targets) = lab.discover();
+        let claude_dir = lab.home.join(".claude/skills");
+        let source = sources.iter().find(|s| s.path == claude_dir).unwrap();
+        let cell = CellRef {
+            source_id: source.id.clone(),
+            skill: "b".into(),
+            target_id: "continue".into(),
+        };
+        let actions = propose_links(&sources, &targets, &[cell]);
+        sync::execute_with(
+            &actions,
+            false,
+            LinkStyle::Absolute,
+            Some(&lab.store),
+            &unsupported,
+        );
+        assert_eq!(lab.store.load_copies().unwrap()[0].source, b);
+
+        let (sources, targets) = lab.discover();
+        let claude = targets.iter().find(|t| t.id == "claude-code").unwrap();
+        let skill = sources
+            .iter()
+            .flat_map(|s| &s.skills)
+            .find(|k| k.path == b)
+            .unwrap();
+        let cell =
+            skills::plan_delete_cell(skill, claude, &sources, &targets, &lab.home, &lab.copies())
+                .unwrap();
+        assert_eq!(cell.reasons.link_here, vec!["continue".to_string()]);
+        let plan = cell.only.expect("能只从 Claude Code 删除");
+        let moved = lab.original("b");
+        assert_eq!(plan.move_to.as_ref(), Some(&moved), "{plan:?}");
+        assert_eq!(plan.copies, vec![lab.copy("b")]);
+        assert!(plan.needs_confirm());
+
+        // 通用仓库开着「以后新出现的自动添加」（Claude Code、Continue）：挪进去的这一个对规则不是新出现的
+        let mut settings = lab.store.load_settings().unwrap();
+        settings.auto_links.push(AutoLink {
+            source: lab.home.join(".agents/skills"),
+            targets: vec!["claude-code".into(), "continue".into()],
+            target_excluded: Default::default(),
+            baseline: Some(["a".to_string()].into_iter().collect()),
+            target_baselines: [("continue".to_string(), BTreeSet::new())]
+                .into_iter()
+                .collect(),
+            last_auto: Default::default(),
+            off: BTreeSet::new(),
+        });
+        lab.store.save_settings(&settings).unwrap();
+        let rule = |store: &Store| store.load_settings().unwrap().auto_links[0].clone();
+
+        let hold = lab.store.held_dir();
+        let (report, undo) = sync::delete_source_as(&plan, Some(&hold), Some(&lab.store), true);
+        assert!(
+            rule(&lab.store).baseline.unwrap().contains("b"),
+            "记进规则的 baseline"
+        );
+        assert!(rule(&lab.store).target_baselines["continue"].contains("b"));
+        assert!(
+            report
+                .entries
+                .iter()
+                .all(|e| !matches!(e.outcome, Outcome::Failed(_))),
+            "{report:?}"
+        );
+        assert_eq!(entry_kind(&b), EntryKind::Missing);
+        assert_eq!(lab.store.load_copies().unwrap()[0].source, moved);
+        assert_eq!(lab.cell("b", "continue").state, CellState::Copied);
+        assert_eq!(
+            read(&lab.copy("b").join("SKILL.md")),
+            read(&moved.join("SKILL.md"))
+        );
+
+        let back = sync::undo_delete(&undo.expect("挪进通用仓库，给撤销"), Some(&lab.store));
+        assert!(
+            back.entries
+                .iter()
+                .all(|e| !matches!(e.outcome, Outcome::Failed(_))),
+            "{back:?}"
+        );
+        assert_eq!(entry_kind(&b), EntryKind::Dir);
+        assert_eq!(lab.store.load_copies().unwrap()[0].source, b);
+        assert!(
+            !rule(&lab.store).baseline.unwrap().contains("b"),
+            "撤销一并拿掉"
+        );
+        assert!(
+            rule(&lab.store).baseline.unwrap().contains("a"),
+            "原有的不动"
+        );
+        assert!(!rule(&lab.store).target_baselines["continue"].contains("b"));
     }
 }

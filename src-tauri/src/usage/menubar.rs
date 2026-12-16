@@ -13,7 +13,7 @@ use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{AnyThread, MainThreadMarker};
 use objc2_app_kit::{
-    NSAttributedStringNSStringDrawing, NSColor, NSCompositingOperation, NSFont,
+    NSAttributedStringNSStringDrawing, NSBezierPath, NSColor, NSCompositingOperation, NSFont,
     NSFontAttributeName, NSFontWeightMedium, NSForegroundColorAttributeName, NSImage,
 };
 use objc2_foundation::{
@@ -27,8 +27,12 @@ use sophia_core::usage::{AgentId, StackedSize};
 const HEIGHT: f64 = 22.0;
 /// Sophia 图标边长：与 `tray-icon` 自己设图标时的 18pt 一致，开关菜单栏数字时图标大小不变
 const APP_ICON: f64 = 18.0;
-/// agent 标志边长
+/// agent 标志（与提供商的首字母方块）边长
 const GLYPH: f64 = 12.0;
+/// 首字母方块的边宽、圆角、字号（画板第 14 版菜单栏小样：12 方、字 8）
+const MARK_LINE: f64 = 1.0;
+const MARK_RADIUS: f64 = 3.0;
+const MARK_PT: f64 = 8.0;
 /// 相邻两段（图标与第一个 agent、agent 与 agent）之间
 const SEGMENT_GAP: f64 = 6.0;
 /// agent 标志与它的数字之间
@@ -69,7 +73,7 @@ fn image_from(bytes: &'static [u8]) -> Option<Retained<NSImage>> {
 }
 
 /// agent 标志：与 `src/ui/AgentIcon.tsx` 同一份路径（`tests/agent-glyphs.test.ts` 核对）。
-/// SVG 要 macOS 14 起才读得出来，读不出就画名字首字母。提供商还没有标志素材（#326），一律画首字母
+/// SVG 要 macOS 14 起才读得出来，读不出就画首字母方块。提供商一律画首字母方块：界面里的提供商标志（#347，`src/ui/brandMarks.ts`）还没在这里存 SVG，用量页也照旧首字母
 fn glyph(seg: &MenuBarSegment) -> Option<Retained<NSImage>> {
     match seg.key.agent()? {
         AgentId::ClaudeCode => image_from(include_bytes!("../../icons/agents/claude-code.svg")),
@@ -77,17 +81,39 @@ fn glyph(seg: &MenuBarSegment) -> Option<Retained<NSImage>> {
     }
 }
 
+/// 首字母方块里的字：agent 是固定的一个字母（Claude、Codex 首字母撞了，Codex 取 X）；提供商同用量页卡头的
+/// `AgentIcon` 降级（`agentInitial`）：名字的第一个字、转大写，名字为空用问号
 fn initial(seg: &MenuBarSegment) -> String {
     match seg.key.agent() {
         Some(AgentId::ClaudeCode) => "C".into(),
         Some(AgentId::Codex) => "X".into(),
         None => seg
-            .brand
+            .name
+            .trim()
             .chars()
             .next()
-            .map(|c| c.to_uppercase().collect())
-            .unwrap_or_default(),
+            .map_or_else(|| "?".into(), |c| c.to_uppercase().collect()),
     }
+}
+
+/// 首字母方块（同 `AgentIcon` 降级的 `ss-mark__box`，按 12pt 缩小）：1pt 边、3pt 圆角，字 8pt 居中
+fn draw_initial(seg: &MenuBarSegment, rect: NSRect, alpha: f64) {
+    let inset = MARK_LINE / 2.0;
+    let edge = NSRect::new(
+        NSPoint::new(rect.origin.x + inset, rect.origin.y + inset),
+        NSSize::new(rect.size.width - MARK_LINE, rect.size.height - MARK_LINE),
+    );
+    let path =
+        NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(edge, MARK_RADIUS, MARK_RADIUS);
+    path.setLineWidth(MARK_LINE);
+    NSColor::colorWithWhite_alpha(0.0, alpha).set();
+    path.stroke();
+    let t = text(&initial(seg), MARK_PT, alpha);
+    let sz = t.size();
+    t.drawAtPoint(NSPoint::new(
+        rect.origin.x + (rect.size.width - sz.width) / 2.0,
+        rect.origin.y + (rect.size.height - sz.height) / 2.0,
+    ));
 }
 
 /// 一段数字占多宽（多行取最宽的一行）
@@ -131,14 +157,7 @@ pub fn draw(app_icon: &NSImage, segments: &[MenuBarSegment]) -> Retained<NSImage
                 NSCompositingOperation::SourceOver,
                 alpha,
             ),
-            None => {
-                let t = text(&initial(seg), 10.0, alpha);
-                let sz = t.size();
-                t.drawAtPoint(NSPoint::new(
-                    x + (GLYPH - sz.width) / 2.0,
-                    (HEIGHT - sz.height) / 2.0,
-                ));
-            }
+            None => draw_initial(seg, rect, alpha),
         }
         x += GLYPH + GLYPH_GAP;
         match seg.lines.as_slice() {

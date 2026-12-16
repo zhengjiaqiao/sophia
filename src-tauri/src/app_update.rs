@@ -1,6 +1,7 @@
 //! Sophia 自己的更新（DESIGN「设置 › 检查更新」）：查清单、下载并安装在这里调更新插件
 //! （原来前端直接调插件的 JS 接口，出错只拿得到一句英文），出错按 `net_kind` 分四类交给前端，
-//! 由前端按「检查更新」「下载更新」两个场景出主句与出口（issue #253）。装完重启仍由前端调 process 插件。
+//! 由前端按「检查更新」「下载更新」两个场景出主句与出口（issue #253）；装这一步不联网，另按本机原因分（`install_failed`，issue #411）。
+//! 装完重启仍由前端调 process 插件。
 //! 错误走命令错误的老约定 `[类] 一句\n[detail] 原文`（一句界面不用，主句由前端按类出）。
 //! 查清单与下载都按线路逐个试（GitHub → 国内线路，issue #262）：插件自己的多地址只管查清单、下载失败不换，
 //! 所以这里一条线路建一个更新器。验签仍是插件做，签名里要写着版本号（`tauri.conf.json` 的 `requireSignedVersion`）。
@@ -249,7 +250,7 @@ pub async fn app_update_install(
     })
     .await
     .map_err(|p| p.command_error("could not download the update on any line"))?;
-    update.install(bytes).map_err(|e| failed(&e))
+    update.install(bytes).map_err(|e| install_failed(&e))
 }
 
 /// 一条线路上的失败：原文前面写明是哪个地址（「!」里看得出是哪条线路、哪一步）
@@ -265,9 +266,24 @@ fn on_line(url: &Url, error: &tauri_plugin_updater::Error) -> NetProblem {
     }
 }
 
-/// 命令错误：插件原话一句 + 分类与整条原文
-fn failed(error: &tauri_plugin_updater::Error) -> String {
-    problem(error).command_error(&sophia_core::redact::redact(&error.to_string()))
+/// 装这一步（下载、验签之后把新版换上去）的命令错误：不联网，不按网络四类分，按本机原因分
+/// 没有权限 / 磁盘已满 / 别的（#192、#224，issue #411）。插件挪不动旧应用、管理员授权又没给时报
+/// `PermissionDenied` + `Failed to move the new app into place`，句子里没有 permission 字样，按种类认
+fn install_failed(error: &tauri_plugin_updater::Error) -> String {
+    use sophia_core::atomicfile::{write_failure, WriteFailure};
+    let code = match error {
+        tauri_plugin_updater::Error::Io(io) => match write_failure(io) {
+            WriteFailure::NoPermission => "no_permission",
+            WriteFailure::DiskFull => "disk_full",
+            _ => "other",
+        },
+        _ => "other",
+    };
+    net_kind::command_error(
+        code,
+        "could not put the new app in place",
+        &sophia_core::redact::redact(&net_kind::chain_parts(error).join(": ")),
+    )
 }
 
 /// 更新插件的一个错误 → 哪一类 + 原文（整条源错误链，去隐私）
@@ -323,6 +339,38 @@ mod tests {
         assert_eq!(problem(&e).kind, NetKind::Unreachable);
         // 清单读回来了但不对（或全部地址都回了非 2xx）：别的
         assert_eq!(problem(&E::ReleaseNotFound).kind, NetKind::Other);
+    }
+
+    #[test]
+    fn install_failures_are_local_causes_not_network() {
+        use std::io::{Error as IoError, ErrorKind};
+        let head = |e: E| {
+            install_failed(&e)
+                .lines()
+                .next()
+                .unwrap_or_default()
+                .to_string()
+        };
+        // 插件挪不动旧应用、管理员授权又没给时的原话（tauri-plugin-updater 2.12 updater.rs，#224）
+        let refused = E::Io(IoError::new(
+            ErrorKind::PermissionDenied,
+            "Failed to move the new app into place",
+        ));
+        assert!(head(refused).starts_with("[no_permission] "));
+        assert!(head(E::Io(IoError::from_raw_os_error(13))).starts_with("[no_permission] "));
+        assert!(head(E::Io(IoError::from_raw_os_error(1))).starts_with("[no_permission] "));
+        assert!(head(E::Io(IoError::from_raw_os_error(28))).starts_with("[disk_full] "));
+        // 装这一步不联网：连接类的 io 错误也不说成网络问题
+        let reset = E::Io(IoError::from(ErrorKind::ConnectionReset));
+        assert!(head(reset).starts_with("[other] "));
+        // 原文进 [detail]
+        let refused = E::Io(IoError::new(
+            ErrorKind::PermissionDenied,
+            "Failed to move the new app into place",
+        ));
+        assert!(
+            install_failed(&refused).ends_with("\n[detail] Failed to move the new app into place")
+        );
     }
 
     #[test]

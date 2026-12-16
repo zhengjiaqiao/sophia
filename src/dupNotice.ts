@@ -1,7 +1,8 @@
 /// 同名原件的提示条（2026-09-30 产品负责人：「当同一个位置，出来两个 skill 的时候……顶部是不是也需要出现那种可关闭的提示条」）。
 ///
 /// 同一个位置里同名的几份原件，agent 的目录里只能放一份，另几份用不上（格子是 ⊘）。处理在这一行的抽屉里
-/// （`只留这份`），入口藏得深：表格上方出一条能关的提示条（同「有新版本」），`只看这些` 筛出这些行。
+/// （`只留这份`），入口藏得深：表格上方出一条提示条，`只看这些` 筛出这些行。它是冲突类：左端「!」（红色三角）、
+/// 能关（2026-10-12 #513），排在失效链接之后、有新版本之前。
 /// 没有「全部处理」——每一个都要人决定留哪份。关掉＝这一批不再提示；之后又出现新的同名才再出一次。
 /// 纯逻辑，页面（SkillsTab）接状态与持久化。
 import { shortDate } from "./dateText.ts";
@@ -93,10 +94,11 @@ export const inAgentsStore = (skillPath: string) =>
 ///   用户看不出该留哪份——旧版本的文件夹多半随应用更新被清掉，留新的更稳）
 /// - 不一样：留改得最近的那份
 /// - 时间读不到、或最近的不止一份时不推荐；读数还没齐时不推荐（不先猜一个再换）
+/// `reason` 进行上 `推荐保留` 的提示框（自成一句）；`why` 接在抽屉那段话的 `推荐留X那份：` 后面（短句）
 export function recommendKeep(
   copies: ReadonlyArray<DupCopy>,
   now: Date = new Date(),
-): { key: string; reason: string } | null {
+): { key: string; reason: string; why: string } | null {
   if (copies.length < 2 || copies.some((c) => c.info === undefined)) return null;
   const infos = copies.map((c) => c.info!);
   const two = copies.length === 2;
@@ -108,6 +110,7 @@ export function recommendKeep(
       return {
         key: store[0].key,
         reason: t(two ? "skills.advice.sameStoreTwo" : "skills.advice.sameStoreMany"),
+        why: t("skills.dup.why.store"),
       };
     return newest
       ? {
@@ -115,6 +118,7 @@ export function recommendKeep(
           reason: t(two ? "skills.advice.sameNewerTwo" : "skills.advice.sameNewerMany", {
             date: shortDate(newest.at, now),
           }),
+          why: t("skills.dup.why.newer", { date: shortDate(newest.at, now) }),
         }
       : null;
   }
@@ -124,6 +128,7 @@ export function recommendKeep(
         reason: t(two ? "skills.advice.differentNewestTwo" : "skills.advice.differentNewestMany", {
           date: shortDate(newest.at, now),
         }),
+        why: t("skills.dup.why.newest"),
       }
     : null;
 }

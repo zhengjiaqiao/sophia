@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import {
   netFailureText,
   netProblemOf,
+  updateProblemOf,
   skillDownloadFailure,
   websiteDownloadUrl,
 } from "../src/netFailure.ts";
@@ -56,6 +57,36 @@ test("抛出来的值：后端 `[类] 一句\\n[detail] 原文` 认出类与原�
   assert.deepEqual(netProblemOf("boom"), { kind: "other", detail: "boom" });
   assert.deepEqual(netProblemOf(new Error("boom")), { kind: "other", detail: "boom" });
   assert.equal(netProblemOf("[constructor] x\n[detail] y").kind, "other");
+});
+
+test("装这一步：没有权限、磁盘已满不是网络问题，各一句主句、给「再试一次」（#192、#224，issue #411）", () => {
+  assert.deepEqual(netFailureText("downloadUpdate", "noPermission"), {
+    message: "安装失败，没有权限替换 Sophia",
+    retry: "plain",
+  });
+  assert.deepEqual(netFailureText("downloadUpdate", "diskFull"), {
+    message: "安装失败，磁盘已满",
+    retry: "plain",
+  });
+  assert.deepEqual(
+    updateProblemOf(
+      "[no_permission] could not put the new app in place\n[detail] Failed to move the new app into place",
+    ),
+    { kind: "noPermission", detail: "Failed to move the new app into place" },
+  );
+  assert.deepEqual(
+    updateProblemOf("[disk_full] x\n[detail] No space left on device (os error 28)"),
+    {
+      kind: "diskFull",
+      detail: "No space left on device (os error 28)",
+    },
+  );
+  // 网络四类照旧
+  assert.deepEqual(updateProblemOf("[timeout] x\n[detail] operation timed out"), {
+    kind: "timeout",
+    detail: "operation timed out",
+  });
+  assert.deepEqual(updateProblemOf("boom"), { kind: "other", detail: "boom" });
 });
 
 test("下载 skill：网络三类换成场景主句并给「开着代理再试一次」，别的照后端那一句", () => {

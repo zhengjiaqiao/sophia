@@ -16,9 +16,13 @@ import { motionMs } from "./motion.ts";
 /// - 页面头＝`PageHead`：`←`（图标键 28）+ 10 + 页面名（`title` 20 / 700，原样），右端页面动作（`+ 来源`）
 /// - 可选贴底一行（`footer`）：高 60、上 1px `hairline`、`face` 底、横贯机面，主动作右对齐到内容右沿 776；
 ///   内容区在它上面滚动（添加来源页的 `添加 N 个来源`）
-/// - 焦点：打开时落在**页面名**上（读屏先读页面名；只供程序放焦点的落点，`tabIndex={-1}`、不画框），
-///   返回时还给进来之前拿着焦点的那颗键（`管理来源`）
-/// - 有贴底行时根上带 `data-footer`：壳据它把右下那一叠提示抬到贴底行上面（`:has([data-footer])`），
+/// - 焦点：打开时落在**页面名**上（读屏先读页面名；只供程序放焦点的落点，`tabIndex={-1}`、不画框）；
+///   进页第一件事就是往一个框里输入的页（从链接安装、从配置安装，#644）给 `initialFocus`，落在那个框里，
+///   返回时还给进来之前拿着焦点的那颗键（`管理来源`）；鼠标点进来时进页前的焦点多半是 `body`
+///   （WebKit 点按钮不给焦点），这时还给 `returnFocus` 给的入口键；`returnFirst` 时先还给入口键（发现页装完整叠收起：
+///   进页前那颗 `安装` 会变成 `✓ 已安装`，改还给那张卡）。还焦点在下层解除 inert 之后、这一页卸载时做，
+///   调用方的 `onClose` 里同步 `focus()` 不生效（那时下层还 inert）
+/// - 有贴底行时根上带 `data-footer`：壳据它把底部居中那一叠提示抬到贴底行上面（`:has([data-footer])`），
 ///   不认组件的内部类
 /// - 返回：`←`、Esc、菜单「返回」（⌘[）是同一条路。`←` 与 Esc 由这里接（浮层、确认框在捕获阶段先接走自己的 Esc，
 ///   输入框里的 Esc 归输入框；`escape={false}` 时这一页暂不接，比如移除确认开着）；菜单总线归页面：
@@ -57,6 +61,25 @@ export function holdInert(target: InertTarget): () => void {
   };
 }
 
+/// 能放焦点的最小接口（真 DOM 元素满足；测试用假对象）
+export interface FocusTarget {
+  readonly isConnected: boolean;
+}
+
+/// 返回时焦点还给谁：进页前那颗键还在页面上就还给它；没有、是 `body`（鼠标点进来）或已卸掉时，
+/// 还给调用方的入口键（`returnFocus`）；入口键也不在页面上就不动焦点。`entryFirst` 时入口键在页面上就先还给它
+export function focusBackTo<T extends FocusTarget>(
+  before: T | null,
+  body: unknown,
+  returnFocus?: () => T | null,
+  entryFirst = false,
+): T | null {
+  const entry = returnFocus?.() ?? null;
+  if (entryFirst && entry && entry.isConnected) return entry;
+  if (before && before !== body && before.isConnected) return before;
+  return entry && entry.isConnected ? entry : null;
+}
+
 export interface PushedPageState {
   /// 正在滑回（点了返回、还没播完）
   leaving: boolean;
@@ -71,24 +94,34 @@ export function usePushedPage(onClose: () => void): PushedPageState {
   const done = useRef(onClose);
   done.current = onClose;
   const left = useRef(false);
-  useEffect(
-    () => () => {
+  const finish = useCallback(() => {
+    timer.current = setTimeout(() => {
+      timer.current = null;
+      done.current();
+    }, motionMs("--dur-push"));
+  }, []);
+  useEffect(() => {
+    // 滑回到一半被藏起来（这一页留在 `<Activity mode="hidden">` 里，#684）：计时随 effect 清掉了，再显示时接着滑回
+    if (left.current && timer.current === null) finish();
+    return () => {
       if (timer.current) clearTimeout(timer.current);
-    },
-    [],
-  );
+      timer.current = null;
+    };
+  }, [finish]);
   const leave = useCallback(() => {
     if (left.current) return;
     left.current = true;
     setLeaving(true);
-    timer.current = setTimeout(() => done.current(), motionMs("--dur-push"));
-  }, []);
+    finish();
+  }, [finish]);
   return { leaving, leave };
 }
 
 export interface PushedPageProps extends PushedPageState {
   /// 页面名，原样（`CardBox 的来源` `添加来源到 CardBox`）
   title: ReactNode;
+  /// 页面名旁的小字（`用户级` / 项目名：这一页作用的范围）：13 / 400 `ink-faint`，同块名后的计数（`count`）；不进页面名
+  aside?: ReactNode;
   /// 读屏名（这一页是一个 region）；`title` 是字符串时可以不给
   label?: string;
   /// 页面头右端的动作
@@ -99,6 +132,12 @@ export interface PushedPageProps extends PushedPageState {
   covers?: () => Element | null;
   /// 此刻 Esc 归不归这一页（移除确认开着时给 false）
   escape?: boolean;
+  /// 返回时焦点还给的入口键：进页前没有拿着焦点的键（鼠标点进来是 `body`）或那颗键已卸掉时用它
+  returnFocus?: () => HTMLElement | null;
+  /// 返回时先还给 `returnFocus`，不看进页前那颗键（那颗键返回时会被换掉，比如装完 `安装` 变成 `✓ 已安装`）
+  returnFirst?: boolean;
+  /// 进页焦点落在哪：不给落在页面名上；进页第一件事就是往框里输入的页给那个框（#644）
+  initialFocus?: () => HTMLElement | null;
   /// 页面头下的内容：铺满余下的高度，自己决定哪一块滚动
   children: ReactNode;
   /// 贴底一行（主动作，右对齐到内容右沿）；不给就没有
@@ -107,6 +146,7 @@ export interface PushedPageProps extends PushedPageState {
 
 export function PushedPage({
   title,
+  aside,
   label,
   actions,
   leaving,
@@ -114,6 +154,9 @@ export function PushedPage({
   host: findHost,
   covers,
   escape = true,
+  returnFocus,
+  returnFirst = false,
+  initialFocus,
   children,
   footer,
 }: PushedPageProps) {
@@ -123,16 +166,26 @@ export function PushedPage({
   const findHostRef = useRef(findHost);
   useLayoutEffect(() => setHost(findHostRef.current?.() ?? null), []);
 
-  // 下面那一页 inert；焦点落在页面名上，返回时还给进来之前拿着焦点的那颗键
+  // 下面那一页 inert；焦点落在页面名上，返回时（先解除 inert）还给进来之前拿着焦点的那颗键或入口键
   const coversRef = useRef(covers);
+  const returnFocusRef = useRef(returnFocus);
+  returnFocusRef.current = returnFocus;
+  const returnFirstRef = useRef(returnFirst);
+  returnFirstRef.current = returnFirst;
+  const initialFocusRef = useRef(initialFocus);
+  initialFocusRef.current = initialFocus;
   useEffect(() => {
     const under = coversRef.current?.();
     const release = under ? holdInert(under) : undefined;
     const before = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    titleRef.current?.focus({ preventScroll: true });
+    const first = initialFocusRef.current?.() ?? null;
+    if (first) first.focus({ preventScroll: true });
+    else titleRef.current?.focus({ preventScroll: true });
     return () => {
       release?.();
-      if (before && before.isConnected) before.focus({ preventScroll: true });
+      focusBackTo(before, document.body, returnFocusRef.current, returnFirstRef.current)?.focus({
+        preventScroll: true,
+      });
     };
   }, [host]);
 
@@ -156,12 +209,14 @@ export function PushedPage({
       role="region"
       aria-label={label ?? (typeof title === "string" ? title : undefined)}
       data-footer={footer ? "" : undefined}
+      data-focus-fallback=""
     >
       <PageHead
         lead={
           <span className="ss-pushed__lead">
             <IconButton icon={<IconArrowLeft />} title={t("common.back")} onClick={leave} />
             <PageTitle focusRef={titleRef}>{title}</PageTitle>
+            {aside ? <span className="ss-pushed__aside">{aside}</span> : null}
           </span>
         }
         actions={actions}

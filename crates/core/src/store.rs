@@ -1,16 +1,16 @@
-//! JSON 持久化：projects.json、settings.json、installs.json、copies.json、usage-last.json、usage-schedule.json，整文件原子写（先写 .tmp 再 rename）
+//! JSON 持久化：projects.json、settings.json、installs.json、copies.json、usage-last.json、usage-schedule.json、usage-providers.json，整文件原子写（先写 .tmp 再 rename）
 use crate::{
     claude_models::settings::ClaudeGatewaySettings,
     codex_models::settings::GatewaySettings,
     mcp::{sources::McpSubscriptions, McpAutoImportRule, McpOverview},
     model_providers::ModelProviders,
     models::{AutoLink, Source, Target},
-    subscriptions::Subscriptions,
+    subscriptions::{Subscriptions, SyncAgents},
     usage::UsageSettings,
     workbuddy_models::WorkBuddyGatewaySettings,
 };
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -78,9 +78,12 @@ pub struct Settings {
     /// 不显示名单：不在列表里显示的品牌 id（#251 起按品牌；见 `discovery::reconcile_shown`）
     pub disabled_harnesses: Vec<String>,
     /// 上次整理显示名单时已安装的品牌 id（#251 起按品牌）。不在其中的已安装品牌算新装的——
-    /// 只有它们受「显示不满 4 个才自动出现」管。旧文件没有这个字段，读成空：
-    /// 已安装的全算新装，正好按 agent 表先后留前 4 个
+    /// 只有它们受「显示不满 5 个才自动出现」管。旧文件没有这个字段，读成空：
+    /// 已安装的全算新装，正好按 agent 表先后留前 5 个
     pub known_installed: Vec<String>,
+    /// 显示名单上次按多大的上限整理过（`discovery::reconcile_shown`）：比现在的上限小时按规则补一次位（只在升级前正好显示旧上限个时补 1 个）、记成现在的上限。
+    /// 旧文件没有这个字段，读成 0：升级后第一次整理时补位（#468 上限由 4 放到 5）
+    pub shown_limit: usize,
     pub manual_sources: Vec<PathBuf>,
     pub auto_links: Vec<AutoLink>,
     pub mcp_auto_imports: Vec<McpAutoImportRule>,
@@ -90,9 +93,6 @@ pub struct Settings {
     pub claude_gateway: ClaudeGatewaySettings,
     /// WorkBuddy 那一份（#266）：只有开关。旧文件没有这一节，读成关着
     pub workbuddy_gateway: WorkBuddyGatewaySettings,
-    /// 手动项目加入 Sophia 的时间：规范化路径 → 毫秒时间戳。侧栏「最近创建」在取不到文件夹
-    /// 创建时间时用它；旧文件没有这个字段，旧项目也就没有记录（回退到文件夹修改时间）
-    pub project_added_at: BTreeMap<String, u64>,
     /// 设置「生效范围」里取消勾的项目（真实路径，见 `discovery::set_project_shown`）：不出现在筛选行、「切换项目…」浮层里，也不扫描；
     /// 已建好的链接原样留着。按 `real_path` 认同一处（见 `discovery::shown_projects`）。
     /// 文件夹暂时不在（外接盘没插）也不清掉这条，回来了仍不显示。旧文件没有这个字段，读成空：全部勾着
@@ -129,9 +129,78 @@ pub struct Settings {
     // ── 开机启动（spec 2026-10-05-keep-running R1）──
     /// 第一次打开时已经默认注册过登录项：只做一次，之后以系统为准。旧文件没有这个字段，读成没做过
     pub autostart_defaulted: bool,
+    /// #487 起 Kimi Code 与 Kimi 桌面版读的 skill 文件夹不同、用户级各一列：只装了桌面版的人，自动加到规则里原来记的
+    /// 列 id `kimi-cli` 已迁成 `kimi-desktop`（`discovery::migrate_kimi_columns`）。只做一次；旧文件没有这个字段，读成没做过
+    pub kimi_columns_split: bool,
+    /// #494 起项目里的 Trae 与 Trae CN 只有一列 `project:<路径>::trae`：自动加到规则里记的 `::trae:shared` / `::trae-cn`
+    /// 已迁成它（`discovery::migrate_trae_columns`）。只做一次；旧文件没有这个字段，读成没做过
+    pub trae_columns_merged: bool,
+    /// #632 起「生效范围」的项目自动检测也认 git 仓库根目录与项目级 MCP 配置：升级后第一次扫描时新符合的已先记进
+    /// `hidden_projects`（`discovery::baseline_widened_detection`）。只做一次。旧文件没有这个字段，读成没做过（字段级
+    /// `default`）；新装的没有 settings.json，按 `Settings::default()` 读成做过——不用打基线
+    #[serde(default)]
+    pub project_detection_widened: bool,
+    /// #638 起 skill 文件夹的自动同步默认开：升级后第一次扫描时，旧版关掉过「自动添加」的规则已记成「关」
+    /// （`subscriptions::adopt_legacy_off`）。只做一次。旧文件没有这个字段，读成没做过（字段级 `default`）；
+    /// 新装的按 `Settings::default()` 读成做过
+    #[serde(default)]
+    pub auto_sync_defaulted: bool,
+    /// 每个生效范围的自动同步往哪几家推（#640）：域 key → 目标 id（`Target.id`）。没有键＝还没定过（扫描到这个范围时定下：
+    /// 升级上来的取旧规则里选过的，其余按默认，`subscriptions::fix_default_picks`）；空＝一家都不推。旧文件没有这个字段，读成空
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub sync_agents: SyncAgents,
+    /// 配置文件页每个生效范围的自动同步往哪几家写（#646）：域 key → agent（harness id）。没有键＝还没定过（扫描到这个范围时
+    /// 定下：升级上来的取规则里记的目标，其余默认全部能选的，`mcp::sync::fix_default_picks`）；空＝一家都不写。旧文件没有，读成空
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub mcp_sync_agents: SyncAgents,
+    /// 自动同步写进各 git 仓库 `info/exclude` 的行（#638）：exclude 文件 → 行。撤链时只去掉记在这里的，
+    /// 用户自己写的同样一行不碰。旧文件没有这个字段，读成空
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub auto_excludes: BTreeMap<PathBuf, BTreeSet<String>>,
     /// 全局模型提供商名单（ADR 0003，#252）：所有 agent 共用。旧文件没有这个字段，读成空；
     /// 旧版按 agent 存的网关（`codexGateway` / `claudeGateway` 里的 `providers`）不迁移过来
     pub model_providers: ModelProviders,
+    /// 认不出的成员（以后版本加的）：原样读进、原样写回，不因本版本不认得就删掉（#356）。
+    /// 已删功能留下的旧字段读时丢掉，见 [`retired_top_level`]
+    #[serde(flatten, deserialize_with = "retired_top_level")]
+    pub extra: serde_json::Map<String, serde_json::Value>,
+    /// 按本版本的类型读不出的顶层成员名（#366），不落盘。非空＝多半是以后版本改了这一节的形状：
+    /// 这些成员按默认值用，整份当作更新版本写的，只读不写（同 `version` 更高）
+    #[serde(skip)]
+    pub unreadable: Vec<String>,
+}
+
+/// 顶层已删功能的旧字段：「看过」表 `seenIssues`、「忽略」表 `ignored`（2026-09-25 删），
+/// 按两组写的 MCP 显示名单（spec 2026-09-27-mcp-batch1 R7）
+fn retired_top_level<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<serde_json::Map<String, serde_json::Value>, D::Error> {
+    extra_without(
+        d,
+        &[
+            "seenIssues",
+            "ignored",
+            "mcpDisabledHarnesses",
+            "mcpKnownInstalled",
+        ],
+    )
+}
+
+/// 读一节里认不出的成员，丢掉本版本明知已删的旧字段 `retired`：它们不是以后版本加的，留着只是残渣
+pub(crate) fn extra_without<'de, D: serde::Deserializer<'de>>(
+    d: D,
+    retired: &[&str],
+) -> Result<serde_json::Map<String, serde_json::Value>, D::Error> {
+    let mut extra = serde_json::Map::deserialize(d)?;
+    extra.retain(|key, _| !retired.contains(&key.as_str()));
+    Ok(extra)
+}
+
+impl Settings {
+    /// 只读：更新版本的 Sophia 写的（`version` 更高，或有本版本读不懂的成员）。写回会被拒，免得拿旧版的理解盖掉新版的内容
+    pub fn read_only(&self) -> bool {
+        self.version > SETTINGS_VERSION || !self.unreadable.is_empty()
+    }
 }
 
 /// 手写而不派生：`auto_check_skill_updates` 默认是开。新加字段照原样往下补一行默认值
@@ -141,13 +210,13 @@ impl Default for Settings {
             version: SETTINGS_VERSION,
             disabled_harnesses: Vec::new(),
             known_installed: Vec::new(),
+            shown_limit: 0,
             manual_sources: Vec::new(),
             auto_links: Vec::new(),
             mcp_auto_imports: Vec::new(),
             codex_gateway: GatewaySettings::default(),
             claude_gateway: ClaudeGatewaySettings::default(),
             workbuddy_gateway: WorkBuddyGatewaySettings::default(),
-            project_added_at: BTreeMap::new(),
             hidden_projects: Vec::new(),
             subscriptions: Subscriptions::default(),
             mcp_subscriptions: McpSubscriptions::default(),
@@ -161,7 +230,16 @@ impl Default for Settings {
             auto_report: true,
             install_id: None,
             autostart_defaulted: false,
+            kimi_columns_split: false,
+            trae_columns_merged: false,
+            project_detection_widened: true,
+            auto_sync_defaulted: true,
+            sync_agents: BTreeMap::new(),
+            mcp_sync_agents: BTreeMap::new(),
+            auto_excludes: BTreeMap::new(),
             model_providers: ModelProviders::default(),
+            extra: serde_json::Map::new(),
+            unreadable: Vec::new(),
         }
     }
 }
@@ -256,9 +334,20 @@ impl Store {
         save_json(&self.dir.join("projects.json"), &projects)
     }
 
-    /// 读设置；旧文件里已删功能留下的字段（`seenIssues`、`ignored`）读时忽略
+    /// 读设置；认不出的成员原样带着（[`Settings::extra`]），已删功能留下的旧字段读时丢掉；
+    /// 某个成员的形状读不懂时不连累整份（[`parse_settings`]）
     pub fn load_settings(&self) -> io::Result<Settings> {
-        load_json(&self.dir.join("settings.json"))
+        match std::fs::read(self.dir.join("settings.json")) {
+            // 合品牌以前的老数据读时就迁（`discovery::migrate_merged_brands`）：下次写盘时落下
+            Ok(bytes) => parse_settings(&bytes)
+                .map(|mut settings| {
+                    crate::discovery::migrate_merged_brands(&mut settings);
+                    settings
+                })
+                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Settings::default()),
+            Err(e) => Err(e),
+        }
     }
 
     /// 拿 settings.json 读改写锁（见 [`SettingsGuard`]）。改设置的命令：先拿它，再读、改、写
@@ -268,7 +357,7 @@ impl Store {
     }
 
     pub fn save_settings(&self, settings: &Settings) -> io::Result<()> {
-        if settings.version > SETTINGS_VERSION {
+        if settings.read_only() {
             // 给人看的一句：命令层原样作主句（`Said`），不换成「设置保存失败」
             return Err(crate::i18n::Said(crate::t!("common.settings.tooNew"))
                 .into_io(io::ErrorKind::Unsupported));
@@ -277,24 +366,36 @@ impl Store {
         save_json(&self.dir.join("settings.json"), settings)
     }
 
-    /// 启动时修坏文件（spec S7）：settings.json、projects.json 在但读不出（截断、半截、手改坏）时，
+    /// 读的路上顺手的迁移、记录写回用它：只读的设置不写、不报错，内存里照用——读不能因写不回而失败
+    fn save_along(&self, settings: &Settings) -> io::Result<()> {
+        if settings.read_only() {
+            return Ok(());
+        }
+        self.save_settings(settings)
+    }
+
+    /// 启动时修坏文件（spec S7）：settings.json、projects.json 在但读不出（截断、半截、不是 JSON 对象）时，
     /// 改名另存为 `<文件名>.broken-<now>`（重名加 `-1`、`-2`…），之后按默认值继续。返回另存后的路径；
     /// 文件不存在、读得出都不动。只在界面进程启动时调一次；命令行形态不调（只读、不修）
     pub fn repair_if_corrupt(&self, now: u64) -> io::Result<Vec<PathBuf>> {
         let _guard = self.lock_settings();
         let mut moved = Vec::new();
-        if let Some(path) = repair_json::<Settings>(&self.dir.join("settings.json"), now)? {
+        let settings_ok = |bytes: &[u8]| parse_settings(bytes).is_ok();
+        if let Some(path) = repair_json(&self.dir.join("settings.json"), now, settings_ok)? {
             moved.push(path);
         }
-        if let Some(path) = repair_json::<Vec<PathBuf>>(&self.dir.join("projects.json"), now)? {
+        let projects_ok = |bytes: &[u8]| serde_json::from_slice::<Vec<PathBuf>>(bytes).is_ok();
+        if let Some(path) = repair_json(&self.dir.join("projects.json"), now, projects_ok)? {
             moved.push(path);
         }
         Ok(moved)
     }
 
-    /// 上一次成功的用量读数（R13）：重启后托盘先显示它，再去取新数。只存读数本身，没有账号标识
+    /// 上一次成功的用量读数（R13）：重启后托盘先显示它，再去取新数。只存读数本身，没有账号标识。
+    /// 读不懂的一份丢掉、其余照用（#608：旧版存的 Claude 桌面应用读数读到就丢）
     pub fn load_usage_readings(&self) -> io::Result<Vec<crate::usage::Reading>> {
-        load_json(&self.dir.join("usage-last.json"))
+        let ReadableReadings(readings) = load_json(&self.dir.join("usage-last.json"))?;
+        Ok(readings)
     }
 
     pub fn save_usage_readings(&self, readings: &[crate::usage::Reading]) -> io::Result<()> {
@@ -310,6 +411,16 @@ impl Store {
         save_json(&self.dir.join("usage-schedule.json"), memo)
     }
 
+    /// 模型提供商的额度读数与调度记忆（#325）：另存一个文件，旧版本只读前两个文件、不认提供商。
+    /// 不存密钥，只存「地址 + 密钥」的指纹
+    pub fn load_usage_providers(&self) -> io::Result<Vec<crate::usage::ProviderRecord>> {
+        load_json(&self.dir.join("usage-providers.json"))
+    }
+
+    pub fn save_usage_providers(&self, records: &[crate::usage::ProviderRecord]) -> io::Result<()> {
+        save_json(&self.dir.join("usage-providers.json"), &records)
+    }
+
     /// 读设置，顺手做 skill 自动同步规则的升级迁移：没有 baseline 的旧规则补上本体位置
     /// 当前的全部 skill 名（见 `skills::migrate_baselines`），改过才写回。
     /// 要扫描结果才能迁移，所以只在扫描之后展开规则的地方用它，其余照旧 `load_settings`
@@ -317,7 +428,7 @@ impl Store {
         let _guard = self.lock_settings();
         let mut settings = self.load_settings()?;
         if crate::skills::migrate_baselines(&mut settings.auto_links, sources) {
-            self.save_settings(&settings)?;
+            self.save_along(&settings)?;
         }
         Ok(settings)
     }
@@ -340,13 +451,14 @@ impl Store {
             report,
             at_ms,
         ) {
-            self.save_settings(&settings)?;
+            self.save_along(&settings)?;
         }
         Ok(())
     }
 
-    /// 读设置，顺手把此刻有软链（或 Sophia 放的副本）的来源写进各位置的订阅记录（见 `subscriptions::adopt`；
-    /// 第一次扫描时认领老数据），改过才写回。要发现结果才能认领，所以只在发现之后用
+    /// 读设置，顺手收拾订阅记录（`subscriptions::tidy`），再把此刻有软链（或 Sophia 放的副本）的来源写进
+    /// 各位置的订阅记录（见 `subscriptions::adopt`；第一次扫描时认领老数据），改过才写回。要发现结果才能认领，所以只在发现之后用。
+    /// 最后让订阅着的文件夹的自动同步跟上这个范围勾选的 agent（`subscriptions::follow_auto_sync`，默认开，#638、#640）
     pub fn load_settings_adopting_subscriptions(
         &self,
         sources: &[Source],
@@ -356,27 +468,106 @@ impl Store {
         let mut settings = self.load_settings()?;
         let legacy = settings.manual_sources.clone();
         let copies = crate::copies::Copies::load(self)?;
-        if crate::subscriptions::adopt(
+        // 先收拾旧记录（换稳定写法、跟到新版、不在了的取消订阅，#583），再认领此刻有链的
+        let tidied = crate::subscriptions::tidy(
+            &mut settings.subscriptions,
+            &mut settings.auto_links,
+            sources,
+            targets,
+            &copies,
+        );
+        let adopted = crate::subscriptions::adopt(
             &mut settings.subscriptions,
             sources,
             targets,
             &legacy,
             &copies,
-        ) {
-            self.save_settings(&settings)?;
+        );
+        // 升级那一次：旧版关掉过的记成「关」，下面的默认开不替它打开
+        let legacy = !settings.auto_sync_defaulted;
+        if legacy {
+            crate::subscriptions::adopt_legacy_off(&mut settings.auto_links);
+            settings.auto_sync_defaulted = true;
+        }
+        // 还没定过的范围定下同步到哪几家并记下（#640）：升级上来的取旧规则里选过的，不扩成全部 agent；其余按默认，
+        // 之后新装的 agent 不自动加进来。要在下面补目标之前读规则
+        let defaulted = crate::subscriptions::fix_default_picks(
+            &mut settings.sync_agents,
+            &settings.auto_links,
+            targets,
+        );
+        // 认领之后：订阅着、没被关掉的文件夹自动同步默认开（#638），目标跟上这个范围勾选的 agent（#640）
+        let followed = crate::subscriptions::follow_auto_sync(
+            &mut settings.auto_links,
+            &settings.subscriptions,
+            &settings.sync_agents,
+            sources,
+            targets,
+            &copies,
+        );
+        if tidied || adopted || legacy || defaulted || followed {
+            self.save_along(&settings)?;
         }
         Ok(settings)
     }
 
-    /// 同上，MCP 自动添加规则：取来源位置当前的全部 MCP 名（见 `mcp::migrate_baselines`）
+    /// 自动同步这次写进 `info/exclude` 的行记进设置（#638）：撤链时只去掉记过的
+    pub fn note_auto_excludes(&self, added: &crate::skill_scope::ExcludeLines) -> io::Result<()> {
+        if added.is_empty() {
+            return Ok(());
+        }
+        let _guard = self.lock_settings();
+        let mut settings = self.load_settings()?;
+        if crate::skill_scope::note_excludes(&mut settings.auto_excludes, added) {
+            self.save_along(&settings)?;
+        }
+        Ok(())
+    }
+
+    /// 撤掉的项目链接（项目根，路径）在 `info/exclude` 里由自动同步加的那一行去掉，并从记录里划掉（#638）。
+    /// 返回真去掉的行与写不成的 exclude 文件
+    pub fn unexclude_removed(
+        &self,
+        removed: &[(PathBuf, PathBuf)],
+    ) -> io::Result<(
+        crate::skill_scope::RemovedExcludes,
+        Vec<(PathBuf, io::Error)>,
+    )> {
+        if removed.is_empty() {
+            return Ok((Vec::new(), Vec::new()));
+        }
+        let _guard = self.lock_settings();
+        let mut settings = self.load_settings()?;
+        let (done, failed) =
+            crate::skill_scope::unexclude_removed(removed, &settings.auto_excludes);
+        if crate::skill_scope::forget_excludes(&mut settings.auto_excludes, &done) {
+            self.save_along(&settings)?;
+        }
+        Ok((done, failed))
+    }
+
+    /// 同上，MCP 自动添加规则：取来源位置当前的全部 MCP 名（见 `mcp::migrate_baselines`）；再定下这次扫到、还没定过的范围
+    /// 同步到哪几家，开着的规则的目标跟上勾选（#646，`mcp::sync`）。都在自动写入之前做
     pub fn load_settings_migrating_mcp_auto_imports(
         &self,
         overview: &McpOverview,
     ) -> io::Result<Settings> {
         let _guard = self.lock_settings();
         let mut settings = self.load_settings()?;
-        if crate::mcp::migrate_baselines(&mut settings.mcp_auto_imports, overview) {
-            self.save_settings(&settings)?;
+        let migrated = crate::mcp::migrate_baselines(&mut settings.mcp_auto_imports, overview);
+        // 要在跟上勾选之前读规则：升级上来的范围，勾选取规则里记的目标
+        let picked = crate::mcp::sync::fix_default_picks(
+            &mut settings.mcp_sync_agents,
+            &settings.mcp_auto_imports,
+            overview,
+        );
+        let followed = crate::mcp::sync::follow(
+            &mut settings.mcp_auto_imports,
+            &settings.mcp_sync_agents,
+            overview,
+        );
+        if migrated || picked || followed {
+            self.save_along(&settings)?;
         }
         Ok(settings)
     }
@@ -392,7 +583,7 @@ impl Store {
         let _guard = self.lock_settings();
         let mut settings = self.load_settings()?;
         if crate::mcp::record_auto_runs(&mut settings.mcp_auto_imports, actions, report, at_ms) {
-            self.save_settings(&settings)?;
+            self.save_along(&settings)?;
         }
         Ok(())
     }
@@ -410,7 +601,44 @@ impl Store {
             overview,
             &settings.mcp_auto_imports,
         ) {
-            self.save_settings(&settings)?;
+            self.save_along(&settings)?;
+        }
+        Ok(settings)
+    }
+
+    /// Kimi 两个产品分成两列（#487）后的一次性迁移（`discovery::migrate_kimi_columns`），在设置读改写锁里做。
+    /// `installed` 是已安装的产品 id（`discovery::installed`）
+    pub fn migrate_kimi_columns(&self, installed: &[String]) -> io::Result<()> {
+        let _guard = self.lock_settings();
+        let mut settings = self.load_settings()?;
+        if crate::discovery::migrate_kimi_columns(&mut settings, installed) {
+            self.save_along(&settings)?;
+        }
+        Ok(())
+    }
+
+    /// 项目里 Trae 两列并成一列（#494）后的一次性迁移（`discovery::migrate_trae_columns`），在设置读改写锁里做
+    pub fn migrate_trae_columns(&self) -> io::Result<()> {
+        let _guard = self.lock_settings();
+        let mut settings = self.load_settings()?;
+        if crate::discovery::migrate_trae_columns(&mut settings) {
+            self.save_along(&settings)?;
+        }
+        Ok(())
+    }
+
+    /// 放宽项目自动检测（#632）后的一次性基线（`discovery::baseline_widened_detection`），在设置读改写锁里重读后做。
+    /// 返回做完以后的设置
+    pub fn baseline_widened_detection(
+        &self,
+        env: &crate::discovery::Env,
+        harnesses: &[crate::models::Harness],
+        manual: &[PathBuf],
+    ) -> io::Result<Settings> {
+        let _guard = self.lock_settings();
+        let mut settings = self.load_settings()?;
+        if crate::discovery::baseline_widened_detection(env, harnesses, manual, &mut settings) {
+            self.save_along(&settings)?;
         }
         Ok(settings)
     }
@@ -421,35 +649,9 @@ impl Store {
         let _guard = self.lock_settings();
         let mut settings = self.load_settings()?;
         if crate::discovery::reconcile_shown(installed, &mut settings) {
-            self.save_settings(&settings)?;
+            self.save_along(&settings)?;
         }
         Ok(settings)
-    }
-
-    /// 记下手动项目加入的时间（毫秒）；已有记录不覆盖——移除前再加一次不算新加入
-    pub fn mark_project_added(&self, path: &Path, at_ms: u64) -> io::Result<()> {
-        let _guard = self.lock_settings();
-        let mut settings = self.load_settings()?;
-        let key = project_key(path);
-        if settings.project_added_at.contains_key(&key) {
-            return Ok(());
-        }
-        settings.project_added_at.insert(key, at_ms);
-        self.save_settings(&settings)
-    }
-
-    /// 移除手动项目时一并忘掉它的加入时间；本来就没有记录时不写盘
-    pub fn forget_project_added(&self, path: &Path) -> io::Result<()> {
-        let _guard = self.lock_settings();
-        let mut settings = self.load_settings()?;
-        if settings
-            .project_added_at
-            .remove(&project_key(path))
-            .is_none()
-        {
-            return Ok(());
-        }
-        self.save_settings(&settings)
     }
 
     /// 看过的新手提示 id，按记下的先后
@@ -626,7 +828,7 @@ impl Store {
         self.save_settings(&settings)?;
         if !enabled {
             if let Err(e) = self.remove_report_files() {
-                log::warn!("关掉自动上报时删不掉本机的上报记录（下次打开前会再删）：{e}");
+                log::warn!("could not delete local report files when turning reporting off (will retry before next enable): {e}");
             }
         }
         Ok(())
@@ -652,12 +854,14 @@ impl Store {
 /// 副本记录的文件名（spec #194：不放进 settings.json、installs.json）
 const COPIES_FILE: &str = "copies.json";
 
-/// `project_added_at` 的 key：规范化后的路径文本
-fn project_key(path: &Path) -> String {
-    crate::fs::normalize(path).to_string_lossy().into_owned()
-}
-
 /// 文件不存在 → 默认值；存在但损坏 → 报错，不静默清空
+/// `usage-last.json` 整份：一个数组，逐份按 [`crate::usage::readable_items`] 读
+#[derive(Default, serde::Deserialize)]
+#[serde(transparent)]
+struct ReadableReadings(
+    #[serde(deserialize_with = "crate::usage::readable_items")] Vec<crate::usage::Reading>,
+);
+
 fn load_json<T: DeserializeOwned + Default>(path: &Path) -> io::Result<T> {
     match std::fs::read(path) {
         Ok(bytes) => serde_json::from_slice(&bytes)
@@ -667,14 +871,39 @@ fn load_json<T: DeserializeOwned + Default>(path: &Path) -> io::Result<T> {
     }
 }
 
-/// 文件在但读不出 → 改名另存并返回新路径；不存在或读得出 → None。读文件本身出错（没权限）照样报错
-fn repair_json<T: DeserializeOwned>(path: &Path, now: u64) -> io::Result<Option<PathBuf>> {
+/// 读 settings.json 的内容。整份按类型读不出、但还是一个 JSON 对象时（#366）：多半是以后版本改了某个成员的形状
+/// 却没升 `version`——逐个成员试，读得出的照读，读不出的按默认值并记进 [`Settings::unreadable`]（于是只读不写）。
+/// 不是 JSON 对象才算真坏
+fn parse_settings(bytes: &[u8]) -> serde_json::Result<Settings> {
+    let error = match serde_json::from_slice(bytes) {
+        Ok(settings) => return Ok(settings),
+        Err(error) => error,
+    };
+    let Ok(serde_json::Value::Object(members)) = serde_json::from_slice(bytes) else {
+        return Err(error);
+    };
+    let (readable, unreadable): (serde_json::Map<_, _>, serde_json::Map<_, _>) =
+        members.into_iter().partition(|(key, value)| {
+            let one = serde_json::Map::from_iter([(key.clone(), value.clone())]);
+            serde_json::from_value::<Settings>(serde_json::Value::Object(one)).is_ok()
+        });
+    let mut settings: Settings = serde_json::from_value(serde_json::Value::Object(readable))?;
+    settings.unreadable = unreadable.into_iter().map(|(key, _)| key).collect();
+    Ok(settings)
+}
+
+/// 文件在但读不出（`readable` 说不行）→ 改名另存并返回新路径；不存在或读得出 → None。读文件本身出错（没权限）照样报错
+fn repair_json(
+    path: &Path,
+    now: u64,
+    readable: impl Fn(&[u8]) -> bool,
+) -> io::Result<Option<PathBuf>> {
     let bytes = match std::fs::read(path) {
         Ok(bytes) => bytes,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e),
     };
-    if serde_json::from_slice::<T>(&bytes).is_ok() {
+    if readable(&bytes) {
         return Ok(None);
     }
     let name = path
@@ -753,6 +982,56 @@ mod tests {
         assert!(t.root().join("data/Sophia/usage-schedule.json").is_file());
     }
 
+    /// 提供商的读数与记忆另存 `usage-providers.json`（#325）：旧版本读的两个文件里不出现提供商
+    #[test]
+    fn usage_providers_round_trip_in_own_file() {
+        use crate::usage::plan::PlanWindow;
+        use crate::usage::{ProviderReading, ProviderRecord, Severity, Window, WindowKind};
+        let t = TempTree::new();
+        let s = Store::new(t.root().join("data/Sophia"));
+        assert!(s.load_usage_providers().unwrap().is_empty());
+        let records = vec![ProviderRecord {
+            provider: "kimi-2".into(),
+            fingerprint: "0123456789abcdef".into(),
+            reading: Some(ProviderReading {
+                observed_at: 1_790_000_000,
+                balance: None,
+                windows: vec![PlanWindow {
+                    window: Window {
+                        key: "session".into(),
+                        kind: WindowKind::Session,
+                        used_percent: 12.0,
+                        resets_at: Some(1_790_003_600),
+                        window_minutes: Some(300),
+                        severity: Severity::Normal,
+                        active: false,
+                    },
+                    used: Some(12.0),
+                    limit: Some(100.0),
+                }],
+            }),
+            last_attempt: Some(1_790_000_000),
+            rate_limited_until: None,
+            rate_limit_streak: 0,
+            no_plan_quota: false,
+        }];
+        s.save_usage_providers(&records).unwrap();
+        assert_eq!(s.load_usage_providers().unwrap(), records);
+        let dir = t.root().join("data/Sophia");
+        assert!(dir.join("usage-providers.json").is_file());
+        assert!(!dir.join("usage-last.json").exists());
+        assert!(!dir.join("usage-schedule.json").exists());
+        // 只有必填的两项也读得出（之后加的字段都有默认值）
+        std::fs::write(
+            dir.join("usage-providers.json"),
+            r#"[{"provider":"glm","fingerprint":"ff"}]"#,
+        )
+        .unwrap();
+        let loaded = s.load_usage_providers().unwrap();
+        assert_eq!(loaded[0].provider, "glm");
+        assert!(loaded[0].reading.is_none() && !loaded[0].no_plan_quota);
+    }
+
     #[test]
     fn usage_readings_round_trip_and_missing_is_empty() {
         use crate::usage::{Reading, Severity, Source, Window};
@@ -773,6 +1052,7 @@ mod tests {
                 active: true,
             }],
             plan: Some("prolite".into()),
+            account: None,
         }];
         s.save_usage_readings(&readings).unwrap();
         assert_eq!(s.load_usage_readings().unwrap(), readings);
@@ -858,6 +1138,37 @@ mod tests {
         assert_eq!(s.load_usage_readings().unwrap(), readings);
     }
 
+    /// #608：旧版存下的 Claude 桌面应用读数与它的调度记忆读到就丢，其余照用（不因一份读不懂整份作废）
+    #[test]
+    fn usage_files_drop_desktop_history_entries() {
+        let t = TempTree::new();
+        let dir = t.root().join("data/Sophia");
+        std::fs::create_dir_all(&dir).unwrap();
+        let window = r#"{"key":"session","kind":{"type":"session"},"label":"5 小时","usedPercent":10.0,"resetsAt":null,"windowMinutes":300,"severity":"normal","active":false}"#;
+        let readings = format!(
+            r#"[{{"agent":"claude-code","source":"desktopHistory","observedAt":1790000000,"windows":[{window}],"plan":null,"account":{{"org":"o1","user":null}}}},
+                {{"agent":"claude-code","source":"getUsage","observedAt":1790000100,"windows":[{window}],"plan":null,"account":{{"org":"o2","user":"u"}}}}]"#
+        );
+        std::fs::write(dir.join("usage-last.json"), readings).unwrap();
+        let memo = r#"{"sources":[
+            {"agent":"claude-code","source":"desktopHistory","lastAttempt":1790000000,"rateLimitedUntil":null},
+            {"agent":"claude-code","source":"getUsage","lastAttempt":1790000100,"rateLimitedUntil":null}
+        ],"rateLimitStreaks":{"claude-code":2}}"#;
+        std::fs::write(dir.join("usage-schedule.json"), memo).unwrap();
+        let s = Store::new(dir);
+        let readings = s.load_usage_readings().unwrap();
+        assert_eq!(readings.len(), 1);
+        assert_eq!(readings[0].source, crate::usage::Source::GetUsage);
+        let memo = s.load_usage_memo().unwrap();
+        assert_eq!(memo.sources.len(), 1);
+        assert_eq!(memo.sources[0].source, crate::usage::Source::GetUsage);
+        assert_eq!(
+            memo.rate_limit_streaks
+                .get(&crate::usage::AgentId::ClaudeCode),
+            Some(&2)
+        );
+    }
+
     #[test]
     fn projects_round_trip_and_overwrite_atomically() {
         let t = TempTree::new();
@@ -881,6 +1192,7 @@ mod tests {
             version: SETTINGS_VERSION,
             disabled_harnesses: vec!["a".into(), "b".into()],
             known_installed: vec!["a".into(), "c".into()],
+            shown_limit: 5,
             manual_sources: vec![PathBuf::from("/a/skills")],
             auto_links: vec![AutoLink {
                 source: PathBuf::from("/a/skills"),
@@ -904,6 +1216,7 @@ mod tests {
                 )]
                 .into_iter()
                 .collect(),
+                off: Default::default(),
             }],
             mcp_auto_imports: vec![McpAutoImportRule {
                 source: crate::mcp::McpLocationRef {
@@ -939,13 +1252,11 @@ mod tests {
                     at: 1_700_000_000_000,
                     added: 1,
                 }),
+                on: true,
             }],
             codex_gateway: GatewaySettings::default(),
             claude_gateway: ClaudeGatewaySettings::default(),
             workbuddy_gateway: WorkBuddyGatewaySettings::default(),
-            project_added_at: [("/a".to_string(), 1_700_000_000_000)]
-                .into_iter()
-                .collect(),
             hidden_projects: vec![PathBuf::from("/p")],
             subscriptions: [(
                 "project:/p".to_string(),
@@ -989,6 +1300,13 @@ mod tests {
             auto_report: false,
             install_id: Some("3f0c0f9e-0000-4000-8000-000000000000".into()),
             autostart_defaulted: false,
+            kimi_columns_split: false,
+            trae_columns_merged: false,
+            project_detection_widened: true,
+            auto_sync_defaulted: true,
+            sync_agents: [("global".to_string(), vec!["codex".to_string()])].into(),
+            mcp_sync_agents: [("project:/a".to_string(), vec!["codex".to_string()])].into(),
+            auto_excludes: BTreeMap::new(),
             model_providers: crate::model_providers::ModelProviders {
                 providers: vec![crate::model_providers::Provider {
                     id: "kimi".into(),
@@ -996,17 +1314,20 @@ mod tests {
                     base_url: "https://api.moonshot.cn/v1".into(),
                     ..Default::default()
                 }],
-                enable_seq: 3,
                 picks: [(
                     "codex".to_owned(),
                     crate::model_providers::picks::AgentPicks {
                         picked: vec![crate::model_providers::ModelRef::new("kimi", "k2")],
                         official_seen: Vec::new(),
+                        extra: serde_json::Map::new(),
                     },
                 )]
                 .into_iter()
                 .collect(),
+                extra: serde_json::Map::new(),
             },
+            extra: serde_json::Map::new(),
+            unreadable: Vec::new(),
         };
         s.save_settings(&settings).unwrap();
         assert_eq!(s.load_settings().unwrap(), settings);
@@ -1269,22 +1590,21 @@ mod tests {
         assert_eq!(reloaded.manual_sources, vec![PathBuf::from("/a/skills")]);
     }
 
+    /// 旧版写过的 `projectAddedAt`（「最近创建」的加入时间，#665 删掉）：读的时候忽略，不报错
     #[test]
-    fn project_added_at_is_kept_once_and_forgotten_on_remove() {
+    fn old_project_added_at_is_ignored() {
         let t = TempTree::new();
         let s = Store::new(t.root().join("data/Sophia"));
-        s.mark_project_added(Path::new("/w/app/"), 10).unwrap();
-        // 再加一次不覆盖最初的时间；路径按规范化后比较
-        s.mark_project_added(Path::new("/w/app"), 20).unwrap();
+        std::fs::create_dir_all(t.root().join("data/Sophia")).unwrap();
+        std::fs::write(
+            t.root().join("data/Sophia/settings.json"),
+            r#"{"projectAddedAt":{"/w/app":10},"hiddenProjects":["/p"]}"#,
+        )
+        .unwrap();
         assert_eq!(
-            s.load_settings().unwrap().project_added_at.get("/w/app"),
-            Some(&10)
+            s.load_settings().unwrap().hidden_projects,
+            vec![PathBuf::from("/p")]
         );
-        s.forget_project_added(Path::new("/w/./app")).unwrap();
-        assert!(s.load_settings().unwrap().project_added_at.is_empty());
-        // 旧文件没有这个字段：读成空表
-        std::fs::write(t.root().join("data/Sophia/settings.json"), "{}").unwrap();
-        assert!(s.load_settings().unwrap().project_added_at.is_empty());
     }
 
     #[test]
@@ -1362,6 +1682,7 @@ mod tests {
         };
         let sources = crate::discovery::sources(&env, &[], &[], std::slice::from_ref(&store_dir));
         let targets = vec![Target {
+            reads: Vec::new(),
             id: "claude-code".into(),
             label: "Claude Code".into(),
             path: claude.clone(),
@@ -1371,6 +1692,7 @@ mod tests {
             exists: true,
             linked_whole_to: None,
             readers: Vec::new(),
+            user_columns: Vec::new(),
         }];
         let cells = crate::skills::auto_link_cells(&sources, &targets, &loaded.auto_links);
         let actions = crate::skills::propose_links(&sources, &targets, &cells);
@@ -1476,6 +1798,7 @@ mod tests {
         let proj = t.dir("proj");
         let proj_codex = t.dir("proj/.codex/skills");
         let global = Target {
+            reads: Vec::new(),
             id: "claude-code".into(),
             label: "claude-code".into(),
             path: claude.clone(),
@@ -1485,19 +1808,21 @@ mod tests {
             exists: true,
             linked_whole_to: None,
             readers: Vec::new(),
+            user_columns: Vec::new(),
         };
         let project = Target {
+            reads: Vec::new(),
             id: format!("project:{}::codex", proj.display()),
             label: "codex".into(),
             path: proj_codex.clone(),
             scope: TargetScope::Project {
                 project: proj.clone(),
                 harness_id: "codex".into(),
-                project_label: None,
             },
             exists: true,
             linked_whole_to: None,
             readers: Vec::new(),
+            user_columns: Vec::new(),
         };
         let targets = vec![global.clone(), project.clone()];
         std::fs::create_dir_all(&dir).unwrap();
@@ -1583,8 +1908,8 @@ mod tests {
     }
 
     #[test]
-    fn old_settings_over_four_shown_are_trimmed_and_written_back() {
-        // 升级前的文件：没有 knownInstalled，5 个已安装全在显示
+    fn old_settings_over_five_shown_are_trimmed_and_written_back() {
+        // 升级前的文件：没有 knownInstalled，6 个已安装全在显示
         let t = TempTree::new();
         let dir = t.dir("data/Sophia");
         std::fs::write(
@@ -1593,15 +1918,92 @@ mod tests {
         )
         .unwrap();
         let s = Store::new(dir);
-        let installed: Vec<String> = ["claude-code", "codex", "cursor", "cline", "gemini-cli"]
+        let installed: Vec<String> = [
+            "claude-code",
+            "codex",
+            "cursor",
+            "cline",
+            "gemini-cli",
+            "github-copilot",
+        ]
+        .iter()
+        .map(|x| x.to_string())
+        .collect();
+        let loaded = s.load_settings_reconciling_shown(&installed).unwrap();
+        assert_eq!(
+            loaded.disabled_harnesses,
+            vec!["github-copilot".to_string()]
+        );
+        let reread = s.load_settings().unwrap();
+        assert_eq!(reread, loaded);
+        assert_eq!(reread.known_installed, installed);
+    }
+
+    /// #494：项目里 Trae 两列并成一列的迁移在锁里读、落盘，只做一次
+    #[test]
+    fn migrate_trae_columns_persists_once() {
+        let t = TempTree::new();
+        let dir = t.dir("data/Sophia");
+        std::fs::write(
+            dir.join("settings.json"),
+            r#"{"autoLinks":[{"source":"/u/.agents/skills","targets":["project:/u/app::trae:shared","project:/u/app::codex"]}]}"#,
+        )
+        .unwrap();
+        let s = Store::new(dir.clone());
+        s.migrate_trae_columns().unwrap();
+        let loaded = s.load_settings().unwrap();
+        assert_eq!(
+            loaded.auto_links[0].targets,
+            vec![
+                "project:/u/app::trae".to_string(),
+                "project:/u/app::codex".to_string()
+            ]
+        );
+        assert!(loaded.trae_columns_merged);
+        let raw: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.join("settings.json")).unwrap())
+                .unwrap();
+        assert_eq!(raw["traeColumnsMerged"], serde_json::json!(true));
+        let before = std::fs::read(dir.join("settings.json")).unwrap();
+        s.migrate_trae_columns().unwrap();
+        assert_eq!(std::fs::read(dir.join("settings.json")).unwrap(), before);
+    }
+
+    /// #468 升级上来的设置：读时把 Trae CN 并进 Trae（有一家显示着就显示）；升级前显示正好 4 个，整理显示名单时
+    /// 补 1 个到 5，写回；再读一次不再补
+    #[test]
+    fn upgrade_merges_trae_and_fills_the_raised_cap_once() {
+        let t = TempTree::new();
+        let dir = t.dir("data/Sophia");
+        std::fs::write(
+            dir.join("settings.json"),
+            r#"{"disabledHarnesses":["trae","cline","goose"],"knownInstalled":["codex","cursor","gemini-cli","trae","trae-cn","cline","goose"]}"#,
+        )
+        .unwrap();
+        let s = Store::new(dir.clone());
+        let installed: Vec<String> = ["codex", "cursor", "gemini-cli", "trae", "cline", "goose"]
             .iter()
             .map(|x| x.to_string())
             .collect();
         let loaded = s.load_settings_reconciling_shown(&installed).unwrap();
-        assert_eq!(loaded.disabled_harnesses, vec!["gemini-cli".to_string()]);
-        let reread = s.load_settings().unwrap();
-        assert_eq!(reread, loaded);
-        assert_eq!(reread.known_installed, installed);
+        assert_eq!(loaded.disabled_harnesses, vec!["goose".to_string()]);
+        assert_eq!(loaded.shown_limit, crate::discovery::MAX_SHOWN);
+        let raw: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(dir.join("settings.json")).unwrap()).unwrap();
+        assert_eq!(
+            raw["knownInstalled"],
+            serde_json::json!(["codex", "cursor", "gemini-cli", "trae", "cline", "goose"])
+        );
+        assert_eq!(raw["shownLimit"], serde_json::json!(5));
+        // 用户之后取消勾 cline：照用户的
+        let mut next = s.load_settings().unwrap();
+        crate::discovery::set_shown(&installed, &mut next, "cline", false).unwrap();
+        s.save_settings(&next).unwrap();
+        let again = s.load_settings_reconciling_shown(&installed).unwrap();
+        assert_eq!(
+            again.disabled_harnesses,
+            vec!["goose".to_string(), "cline".to_string()]
+        );
     }
 
     /// 这个分支早先的构建按两组写过设置（`mcpDisabledHarnesses`、`mcpKnownInstalled`）：
@@ -1628,6 +2030,58 @@ mod tests {
             serde_json::from_slice(&std::fs::read(dir.join("settings.json")).unwrap()).unwrap();
         assert!(raw.get("mcpDisabledHarnesses").is_none(), "{raw}");
         assert!(raw.get("mcpKnownInstalled").is_none(), "{raw}");
+        assert_eq!(s.load_settings().unwrap(), loaded);
+    }
+
+    /// 以后版本新加的成员（#356）：顶层与各模型节里认不出的，读改写一次后逐字段原样留着；
+    /// 改的那一项照常写出。旧版 0.1.1 就是因为丢了这些，删掉了新版的模型提供商名单
+    #[test]
+    fn unknown_members_survive_a_read_modify_write() {
+        let t = TempTree::new();
+        let dir = t.dir("data/Sophia");
+        let future = serde_json::json!({
+            "disabledHarnesses": ["codex"],
+            "futureTopLevel": {"nested": [1, "two", null]},
+            "codexGateway": {"port": 47400, "futureCodex": true},
+            "claudeGateway": {"enabled": true, "futureClaude": "x"},
+            "workbuddyGateway": {"enabled": false, "futureWorkbuddy": 3},
+            "modelProviders": {
+                "providers": [{"id": "kimi", "name": "Kimi", "baseUrl": "https://api.moonshot.cn/v1",
+                               "futureQuota": {"plan": "pro"}}],
+                "picks": {"codex": {"picked": [], "futurePick": 1}},
+                "futureList": {"a": 1}
+            }
+        });
+        std::fs::write(
+            dir.join("settings.json"),
+            serde_json::to_vec(&future).unwrap(),
+        )
+        .unwrap();
+        let s = Store::new(dir.clone());
+        let mut loaded = s.load_settings().unwrap();
+        loaded.seen_hints.push("first-codex".into());
+        s.save_settings(&loaded).unwrap();
+
+        let raw = settings_json(&dir);
+        assert_eq!(raw["futureTopLevel"], future["futureTopLevel"], "{raw}");
+        assert_eq!(raw["codexGateway"]["futureCodex"], true, "{raw}");
+        assert_eq!(raw["claudeGateway"]["futureClaude"], "x", "{raw}");
+        assert_eq!(raw["workbuddyGateway"]["futureWorkbuddy"], 3, "{raw}");
+        assert_eq!(
+            raw["modelProviders"]["futureList"], future["modelProviders"]["futureList"],
+            "{raw}"
+        );
+        assert_eq!(
+            raw["modelProviders"]["providers"][0]["futureQuota"],
+            serde_json::json!({"plan": "pro"}),
+            "{raw}"
+        );
+        assert_eq!(
+            raw["modelProviders"]["picks"]["codex"]["futurePick"], 1,
+            "{raw}"
+        );
+        assert_eq!(raw["seenHints"], serde_json::json!(["first-codex"]));
+        assert_eq!(raw["disabledHarnesses"], serde_json::json!(["codex"]));
         assert_eq!(s.load_settings().unwrap(), loaded);
     }
 
@@ -2028,5 +2482,76 @@ mod tests {
         assert!(std::fs::read_to_string(dir.join("settings.json"))
             .unwrap()
             .contains("\"b\""));
+    }
+
+    /// 以后版本改了某一节的形状、却没升 `version`（#366：桌面应用原值记录多了一种写法）：
+    /// 不连累整份——读得出的照读，读不出的那节按默认值；当作更新版本写的，写回被拒、启动修复不改名，文件逐字节不动
+    #[test]
+    fn a_member_in_a_newer_shape_does_not_sink_the_whole_file() {
+        let t = TempTree::new();
+        let dir = t.dir("data/Sophia");
+        let store = Store::new(dir.clone());
+        let original = r#"{"version":1,"seenHints":["a"],
+            "modelProviders":{"providers":[{"id":"kimi","name":"Kimi","baseUrl":"https://api.moonshot.cn/v1"}]},
+            "claudeGateway":{"enabled":true,"applied":{"phase":"done",
+                "written":{"baseUrl":"http://127.0.0.1:47328/claude","models":[],"chatTabWritten":false,"profile":{}},
+                "originals":{"appliedId":{"absent":true},"entries":{"movedTo":"x"},
+                             "claude3pMode":{"absent":true},"claudeMode":{"absent":true}},
+                "profileCreated":true,"entryAdded":true}}}"#;
+        std::fs::write(dir.join("settings.json"), original).unwrap();
+
+        let loaded = store.load_settings().unwrap();
+        assert_eq!(loaded.seen_hints, vec!["a".to_string()]);
+        assert_eq!(loaded.model_providers.providers[0].name, "Kimi");
+        assert_eq!(loaded.claude_gateway, ClaudeGatewaySettings::default());
+
+        let err = store.save_settings(&loaded).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::Unsupported);
+        assert_eq!(
+            crate::i18n::Said::of(&err),
+            Some(crate::t!("common.settings.tooNew").as_str())
+        );
+        assert!(store.repair_if_corrupt(1).unwrap().is_empty());
+        assert_eq!(
+            std::fs::read_to_string(dir.join("settings.json")).unwrap(),
+            original
+        );
+    }
+
+    /// 只读的设置（更新版本写的、或有读不懂的成员）：读的路上顺手的迁移只在内存里用、不写回，读本身不因此失败
+    #[test]
+    fn read_only_settings_still_load_through_the_migrating_reads() {
+        let t = TempTree::new();
+        let dir = t.dir("data/Sophia");
+        let store = Store::new(dir.clone());
+        for original in [
+            r#"{"disabledHarnesses":[],"codexGateway":{"mode":"someFutureMode"}}"#.to_string(),
+            format!(
+                r#"{{"version":{},"disabledHarnesses":[]}}"#,
+                SETTINGS_VERSION + 1
+            ),
+        ] {
+            std::fs::write(dir.join("settings.json"), &original).unwrap();
+            let installed: Vec<String> = [
+                "claude-code",
+                "codex",
+                "cursor",
+                "cline",
+                "gemini-cli",
+                "github-copilot",
+            ]
+            .iter()
+            .map(|x| x.to_string())
+            .collect();
+            let loaded = store.load_settings_reconciling_shown(&installed).unwrap();
+            assert_eq!(
+                loaded.disabled_harnesses,
+                vec!["github-copilot".to_string()]
+            );
+            assert_eq!(
+                std::fs::read_to_string(dir.join("settings.json")).unwrap(),
+                original
+            );
+        }
     }
 }

@@ -1,10 +1,10 @@
 /// 用量的前端取用（spec 2026-09-26-menubar-usage R10 R11；项扩成 agent 或模型提供商见 spec #322）。纯函数，tests 直接测。
 /// 文字（倒计时、剩 / 用、过期、状态句）全在 core 的 `usage::format::usage_view` 里算好，这里只按项的键取出来，
 /// 不另写一份规则。项的键：`agent:claude-code`、`agent:codex`、`provider:<提供商 id>`
-import { t, tn } from "../i18n.ts";
-import type { AgentState } from "../shell/agentRegistry.ts";
+import { tn } from "../i18n.ts";
 import type {
   AgentDisplay,
+  MenuBarLayout,
   UsageAgentId,
   UsageItemKey,
   UsageItemView,
@@ -21,14 +21,6 @@ export function agentOfItemKey(key: UsageItemKey): UsageAgentId | null {
   return USAGE_AGENTS.find((a) => a.id === id)?.id ?? null;
 }
 
-/// 这个 agent 在托盘里的用量；没登录、用量还没读回来是 null
-export const trayUsageOf = (s: AgentState, agent: string): UsageItemView | null =>
-  s.usage?.items.find((u) => u.key === agentItemKey(agent)) ?? null;
-
-/// 托盘块头名字后的弱字：「3 分钟前更新」，有读数就写（R10）；重置时间跟着各自的窗口
-export const usageHeadNote = (s: AgentState, agent: string): string | null =>
-  trayUsageOf(s, agent)?.updatedText ?? null;
-
 /// 原因行右端那一处（2026-10-03 产品负责人）：`retry`＝「再试一次」，`retrying`＝刻度 +「正在读取」，
 /// null＝什么都不给。能不能再试由后端按原因算好（`usage.retry`）；取到了（原因行没了）就正常画，不留「正在读取」
 export function usageNoteAction(
@@ -39,12 +31,6 @@ export function usageNoteAction(
   if (retrying) return "retrying";
   return usage.retry ? "retry" : null;
 }
-
-/// 这个 agent 出不出用量行（托盘）/ 栏（用量页「当前用量」）：后端算好的 `items` 里有它就出——有用量来源的
-/// （R10：Claude Code 已登录，或桌面应用有用量记录），加上装了 Claude 桌面应用、读不到数的 Claude（给「连接 Claude 用量」，
-/// 票 #208）；用量还没读回来是 null（先不列）
-export const usageShown = (s: AgentState, agent: UsageAgentId): boolean | null =>
-  s.usage === null ? null : s.usage.items.some((u) => u.key === agentItemKey(agent));
 
 // ===== 用量页（R11 R12） =====
 
@@ -98,8 +84,8 @@ export interface AgentChoice {
   brand: string;
   name: string;
   selected: boolean;
-  /// 选满了、点不了的原因；能点是 null
-  disabledReason: string | null;
+  /// 选满了：片照常画、不禁用，按下不选上、当即说这一句（DESIGN「Patterns › 名额满了」）；能选是 null
+  refuseReason: string | null;
 }
 
 /// 「显示哪些」的片：有用量来源的，加上选过的（没登录了也留着，好取消），按页面顺序
@@ -115,7 +101,7 @@ export function agentChoices(view: UsageView, max: number = MAX_MENU_BAR_ITEMS):
         brand: usageItemBrand(view, key),
         name: usageItemName(view, key),
         selected,
-        disabledReason: full && !selected ? tn("usage.agents.maxShown", max) : null,
+        refuseReason: full && !selected ? tn("usage.agents.maxShown", max) : null,
       };
     });
 }
@@ -137,23 +123,27 @@ export function toggleMenuBarAgent(
 }
 
 export interface WindowOption {
-  /// `auto` / `none` 或窗口的 key
+  /// 窗口的 key
   id: string;
   label: string;
 }
 
-/// 这一项此刻拿到的窗口；配过、但此刻拿不到的窗口也列上（用 key 当名字），免得选中项凭空消失。
-/// 提供商的窗口在 #325 接入后从它的读数里取
-function windowOptions(view: UsageView, key: UsageItemKey, keep: string | null): WindowOption[] {
-  const windows =
+/// 这一项此刻拿到的窗口：读数卡那一份（`items`，提供商也有）；后端没列这一项时退回 agent 的读数
+function itemWindows(view: UsageView, key: UsageItemKey): WindowOption[] {
+  const item = view.items.find((i) => i.key === key);
+  if (item) return item.windows.map((w) => ({ id: w.key, label: w.label }));
+  return (
     view.state.agents
       .find((a) => agentItemKey(a.agent) === key)
-      ?.reading?.windows.map((w) => ({
-        id: w.key,
-        label: w.label,
-      })) ?? [];
-  if (keep !== null && !windows.some((w) => w.id === keep)) windows.push({ id: keep, label: keep });
-  return windows;
+      ?.reading?.windows.map((w) => ({ id: w.key, label: w.label })) ?? []
+  );
+}
+
+/// 列选项：此刻的窗口。一个窗口都没有（还没读到）时，配过的那个照样列上（用 key 当名字），免得选中项凭空消失；
+/// 有窗口而配过的那个不在了，core 已回落到第一个（`resolve_display_windows`），过期的键不再列
+function windowOptions(view: UsageView, key: UsageItemKey, keep: string | null): WindowOption[] {
+  const windows = itemWindows(view, key);
+  return windows.length === 0 && keep !== null ? [{ id: keep, label: keep }] : windows;
 }
 
 const displayOf = (settings: UsageSettings, key: UsageItemKey): AgentDisplay =>
@@ -164,37 +154,69 @@ const displayOf = (settings: UsageSettings, key: UsageItemKey): AgentDisplay =>
     stackedSize: "small",
   };
 
-/// 主窗口：「自动」（服务端标为起作用的窗口，没有就取用得最多的）+ 各窗口
-export const primaryOptions = (view: UsageView, key: UsageItemKey): WindowOption[] => [
-  { id: "auto", label: t("usage.window.auto") },
-  ...windowOptions(view, key, displayOf(view.settings, key).primary),
-];
+/// 主窗口：各窗口。没有「自动」（#350）
+export const primaryOptions = (view: UsageView, key: UsageItemKey): WindowOption[] =>
+  windowOptions(view, key, displayOf(view.settings, key).primary);
 
-/// 第二窗口：「无」+ 除主窗口外的各窗口（主窗口是「自动」时全列，
-/// 选中的恰好是自动选出的那个时，菜单栏只画一个数）
-export function secondaryOptions(view: UsageView, key: UsageItemKey): WindowOption[] {
-  const d = displayOf(view.settings, key);
-  return [
-    { id: "none", label: t("usage.window.none") },
-    ...windowOptions(view, key, d.secondary).filter((o) => o.id !== d.primary),
-  ];
+/// 主窗口此刻选中的是哪个（同 core `resolve_display_windows`）：选过且还在就是它；没选过、或选的那个不在了，
+/// 取第一个窗口；一个窗口都没有时是配过的那个（没配过是 null）
+export function shownPrimary(view: UsageView, key: UsageItemKey): string | null {
+  const chosen = displayOf(view.settings, key).primary;
+  const windows = itemWindows(view, key);
+  if (windows.length === 0) return chosen;
+  return windows.some((w) => w.id === chosen) ? chosen : windows[0].id;
 }
 
-/// 这一项此刻拿到几个窗口；只有一个时不出「第二窗口」一行，除非以前选过
-export const windowCount = (view: UsageView, key: UsageItemKey): number =>
-  view.state.agents.find((a) => agentItemKey(a.agent) === key)?.reading?.windows.length ?? 0;
+/// 第二窗口：除主窗口外的各窗口（两边不会是同一个）
+export function secondaryOptions(view: UsageView, key: UsageItemKey): WindowOption[] {
+  const primary = shownPrimary(view, key);
+  return windowOptions(view, key, displayOf(view.settings, key).secondary).filter(
+    (o) => o.id !== primary,
+  );
+}
 
-/// 选主窗口（`null`＝自动）；选成和第二窗口同一个时，第二窗口清成「无」
-export function choosePrimary(
-  settings: UsageSettings,
+/// 第二窗口此刻是哪个：「一个」时 null；设置里那个此刻拿不到了，补主窗口以外的第一个（同 core）
+export function shownSecondary(view: UsageView, key: UsageItemKey): string | null {
+  if (displayOf(view.settings, key).secondary === null) return null;
+  const options = secondaryOptions(view, key);
+  const chosen = displayOf(view.settings, key).secondary;
+  return options.find((o) => o.id === chosen)?.id ?? options[0]?.id ?? null;
+}
+
+/// 这一项此刻拿到几个窗口；只有一个时不给排法、不出窗口行
+export const windowCount = (view: UsageView, key: UsageItemKey): number =>
+  itemWindows(view, key).length;
+
+/// 此刻的排法：后端算好的（菜单栏上两项时并排按叠放算，core `menu_bar_layout`）；后端没列这一项时按设置推
+export function displayLayout(view: UsageView, key: UsageItemKey): MenuBarLayout {
+  const item = view.items.find((i) => i.key === key);
+  if (item) return item.layout;
+  const d = displayOf(view.settings, key);
+  if (d.secondary === null) return "one";
+  return d.stacked ? "stacked" : "sideBySide";
+}
+
+/// 选排法（「显示」那一排）：一个＝没有第二窗口；并排 / 叠放＝有第二窗口（没有就补主窗口以外的第一个），
+/// 叠放与否记在 `stacked`。菜单栏上两项时并排按叠放画，存的仍是并排（减回一项恢复）
+export function setLayout(
+  view: UsageView,
   key: UsageItemKey,
-  primary: string | null,
+  layout: MenuBarLayout,
 ): UsageSettings {
-  const d = displayOf(settings, key);
-  return setAgentDisplay(settings, key, {
-    primary,
-    secondary: primary !== null && d.secondary === primary ? null : d.secondary,
-  });
+  if (layout === "one") return setAgentDisplay(view.settings, key, { secondary: null });
+  const secondary = shownSecondary(view, key) ?? secondaryOptions(view, key)[0]?.id ?? null;
+  return setAgentDisplay(view.settings, key, { secondary, stacked: layout === "stacked" });
+}
+
+/// 选主窗口（「窗口」「左边」「上一行」）：选成和第二窗口同一个时，第二窗口换成另一个
+/// （两边不会同一个，也不因此变成「一个」）；「一个」时第二窗口照旧没有
+export function choosePrimary(view: UsageView, key: UsageItemKey, primary: string): UsageSettings {
+  const d = displayOf(view.settings, key);
+  const secondary =
+    d.secondary !== null && d.secondary === primary
+      ? (windowOptions(view, key, null).find((o) => o.id !== primary)?.id ?? null)
+      : d.secondary;
+  return setAgentDisplay(view.settings, key, { primary, secondary });
 }
 
 export const agentDisplay = displayOf;

@@ -57,9 +57,8 @@ test("页面不再为提示框另包一层、也不再覆盖 .ss-tipwrap", () =>
   for (const path of [
     "src/App.css",
     "src/shell/ModelsPage.css",
-    "src/SourceRow.css",
     "src/Matrix.css",
-    "src/pages/AddSourcePanel.css",
+    "src/pages/ScopedSources.css",
   ]) {
     const css = read(path);
     assert.doesNotMatch(css, /ss-tipwrap/, path);
@@ -99,7 +98,8 @@ test("NoticePanel 进出：根上 data-hint 说展开没有（宿主据它让间
   assert.doesNotMatch(read("src/App.css"), /ss-hint/);
   assert.match(
     read("src/shell/ModelsPage.tsx"),
-    /<NoticePanel\s+scope="section"\s+mark=\{false\}\s+open=\{modelsHint\.visible\}\s+onClose=\{modelsHint\.dismiss\}\s+flush/,
+    // 页面头下的提示排一个队（#418）：首次说明展开哪一条归 useNoticeQueue
+    /<NoticePanel\s+scope="section"\s+mark=\{false\}\s+\{\.\.\.slot\}\s+onClose=\{modelsHint\.dismiss\}\s+flush/,
   );
   assert.doesNotMatch(read("src/Matrix.tsx"), /hintOpen/);
   assert.doesNotMatch(read("src/DomainView.tsx"), /hintOpen/);
@@ -107,14 +107,90 @@ test("NoticePanel 进出：根上 data-hint 说展开没有（宿主据它让间
 
 // ===== 推入页：焦点落页面名、贴底行的钩子 =====
 
-test("PushedPage：焦点给页面名（focusRef）；有贴底行时根上 data-footer，壳据它抬高右下那一叠", () => {
+test("PushedPage：焦点给页面名（focusRef）；有贴底行时根上 data-footer，壳据它抬高底部居中那一叠", () => {
   const src = read("src/ui/PushedPage.tsx");
   assert.match(src, /titleRef\.current\?\.focus\(\{ preventScroll: true \}\)/);
   assert.match(src, /<PageTitle focusRef=\{titleRef\}>/);
+  // 进页第一件事就是往框里输入的页（从链接安装、从配置安装，#644）给 initialFocus，落在框里
+  assert.match(src, /const first = initialFocusRef\.current\?\.\(\) \?\? null;/);
+  for (const page of ["src/market/LinkPage.tsx", "src/market/JsonPage.tsx"])
+    assert.match(read(page), /initialFocus=\{\(\) => \w+Ref\.current\}/, page);
   assert.doesNotMatch(src, /pageRef/);
   const app = read("src/App.css");
   assert.match(app, /\.app:has\(\[data-footer\]\) \.app__toast \{/);
   assert.doesNotMatch(app, /ss-pushed/);
+});
+
+test("推入页返回后焦点回到入口键：入口键交给 returnFocus，调用方 onClose 里不再同步 focus（下层那时还 inert，#436）", () => {
+  // 用量页「菜单栏」卡、提供商页：原来在 onClose 里同步 focus，不生效
+  for (const path of ["src/usage/UsagePage.tsx", "src/shell/ModelsPage.tsx"]) {
+    const src = read(path);
+    const page = src.match(/<(?:MenuBarPage|ProvidersPage)\b[\s\S]*?\n\s*\/>/);
+    assert.ok(page, `${path} 找不到推入页`);
+    assert.match(page[0], /returnFocus=\{/, `${path} 没有把入口键交给 returnFocus`);
+    assert.doesNotMatch(page[0], /\.focus\(/, `${path} 的 onClose 里还在同步 focus`);
+  }
+  // 存放位置页（skill，#638 起 `SkillSourcesPage`）与配置文件页（MCP，#646 起 `McpSourcesPage`）：记下按下的那颗键，返回时还给它
+  for (const [path, page] of [
+    ["src/SkillsTab.tsx", "SkillSourcesPage"],
+    ["src/McpTab.tsx", "McpSourcesPage"],
+  ]) {
+    assert.match(
+      read(path),
+      new RegExp(`<${page}[\\s\\S]*?returnFocus=\\{`),
+      `${path} 的来源管理页没给 returnFocus`,
+    );
+  }
+  // 中间那一层把 returnFocus 交给 PushedPage
+  for (const path of [
+    "src/usage/MenuBarPage.tsx",
+    "src/ProvidersPage.tsx",
+    "src/pages/SkillSourcesPage.tsx",
+    "src/pages/McpSourcesPage.tsx",
+  ]) {
+    assert.match(read(path), /<PushedPage[\s\S]*?returnFocus=\{returnFocus\}/, path);
+  }
+});
+
+test("发现页推入层返回后焦点回到入口：点击时记下入口，每一层都把它交给 PushedPage（#438）", () => {
+  const flow = read("src/market/DiscoverFlow.tsx");
+  // 捕获阶段记下点击（先于 React 的点击处理），推入时据它算入口
+  assert.match(flow, /addEventListener\("click", onClick, true\)/);
+  assert.match(flow, /entryOf\(clicked\.current/);
+  // 这一层的 returnFocus 用入口；整叠收起（entry.leaving）时先还给入口卡
+  assert.match(flow, /returnFocus: \(\) => entryFocus\(from, entry\.leaving\)/);
+  assert.match(flow, /returnFirst: entry\.leaving/);
+  // 安装类推入页从 base 拿
+  assert.match(
+    flow,
+    /const base = \{[\s\S]*?returnFocus: slot\.returnFocus,\s*returnFirst: slot\.returnFirst,/,
+  );
+  // 每一页的 PushedPage 都接上
+  const pages: Array<[string, number]> = [
+    ["src/market/IntroPage.tsx", 1],
+    ["src/market/BoardPage.tsx", 1],
+    ["src/market/CollectionPage.tsx", 1],
+    ["src/market/InstallPage.tsx", 2],
+    ["src/market/McpInstallPage.tsx", 1],
+    ["src/market/LinkPage.tsx", 1],
+    ["src/market/JsonPage.tsx", 1],
+  ];
+  for (const [path, count] of pages) {
+    const tags = read(path).match(/<PushedPage\b[\s\S]*?>/g) ?? [];
+    assert.equal(tags.length, count, `${path} 的推入页个数变了`);
+    for (const tag of tags) {
+      assert.match(
+        tag,
+        /returnFocus=\{(?:slot\?|props)\.returnFocus\}/,
+        `${path} 没把入口交给 returnFocus`,
+      );
+      assert.match(
+        tag,
+        /returnFirst=\{(?:slot\?|props)\.returnFirst\}/,
+        `${path} 没给 returnFirst`,
+      );
+    }
+  }
 });
 
 test("指针模式下不画焦点框、程序放焦点的落点不画框：规则在组件库里（样张单独用组件也一样）", () => {
@@ -155,12 +231,53 @@ test("StateDot onSurface：surface 底上光晕换 track；页面不再覆盖 .s
   assert.doesNotMatch(read("src/Matrix.css"), /ss-dot__halo|\.ss-/);
 });
 
-test("刚点亮的反色闪：格子上的 data-flash 是公开钩子；闪的那一帧不出光晕由组件库自己做", () => {
+test("刚写入（#427）：格子上的 data-flash 是公开钩子、批量按行给 --flash-delay；表格不写组件内部类", () => {
   const matrix = read("src/Matrix.tsx");
-  assert.match(matrix, /data-flash=\{flashing\.has\(key\) \? "" : undefined\}/);
-  assert.doesNotMatch(matrix, /ss-flash/);
+  // 只在格子当前的点等于写成后的样子时挂（写入失败弹回不播）
+  assert.match(matrix, /const flashed = played !== undefined && view\?\.dot === played\.to;/);
+  assert.match(matrix, /data-flash=\{flashed \? "" : undefined\}/);
+  assert.match(matrix, /\["--flash-delay" as string\]: `\$\{delay\}ms`/);
+  // 播完由计时摘掉，时长从 token 读（不另存常量）；不再靠 animationend
+  assert.match(matrix, /motionMs\("--dur-fill-ripple"\)/);
+  assert.match(matrix, /motionMs\("--dur-fill-stagger"\)/);
+  assert.match(matrix, /motionMs\("--dur-fill-stagger-max"\)/);
+  assert.doesNotMatch(matrix, /onAnimationEnd|ss-flash|ss-fill/);
   assert.doesNotMatch(uiCss, /\.ss-flash\b/);
-  assert.match(cssRule(uiCss, "[data-flash] .ss-dot"), /animation:\s*ss-flash-dot/);
+});
+
+test("刚写入（#427，10-10）：批量移除也按行错开缩回——Skills 批量两种操作都挂，MCP 批量删除画空心时挂", () => {
+  const skills = read("src/SkillsTab.tsx");
+  const batch = skills.slice(
+    skills.indexOf("const batch = (press"),
+    skills.indexOf("const batchWrite"),
+  );
+  assert.match(
+    batch,
+    /setOptimisticFor\(cells, op === "link" \? "linked" : "missing"\);\s*setFlash\(\s*cellFlash\(\[cells\.map\(skillCellKey\), op === "link" \? "linked" : "missing"\]\),?\s*\);/,
+  );
+  const mcp = read("src/McpTab.tsx");
+  const del = mcp.slice(mcp.indexOf("const deleteOriginal = "), mcp.indexOf("const cannot = "));
+  assert.match(
+    del,
+    /setOptimisticFor\(keys, "missing"\);\s*setFlash\(cellFlash\(\[keys, "missing"\]\)\);/,
+  );
+  // 缩回只在原来是 ● 的格上播，并跟加上一样带按行错开的延迟
+  assert.match(
+    uiCss,
+    /\[data-flash\] \.ss-dot--missing\[data-from="linked"\] \.ss-dot__fill \{\s*animation: ss-fill-shrink var\(--dur-fill\) var\(--spring-slide\) var\(--flash-delay, 0ms\) both;/,
+  );
+});
+
+test("刚写入（#427 审查）：MCP 批量撤销回来的格也播；放过去用移动时原处的格缩回", () => {
+  const mcp = read("src/McpTab.tsx");
+  // 撤销回来的格由调用方给（back），不再只给单格
+  assert.match(mcp, /if \(back\) setFlash\(cellFlash\(\.\.\.back\)\);/);
+  assert.match(mcp, /undoWrite\(undoId, keyId, text, undefined, undefined, \[\s*\[removed\.map/);
+  assert.match(mcp, /undoWrite\(mainUndo, keyId, rowText, one, undoIgnore, writtenBack\)/);
+  assert.match(
+    mcp,
+    /setOptimisticFor\(fromKeys, "missing"\);\s*\/\/[^\n]*\n\s*setFlash\(cellFlash\(\[fromKeys, "missing"\]\)\);/,
+  );
 });
 
 test("格子下方浮起的忙碌一句不接指针：Matrix 不再为它拦 portal 冒上来的悬停 / 右键", () => {
@@ -210,7 +327,11 @@ test("Empty above：有图时图的上沿按机面上沿量，调用方给上面
     /padding-top:\s*calc\(230px - var\(--empty-above, 50px\)\)/,
   );
   const domain = read("src/DomainView.tsx");
-  assert.match(domain, /above=\{art === "noDirs" \? ABOVE_TABLE : ABOVE_TABLE_WITH_SOURCES\}/);
+  // 表头不画时（#612）不给，同没有表格的空态从页面头下量
+  assert.match(
+    domain,
+    /above=\{bare \? undefined : art === "noDirs" \? ABOVE_TABLE : ABOVE_TABLE_WITH_SOURCES\}/,
+  );
   assert.doesNotMatch(read("src/Matrix.css"), /mx-emptyart/);
   assert.doesNotMatch(domain, /多选纳入式/);
 });
@@ -296,7 +417,11 @@ test("Toast trail：成功档「名字 · 读数」有正式槽位，不借 reas
   assert.match(cssRule(uiCss, ".ss-toast__trail"), /gap:\s*var\(--space-xs\)/);
   const src = read("src/ui/Toast.tsx");
   assert.doesNotMatch(src, /tier/);
-  for (const page of ["src/pages/AddSourcePage.tsx", "src/pages/SettingsPage.tsx"]) {
+  for (const page of [
+    "src/pages/SkillSourcesPage.tsx",
+    "src/pages/ScopedSources.tsx",
+    "src/pages/SettingsPage.tsx",
+  ]) {
     assert.doesNotMatch(read(page), /tier=|reason="已建好|reason=\{rest/, page);
   }
 });
@@ -306,11 +431,9 @@ test("时长 token：行收起 --dur-collapse 200、刚加入闪 --dur-flash 900
   assert.match(tokens, /--dur-collapse: 200ms;/);
   assert.match(tokens, /--dur-flash: 900ms;/);
   assert.match(tokens, /--dur-collapse: 0ms;/);
-  const css = read("src/SourceRow.css");
-  assert.match(css, /animation: srcline-leave var\(--dur-collapse\)/);
-  assert.match(css, /animation: srcline-flash var\(--dur-flash\)/);
+  // 存放位置页 / 配置文件页刚加上的一行描框淡掉取 --dur-flash（#638，原来源行的收起与闪随 #646 删掉的旧排法去掉）
+  const css = read("src/pages/ScopedSources.css");
+  assert.match(css, /transition: outline-color var\(--dur-flash\)/);
   assert.doesNotMatch(css, /\b(200|900)ms\b/);
-  const page = read("src/pages/SourcesPage.tsx");
-  assert.match(page, /motionMs\("--dur-collapse"\)/);
-  assert.doesNotMatch(page, /LEAVE_MS/);
+  assert.match(read("src/PickModels.tsx"), /motionMs\("--dur-collapse"\)/);
 });

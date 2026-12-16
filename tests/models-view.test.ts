@@ -23,6 +23,8 @@ import {
   codexKeyKind,
   anyGatewayOn,
   codexListSwitchReason,
+  codexSwitchOn,
+  switchDisabledReason,
   contextLabel,
 } from "../src/modelsView.ts";
 import { CODEX } from "../src/modelsView.ts";
@@ -51,7 +53,7 @@ const state = (overrides: Partial<CodexFixture> = {}): GatewayState =>
     ...overrides,
   });
 
-const { CodexKeySlot, CodexSwitch } = await import("../src/codexControls.tsx");
+const { CodexKeySlot, CodexSwitch, CodexRowTodos } = await import("../src/codexControls.tsx");
 
 const noop = () => {};
 
@@ -96,11 +98,8 @@ test("enableDisabledReason 按优先级返回原因：待接管 > 冲突 > 一�
     enableDisabledReason(state({ conflict: "已有 model_provider = custom" })),
     "已有 model_provider = custom",
   );
-  assert.equal(enableDisabledReason(state({ models: NO_MODELS })), "先在「选模型」里选一个模型");
-  assert.equal(
-    enableDisabledReason(state({ models: picked("官方/gpt-6") })),
-    "先在「选模型」里选一个模型",
-  );
+  assert.equal(enableDisabledReason(state({ models: NO_MODELS })), "先选一个第三方模型");
+  assert.equal(enableDisabledReason(state({ models: picked("官方/gpt-6") })), "先选一个第三方模型");
   assert.equal(enableDisabledReason(state()), null);
 });
 
@@ -138,8 +137,8 @@ test("重启、启动写桌面应用本身的名字（2026-09-30 起 Codex 桌�
     restartConsequence("ChatGPT"),
     "ChatGPT 会退出再打开，它和终端里 Codex 进行中的对话都会中断",
   );
-  assert.equal(restartStillStale("ChatGPT"), "ChatGPT 15 秒内没换上新配置，稍后再试一次");
-  assert.equal(launchTip("ChatGPT"), "打开 ChatGPT 桌面应用，它会用上现在的模型设置");
+  assert.equal(restartStillStale("ChatGPT"), "ChatGPT 15 秒内未加载新配置，稍后再试一次");
+  assert.equal(launchTip("ChatGPT"), "启动 ChatGPT 桌面应用，它会用上现在的模型设置");
 });
 
 test("启动 Codex：网关开着、Codex 没在跑、空闲时才出键；键显示着也轮询，用户自己打开了键就消失", () => {
@@ -165,7 +164,7 @@ test("启动 Codex：网关开着、Codex 没在跑、空闲时才出键；键�
   assert.equal(shouldPollRestart(down, idle), true);
   assert.equal(shouldPollRestart(down, { kind: "launching" }), false, "启动中由自己轮询");
   assert.equal(shouldPollRestart(state({ enabled: true, codex: codex(true) }), idle), false);
-  assert.equal(launchTip("Codex"), "打开 Codex 桌面应用，它会用上现在的模型设置");
+  assert.equal(launchTip("Codex"), "启动 Codex 桌面应用，它会用上现在的模型设置");
 });
 
 test("路由没在跑：先自愈，自愈过仍没起来才出横幅", () => {
@@ -211,7 +210,7 @@ test("CodexSwitch：标准开关（旁边不点指示点，开着由刻线说）
   assert.match(off, /role="switch" aria-checked="false"/);
   assert.match(
     off,
-    /role="tooltip"[^>]*>打开后，选好的模型会出现在 Codex 的模型列表里；会改 ~\/\.codex\/config\.toml 里的一处设置；Sophia 需要保持运行，退出时自动改回官方，下次打开再接上</,
+    /role="tooltip"[^>]*><span class="ss-tip__line">打开后，所选模型会出现在 Codex 的模型列表中。需保持 Sophia 运行。<\/span><span class="ss-tip__line ss-tip__detail">将修改 ~\/\.codex\/config\.toml 中的 model_catalog_json、openai_base_url；退出 Sophia 时自动恢复，下次打开时重新接入。<\/span>/,
   );
 });
 
@@ -227,7 +226,7 @@ test("CodexSwitch 乐观翻转：拨下去写配置期间滑块已在拨过去�
   );
   assert.match(
     on,
-    /role="tooltip"[^>]*>关掉后，Codex 只保留官方模型；~\/\.codex\/config\.toml 会恢复原样；Sophia 需要保持运行，退出时自动改回官方，下次打开再接上</,
+    /role="tooltip"[^>]*><span class="ss-tip__line">关闭后，Codex 仅使用官方模型。<\/span><span class="ss-tip__line ss-tip__detail">~\/\.codex\/config\.toml 将恢复原样。<\/span>/,
   );
   const off = render(CodexSwitch, {
     ...switchProps({ enabled: true }),
@@ -240,11 +239,11 @@ test("CodexSwitch 乐观翻转：拨下去写配置期间滑块已在拨过去�
   assert.doesNotMatch(src, /PendingSwitch|pending=\{|confirmSwitch|gatewayConfirmText|重启并/);
 });
 
-test("CodexSwitch 一个第三方模型都没选：开关禁用，按下即出「先在「选模型」里选一个模型」", () => {
+test("CodexSwitch 一个第三方模型都没选：开关禁用，按下即出「先选一个第三方模型」", () => {
   const html = render(CodexSwitch, switchProps({ models: NO_MODELS }));
   assert.match(
     html,
-    /role="switch" aria-checked="false"[^>]*disabled=""[^]*?role="tooltip"[^>]*>先在「选模型」里选一个模型</,
+    /role="switch" aria-checked="false"[^>]*disabled=""[^]*?role="tooltip"[^>]*>先选一个第三方模型</,
   );
 });
 
@@ -256,7 +255,7 @@ test("CodexSwitch 拨开关之后：开关原位锁住（过了 0.3 秒门槛换
   });
   assert.match(
     html,
-    /class="codex-switch"><span class="ss-locked" aria-busy="true">[^]*role="switch" aria-checked="true"/,
+    /class="codex-switch"><span class="ss-locked" data-busyslot="" aria-busy="true">[^]*role="switch" aria-checked="true"/,
   );
   assert.doesNotMatch(html, /title="正在处理上一步"/);
   assert.doesNotMatch(html, /ss-spinner/);
@@ -291,14 +290,17 @@ test("CodexKeySlot 重启中：0.3 秒门槛之前键照旧、点不动；已生
     ...slotProps({ enabled: true, needsCodexRestart: true }),
     phase: { kind: "restarting" },
   });
-  assert.match(busyHtml, /^<span class="ss-locked" aria-busy="true">[^]*重启生效<\/button>/);
+  assert.match(busyHtml, /^<span class="ss-locked" data-busyslot="" aria-busy="true">[^]*重启生效<\/button>/);
   assert.doesNotMatch(busyHtml, /ss-spinner/);
   // 忙碌走组件库唯一的 0.3 秒门槛（BusySlot），不再自拼刻度 + 文字
   const src = withCopy(readFileSync(new URL("../src/codexControls.tsx", import.meta.url), "utf8"));
   assert.match(
     src,
-    /<BusySlot\s+busy\s+label=\{\s*restarting\s*\?\s*t\("正在重启\{app\}", \{ app \}\)\s*:\s*t\("正在启动\{app\}", \{ app \}\)\s*\}/,
+    /const busyLabel = restart\s*\?\s*t\("正在重启\{app\}", \{ app \}\)\s*:\s*t\("正在启动\{app\}", \{ app \}\);/,
   );
+  // 节头：刻度 + 一句；托盘：同一颗键原位平贴 + 刻度，那一句是读屏名、也进提示框（DESIGN-components「忙碌」例外三）
+  assert.match(src, /<BusySlot busy=\{working\} label=\{busyLabel\}>/);
+  assert.match(src, /<BusySlot busy=\{working\} mode="key" label=\{busyLabel\}>/);
   assert.doesNotMatch(src, /useBusyShown|Spinner/);
   const doneHtml = render(CodexKeySlot, {
     ...slotProps({ enabled: true }),
@@ -317,14 +319,14 @@ test("CodexKeySlot 启动 Codex：开着、Codex 没在跑才出键，提示框�
     onLaunch: noop,
   });
   assert.match(html, />启动 Codex<\/button>/);
-  assert.match(html, /role="tooltip"[^>]*>打开 Codex 桌面应用，它会用上现在的模型设置</);
+  assert.match(html, /role="tooltip"[^>]*>启动 Codex 桌面应用，它会用上现在的模型设置</);
   assert.doesNotMatch(render(CodexKeySlot, { ...slotProps({}), onLaunch: noop }), /启动 Codex/);
   const launching = render(CodexKeySlot, {
     ...slotProps({ enabled: true }),
     onLaunch: noop,
     phase: { kind: "launching" },
   });
-  assert.match(launching, /ss-locked" aria-busy="true"[^]*启动 Codex<\/button>/);
+  assert.match(launching, /ss-locked" data-busyslot="" aria-busy="true"[^]*启动 Codex<\/button>/);
   const launched = render(CodexKeySlot, {
     ...slotProps({ enabled: true }),
     onLaunch: noop,
@@ -342,6 +344,56 @@ test("predictEnabled：先画做成之后的样子（Codex 没在跑时删掉最
   const off = predictEnabled(state({ enabled: true, router: { ...router, running: true } }), false);
   assert.equal(codexGateway(off).enabled, false);
   assert.equal(off.router.running, false);
+});
+
+// #445：开着时别的程序改了 Sophia 写的 openai_base_url（cc-switch 一类）：后端说 `overridden`
+const overridden = (overrides: Partial<CodexFixture> = {}) =>
+  state({
+    enabled: false,
+    wanted: true,
+    overridden: true,
+    conflict: 'Codex 设置里已有别的工具写入的 openai_base_url = "http://127.0.0.1:15721/v1"，不会覆盖它。请先在对应工具里恢复',
+    ...overrides,
+  });
+
+test("#445 开着时设置被别处改了：开关仍画开、能关（Codex 页、模型列表行同一判断），不拿冲突句当禁用原因", () => {
+  const s = overridden();
+  assert.equal(switchDisabledReason(s), null);
+  assert.equal(codexListSwitchReason(s), null);
+  assert.equal(codexSwitchOn(s), true);
+  const html = render(CodexSwitch, { ...switchProps(), state: s });
+  assert.match(html, /role="switch" aria-checked="true"/);
+  assert.doesNotMatch(html, /aria-disabled="true"/);
+  // 没开着时设置里本来就有别人的值：照旧关着、按下说冲突
+  const off = state({ conflict: "冲突" });
+  assert.equal(codexSwitchOn(off), false);
+  assert.equal(switchDisabledReason(off), "冲突");
+  // 拨关之后先画的样子：不再算被改，开关当即关
+  assert.equal(codexSwitchOn(predictEnabled(s, false)), false);
+});
+
+test("#445 行下说明：主句 + 原因，冲突原文进「!」；没被改不画", () => {
+  const todos = (g: GatewayState) =>
+    render(CodexRowTodos, {
+      agent: "codex",
+      state: { gateway: g, modelsSupported: true, usage: null },
+      onNotice: noop,
+      onError: noop,
+      onGatewayState: noop,
+    });
+  const html = todos(overridden());
+  assert.match(
+    html,
+    /ss-noticepanel__message">Codex 的设置被别的程序改了，第三方模型无法使用<span class="ss-noticepanel__reason"> · 关掉开关即可移除 Sophia 写入的内容</,
+  );
+  // 「!」是入口，悬浮卡里是后端的冲突原句
+  assert.match(html, /aria-label="查看错误详情"/);
+  const src = readFileSync(new URL("../src/codexControls.tsx", import.meta.url), "utf8");
+  assert.match(src, /technical=\{codex\.conflict\}/);
+  // 不是待办：没有键（出口是开关本身）
+  assert.doesNotMatch(html, /<button[^>]*>修复</);
+  assert.equal(todos(state({ enabled: true })), "");
+  assert.equal(todos(state({ conflict: "冲突" })), "");
 });
 
 test("settleAfterRestart：发完结束信号等旧进程退——先读到旧配置不算失败，等到换上才算成；等满才说没换上", async () => {
@@ -490,6 +542,27 @@ test("Codex 能力控件只有一份：模型页那一行与托盘能力行都�
     assert.match(src, /<CodexKeySlot/);
     assert.doesNotMatch(src, /<Switch\b|uninstall|launchTip|restartTip|useBusyShown/);
   }
+  // #472：选模型浮层勾选列表里的模型 id 用等宽那一档 13（不随行名 15）
+  const pickCss = readFileSync(new URL("../src/PickModels.css", import.meta.url), "utf8");
+  assert.match(pickCss, /\.pick-main__id \{\s*font-size: var\(--size-mono\);/);
+  assert.match(
+    readFileSync(new URL("../src/PickModels.tsx", import.meta.url), "utf8"),
+    /<span className="pick-main__id">\s*<Mono inherit>\{m\.displayName\}<\/Mono>/,
+  );
+  // #472 审查：行下待办条（接管、修复、切回没做完、名单挡住）是 section 档，占满行宽（DESIGN-components「灰面板」）
+  for (const [file, count] of [
+    ["codexControls.tsx", 2],
+    ["claudeControls.tsx", 2],
+    ["workbuddyControls.tsx", 2],
+  ] as const) {
+    const src = readFileSync(new URL(`../src/${file}`, import.meta.url), "utf8");
+    const todos = src.slice(src.indexOf("RowTodos("));
+    assert.equal(todos.match(/<NoticePanel\s+scope="section"/g)?.length, count, file);
+    assert.doesNotMatch(todos, /<NoticePanel\s+(?!\s|scope=)/, file);
+  }
+  // #472 Q1：开关关着那行的第二行同一种灰（ink-faint），不再淡到 ctl-edge
+  const modelsCss = readFileSync(new URL("../src/shell/ModelsPage.css", import.meta.url), "utf8");
+  assert.doesNotMatch(modelsCss, /models-row__counts\[data-off\]|ctl-edge/);
   // 页面文件里不再写组件库的内部类
   for (const file of [
     "shell/ModelsPage.tsx",
@@ -547,7 +620,7 @@ test("R46 路由两家共用：只有 Claude 开着时路由没在跑也要说�
 });
 
 test("行上 Codex 开关按不动的原因（选模型、接管都在这一行上，同托盘那一句）；开着永远能关", () => {
-  assert.equal(codexListSwitchReason(state({ models: NO_MODELS })), "先在「选模型」里选一个模型");
+  assert.equal(codexListSwitchReason(state({ models: NO_MODELS })), "先选一个第三方模型");
   assert.equal(
     codexListSwitchReason(state({ takeover: { baseUrl: "https://x", selectedCount: 1 } })),
     "本机当前由 agents-manager 启用，请先接管",

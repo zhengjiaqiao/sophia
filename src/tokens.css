@@ -2,8 +2,8 @@
    docs/DESIGN-components.md，为什么这样定见 docs/DESIGN-decisions.md）。
    全项目只有这个文件可以写字面色值，别处一律 var(--…)——scripts/lint-ui.mjs 强制这一条。
 
-   字体只引用到的 latin 子集与字重：Barlow 400/500/600（正文、按钮、计数 tabular-nums）、
-   Barlow Condensed 600/700（页面名、区域小标题、页签、区块小标、列头）、
+   字体只引用到的 latin 子集与字重：Barlow 400/500/600（界面全部文字，计数 tabular-nums）、
+   Barlow Condensed 600/700（应用界面不再用，2026-10-08 #313 R4；官网 website/ 引用这份 token，演示里还在用）、
    IBM Plex Mono 400/500（只给 id、路径、版本号）。整包含全字重与西里尔 / 越南语等子集，
    桌面应用不该为没用上的字形付体积。字体文件打进应用，不走 CDN（DESIGN「Typography › 字族」）。 */
 @import "@fontsource/barlow/latin-400.css";
@@ -24,43 +24,80 @@
   --hairline: #e3e3df; /* 边线：机面与浮层的边、表头底、输入框边、禁用边 */
   --row-line: #ededea; /* 行线 */
   --ctl-border: #d4d4cf; /* 忙碌刻度的静止刻线；首字母方块的边；勾上且禁用的勾选框底；墨面上的次字（键与滑块的边由 --raise 的环给） */
-  --ctl-edge: #bdbdb7; /* 边升一档：有边的块（目标框）悬停时的边、还不存在的列的虚线；禁用的图标按钮的图形 */
-  --track: #dcdcd7; /* 深一档的灰：surface 底（选择行）上的格子悬停光晕——hairline 在 surface 上看不见 */
-  --ink: #1c1c1a; /* 主文字、墨键、提示框（唯一的墨窗）、实心格点、勾选框勾上、选中的来源胶囊、忙碌刻度亮的那根、焦点环（不用纯黑：16.6:1 已够） */
+  --ctl-edge: #bdbdb7; /* 边升一档：有边的块（目标框）悬停时的边、还不存在的列的虚线；禁用的图标按钮的图形；格子上「没有或用不了」的 ○ 与 ⊘ */
+  --track: #dcdcd7; /* 深一档的灰：surface 底（选择行）上的格子悬停光晕——hairline 在 surface 上看不见；关着的开关槽 */
+  --ink: #1c1c1a; /* 主文字、墨键、提示框（唯一的墨窗）、实心格点、勾选框勾上、选中的来源胶囊、忙碌刻度亮的那根（焦点环 2026-10-08 起是 accent；不用纯黑：16.6:1 已够） */
   --ink-mute: #4e4e4a; /* 次要文字、浅键字、占位字、图标按钮图形、拉手箭头、状态点的环、输入框聚焦边；墨面上的分隔线 */
-  --ink-faint: #6f6f6a; /* 文字里只给计数、等宽读数与不可用的字；勾选框内环、无格短横 */
-  --accent: #e0652a; /* 只表示「开着 / 在生效」：开关刻条 + 指示点。别处出现都是缺陷 */
+  --ink-faint: #6c6c67; /* 说明句（设置行、列表行的灰字，#313 R1；悬停行带 surface 上也 ≥ 4.5，#385）、来历、计数、等宽读数与不可用的字；勾选框内环、无格短横 */
+  --accent: #e0652a; /* 激活态（开着、选中、主动作、焦点）：只落在开关刻条、指示点、焦点环上。别处出现都是缺陷 */
+  /* 语义色（DESIGN「Colors › 强调色与语义色」，2026-10-08 ADR 0004；2026-10-09 #349 补进来与 front-matter 对齐）：只上记号，字不上色 */
+  --bad: #c8372d; /* 异常：格子以外的异常记号「!」（红色三角，全应用只这一种，#513）；格子上不用，失效的虚线环是 ink（#455） */
+  --new: #2563d9; /* 有新东西：灰面板「有新版本」的点 */
+  --ok: #2b8f55; /* 成功 / 已就绪：✓ 已安装的对勾 */
+  /* 用量条（DESIGN「用量 › 用量条」，2026-10-09 状态小脸）：一律中性灰细条，不按档上色。
+     条对凹槽 4.3（深色 4.6），过非文字 3:1 */
+  --gauge-fill: var(--ink-faint); /* 条 */
+  --gauge-groove: var(--row-line); /* 凹槽 */
+  /* 状态小脸 UsageFace 的底色（DESIGN「用量 › 状态小脸」，2026-10-09；#628 由四档改五档）：按 core 的 face，只上小脸，
+     不进别处。相邻两档在 OKLab 里拉开 0.07–0.10（16px 下要一眼分开）；low 的杏色比 --accent 浅得多 */
+  --mood-full: #9bddb4; /* 薄荷：剩 > 80% */
+  --mood-plenty: #d3e68a; /* 黄绿：剩 50%–80% */
+  --mood-half: #ffd45e; /* 黄：剩 30%–50% */
+  --mood-low: #ffb07a; /* 杏：剩 10%–30% */
+  --mood-last: #ff8f9c; /* 玫瑰：剩 0–10% 与用尽 */
+  --mood-ink: #1c1c1a; /* 小脸的五官：两种外观都是深墨，不随 --ink 反相（例外，同 --cat-body） */
   /* prettier-ignore */
   --accent-halo: rgba(224, 101, 42, 0.14); /* 指示点外一圈 2px 的灯罩环：同一个橙的 14%，平的色环、不发光（只给指示点 Indicator） */
 
-  /* ---- 字（DESIGN「Typography」）：Barlow + Barlow Condensed + 苹方，等宽只给 id。
+  /* ---- 字（DESIGN「Typography」）：Barlow + 苹方，等宽只给 id；--font-cond 只给官网，应用界面不用（lint-ui 把关）。
      三个字族都没有中文字形，CJK 回退栈写全。中文字族单抽成 --font-cjk：繁体只换它（文件末尾 :lang(zh-Hant)） ---- */
   --font-cjk: "PingFang SC", "Microsoft YaHei";
   --font-ui: Barlow, var(--font-cjk), sans-serif;
   --font-cond: "Barlow Condensed", var(--font-cjk), sans-serif;
   --font-mono: "IBM Plex Mono", ui-monospace, var(--font-cjk), monospace;
 
-  /* 字号（DESIGN「层级：六档」）：在用五档；display 28 随整窗二级页（SubPage）一起删了，规范里留作档位、
-     真用上时再加回来。14 仍然不用：14 与 15 眼睛分不出来。
-     nav（页签）是 body 的变体（Condensed 15 / 700，选中同重，经 Cap 大写），不是第七档；
-     字标是 SVG 资产，不是字 */
-  --size-title: 20px; /* Condensed 700：页面名（Codex、设置、添加来源到 CardBox），原样、字距 0 */
-  --size-head: 16px; /* Condensed 600：确认框标题、区域小标题、能力节名 */
-  --size-body: 15px; /* Barlow 400：表格、说明、条目名、确认框正文；页签 Condensed 700 */
-  --size-caption: 13px; /* Barlow：按钮 600；副行、浅键、来源胶囊、模型片、提示条 400 */
-  --size-label: 12px; /* 列头与区块小标 Condensed 600；计数 Barlow tabular；id 与路径 Plex Mono */
+  /* 字的各档（DESIGN「Typography › 层级」与 front-matter typography，2026-10-08 #313；2026-10-09 #349 补齐）：
+     每一档字号、字重、首选字族各一个变量，与 front-matter 逐项一致（tests/design-tokens.test.ts）。
+     这里只放规范的值；字标是 SVG 资产，不是字 */
+  --size-title: 22px; /* 页面名：模型、设置、添加来源到 CardBox，原样、字距 0 */
+  --weight-title: 600;
+  --family-title: var(--font-ui);
+  --size-section: 17px; /* 节名：设置的节、发现与用量的组；一页里唯一的粗字 */
+  --weight-section: 600;
+  --family-section: var(--font-ui);
+  --size-head: 16px; /* 确认框标题、能力节名 */
+  --weight-head: 600;
+  --family-head: var(--font-ui);
+  --size-body: 15px; /* 行名、表格、条目名、确认框正文 */
+  --weight-body: 400;
+  --family-body: var(--font-ui);
+  --size-card-name: 15px; /* 线框卡卡头的名字：发现页的仓库卡、用量页的卡头 */
+  --weight-card-name: 500;
+  --family-card-name: var(--font-ui);
+  --size-nav: 15px; /* 侧栏项与页面头页签，选中 500 */
+  --weight-nav: 400;
+  --family-nav: var(--font-ui);
+  --size-button: 14px; /* 按钮、浅键 */
+  --weight-button: 500;
+  --family-button: var(--font-ui);
+  --size-caption: 14px; /* 说明与副行（ink-faint）；筛选胶囊、紧凑页签 */
+  --weight-caption: 400;
+  --family-caption: var(--font-ui);
+  --size-label: 13px; /* 列头与区块小标，原样不大写 */
+  --weight-label: 500;
+  --family-label: var(--font-ui);
+  --size-count: 13px; /* 计数、来历：Barlow tabular */
+  --weight-count: 400;
+  --family-count: var(--font-ui);
+  --size-mono: 13px; /* id、路径、版本号 */
+  --weight-mono: 400;
+  --family-mono: var(--font-mono);
 
   --leading-title: 1.3;
   --leading-head: 1.4;
   --leading-body: 1.6;
   --leading-caption: 1.5;
-  --leading-label: 1.6;
-
-  /* 正字距只给经 Cap 的拉丁 run（页签、区块小标、列头 agent 名、结构词标题），只在 ui.css 里
-     Cap 的规则里引用（lint-ui 的 cap-only）。汉字永远 0；页面名原样、字距 0；没有负字距 */
-  --track-nav: 1.17px;
-  --track-label: 0.96px;
-  --track-head: 1.1px;
+  --leading-label: 1.5;
 
   /* ---- 间距（DESIGN「Layout」）：基准 8px，留白往大了给 ---- */
   --space-xxs: 4px;
@@ -76,6 +113,7 @@
   --radius-mark: 4px; /* 勾选框、首字母方块 */
   --radius-knob: 4px; /* 开关滑块 */
   --radius-track: 5px; /* 开关凹槽 */
+  --radius-gauge: 2px; /* 用量条（高 4 的细条，槽与填充同一个圆角；2026-10-09 状态小脸，原 3） */
   --radius-control: 7px; /* 按键、浅键、输入框、页签滑块、图标按钮悬停底、侧栏选中项、下拉高亮行、列表行悬停带、提示框 */
   --radius-tab-track: 10px; /* 页签滑槽 */
   --radius-face: 12px; /* 机面、灰面板 */
@@ -114,6 +152,9 @@
      spec 2026-09-30-language-and-theme R14）。值是 WebKit 的系统颜色关键字，随窗口外观与系统强调色自动变；
      全应用只有这里写系统关键字，托盘读变量 ---- */
   --font-system: -apple-system, BlinkMacSystemFont, var(--font-cjk), sans-serif;
+  /* 系统菜单的字号：正文 13、小字 11（#618 实测 macOS 26 的 NSMenu：小标题与副行 11）。托盘把 --size-caption / --size-label 换成它们，不跟主窗口的字号档走 */
+  --size-system: 13px;
+  --size-system-small: 11px;
   --sys-label: -apple-system-label;
   --sys-secondary: -apple-system-secondary-label;
   --sys-separator: -apple-system-separator;
@@ -135,6 +176,9 @@
   /* 确认框的遮罩：底色 --veil（浅色是 ink）× 16%，整面压暗一档 */
   --veil: var(--ink);
   --veil-opacity: 0.16;
+  /* 淡遮罩（选模型浮层背后整窗一层，点了关浮层，spec 2026-10-08-models-rework R7）：同一个底色 --veil × 10%，
+     比确认框那层浅——浮层不是弹窗，只是把页面推后一点 */
+  --veil-soft: 0.1;
 
   /* ---- 功能性渐变：可滚动区域被裁掉的边缘 16px 渐隐（face → 透明），提示那边还有内容 ---- */
   --fade-edge: 16px;
@@ -156,7 +200,7 @@
   /* ---- 动效（DESIGN-components「控件有重量：抬起的东西三态」「尺寸、焦点与动效」）：会移动的实物用阻尼弹簧，颜色不用弹簧。
      prefers-reduced-motion 下全部退化为即时状态变化（ui.css 末尾）。
      JS 要等一段过渡播完再卸载 / 淡出的地方经 ui/motion.ts 的 motionMs() 读这里的值，不另写一份常量 ---- */
-  --motion-fast: 120ms; /* 颜色、底色、透明度、悬停时影子变重、刻条换色、刚点亮反色 */
+  --motion-fast: 120ms; /* 颜色、底色、透明度、悬停时影子变重、刻条换色 */
   --ease-mech: cubic-bezier(0.2, 0.8, 0.2, 1); /* 配 --motion-fast；也用于按下过程 */
   --dur-press: 70ms; /* 按下：影子收成 pressed、按压变形、默认键底色转 surface（--ease-mech） */
   --dur-release: 180ms; /* 松开：变形用 --spring-slide 回位 */
@@ -167,6 +211,11 @@
   --dur-collapse: 200ms; /* 刚移除的一行收起（高 → 0、淡出），下面的行跟着平移（--ease-mech） */
   --dur-flash: 900ms; /* 刚加进来的一行 surface 行带闪一下（--ease-mech） */
   --dur-join: 400ms; /* 「加入」：勾上的一项从勾选处抛出、折返飞进它加入的集合（ui/join.ts，线性时间轴上自带先慢后快） */
+  --dur-fill: 260ms; /* 格子刚加上：实心从中心长出来（scale 0 → 1，--spring-slide）；刚去掉时同一条缩回 */
+  --dur-fill-ring: 160ms; /* 同时 ○ 的细环淡出（去掉时淡入，--ease-mech） */
+  --dur-fill-ripple: 520ms; /* 加上时一块 ctl-edge 浅灰圆面从 10px 扩到约 26px（1 → 2.6 倍）、淡出（--ease-mech） */
+  --dur-fill-stagger: 25ms; /* 批量加上、去掉：按行错开，一行晚一档依次长出来 / 缩回 */
+  --dur-fill-stagger-max: 300ms; /* 整批错开封顶：行多时每行的步长缩成 300 ÷ (行数 − 1) */
   /* 阻尼比 0.8、响应 0.25s 的弹簧阶跃响应，0.32s 窗口取 24 点：过冲 1.5%、末端残差 < 0.2%（停稳不弹）。
      同一条曲线按不同时长播放：越重越慢 */
   /* prettier-ignore */
@@ -180,7 +229,7 @@
 
   /* ---- 层（z-index）：从低到高一条梯子，组件与页面都只引用这里（lint-ui 的 z-index 规则）。
      页面自己的吸顶层写成相对 --z-pushed 的 calc，都不高过它上下这一段：位置页来源筛选 −3（5）/ 列头 −2（6）、
-     吸顶页面头 −1（7）、机面边缘渐隐 +1（9）；右下提示叠同浮起小窗（--z-toast） ---- */
+     吸顶页面头 −1（7）、机面边缘渐隐 +1（9）；底部居中提示叠同浮起小窗（--z-toast，与锚点提示条同层：锚点那条挂在 body 末尾、后挂的在上） ---- */
   --z-fade: 1; /* 滚动区边缘的渐隐：压在同一滚动区的内容上 */
   --z-pushed: 8; /* 机面里推入的一页（PushedPage）：高过位置页吸顶的页面头（7），低过机面边缘渐隐（9） */
   --z-layer: 35; /* 小浮层：下拉、菜单、选择器 */
@@ -234,8 +283,18 @@
     --track: #3b3b37;
     --ink: #ecebe5;
     --ink-mute: #b5b4ad;
-    --ink-faint: #8f8e87;
+    --ink-faint: #94938c;
     --accent: #f0804a;
+    --bad: #e5675c;
+    --new: #6c9bf0;
+    --ok: #5bc284;
+    /* 状态小脸：降亮度、降饱和，深色里小脸不是页面上最亮的东西（都暗过 --ink）；五官仍是深墨，对底色 ≥ 5 */
+    --mood-full: #7bb18f;
+    --mood-plenty: #abba6f;
+    --mood-half: #ceab4b;
+    --mood-low: #cb8b5f;
+    --mood-last: #d0747f;
+    --mood-ink: #1c1c1a;
     /* 开关滑块提亮到 ctl-edge（对机面 2.6）：按键面 paper 放在凹面上几乎看不出（开关的变量钩子，只动开关） */
     --switch-knob: var(--ctl-edge);
     /* 系统小按键在深色菜单里：白 14% 的底、亮一点的细边 */
@@ -271,6 +330,7 @@
     /* 确认框遮罩：深色里墨是浅色，遮罩改用最深的凹面色、浓一些，仍是压暗 */
     --veil: var(--recess);
     --veil-opacity: 0.45;
+    --veil-soft: 0.28;
   }
 }
 
@@ -287,6 +347,11 @@
     --dur-collapse: 0ms;
     --dur-flash: 0ms;
     --dur-join: 0ms;
+    --dur-fill: 0ms;
+    --dur-fill-ring: 0ms;
+    --dur-fill-ripple: 0ms;
+    --dur-fill-stagger: 0ms;
+    --dur-fill-stagger-max: 0ms;
     --press-transform: none;
   }
 }

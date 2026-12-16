@@ -9,10 +9,12 @@ import {
   FloatingLayer,
   IconChevronDown,
   Menu,
+  MenuChip,
   MenuItem,
   MenuSeparator,
   ModelChip,
   Mono,
+  SlotChip,
   Switch,
   Tabs,
 } from "../index.ts";
@@ -49,8 +51,8 @@ export function SelectionFamily() {
         <Specimen label="禁用 · 正在处理上一步">
           <Switch checked onChange={noop} label="第三方模型" disabledReason="正在处理上一步" />
         </Specimen>
-        <Specimen label="compact · 以后新出现的自动加到">
-          <Switch size="compact" checked onChange={noop} label="以后新出现的自动加到" />
+        <Specimen label="compact · 新出现的自动加到">
+          <Switch size="compact" checked onChange={noop} label="新出现的自动加到" />
         </Specimen>
       </Block>
 
@@ -81,7 +83,7 @@ export function SelectionFamily() {
 
       <Block
         name="RadioRow"
-        guide="互斥的几项、必选其一，整行可点（MCP 修改生效范围：所有项目 ｜ 只在这些项目）｜ 可多选用 CheckRow，筛选用 Chip"
+        guide="互斥的几项、必选其一，整行可点（MCP 修改生效范围：所有项目 ｜ 只在这些项目；删原件：全部删除 ｜ 只从某个 agent 删除，带一行后果）｜ 可多选用 CheckRow，筛选用 Chip"
       >
         <Specimen label="选中 / 没选" width={240}>
           <div role="radiogroup" aria-label="生效范围">
@@ -93,11 +95,43 @@ export function SelectionFamily() {
             </RadioRow>
           </div>
         </Specimen>
+        <Specimen label="现在所在的那一项选着（修改生效范围）" width={300}>
+          <div role="radiogroup" aria-label="生效范围">
+            <RadioRow checked={false} onSelect={noop}>
+              所有项目（用户级）
+            </RadioRow>
+            <RadioRow checked onSelect={noop} note="现在在这里">
+              CardBox
+            </RadioRow>
+            <RadioRow
+              checked={false}
+              onSelect={noop}
+              disabledReason="在外置磁盘上，暂不支持"
+              note="在外置磁盘上，暂不支持"
+            >
+              video-lab
+            </RadioRow>
+          </div>
+        </Specimen>
+        <Specimen label="两行：名字 + 后果（删原件确认框）" width={340}>
+          <div role="radiogroup" aria-label="删除范围">
+            <RadioRow checked onSelect={noop} detail="Claude Code 和这些 agent 都将无法使用它。">
+              全部删除
+            </RadioRow>
+            <RadioRow
+              checked={false}
+              onSelect={noop}
+              detail="原件会移到通用仓库（.agents），这些 agent 仍可使用；Cline 也将可以使用它。"
+            >
+              只从 Claude Code 删除
+            </RadioRow>
+          </div>
+        </Specimen>
       </Block>
 
       <Block
         name="CheckRow"
-        guide="整行可点的勾选项（设置的 agent 列表、网关里的模型列表）｜ 浮层里的多选用 MenuItem check"
+        guide="整行可点的勾选项（设置的 agent 列表、提供商里的模型列表）｜ 浮层里的多选用 MenuItem check"
       >
         <Specimen label="grid · 勾上" width={240}>
           <CheckRow
@@ -119,13 +153,13 @@ export function SelectionFamily() {
             Cursor
           </CheckRow>
         </Specimen>
-        <Specimen label="grid · 不可选 · 满了" width={240}>
+        <Specimen label="grid · 满了（照常画，按下即说）" width={240}>
           <CheckRow
             size="grid"
             checked={false}
             onChange={noop}
             icon={<AgentIcon id="gemini-cli" name="Gemini CLI" />}
-            disabledReason="最多显示 4 个，先取消一个"
+            refuseReason="最多显示 5 个，先取消一个"
           >
             Gemini CLI
           </CheckRow>
@@ -136,7 +170,7 @@ export function SelectionFamily() {
             checked
             onChange={noop}
             icon={<AgentIcon id="cline" name="Cline" />}
-            note="直接读取，不用链接"
+            note="直接读取，不用软链接"
           >
             Cline
           </CheckRow>
@@ -154,16 +188,16 @@ export function SelectionFamily() {
           </CheckRow>
         </Specimen>
         <Specimen
-          label="small · 表单里附加的一个选项（安装页要填的最后、网关表单的同步）"
+          label="small · 表单里附加的一个选项（安装页要填的最后、提供商表单的同步）"
           width={360}
         >
           <CheckRow size="small" checked={false} onChange={noop}>
-            同时加进 .gitignore
+            不随仓库提交
           </CheckRow>
         </Specimen>
         <Specimen label="small · 悬停" force="hover" width={360}>
           <CheckRow size="small" checked onChange={noop}>
-            同时加进 .gitignore
+            不随仓库提交
           </CheckRow>
         </Specimen>
         <Specimen label="list · 行尾 id" width={360}>
@@ -231,11 +265,60 @@ export function SelectionFamily() {
         </Specimen>
       </Block>
 
+      <Block
+        name="MenuChip / SlotChip"
+        guide="胶囊行最后一颗「末位」：其余项目收在这里，没选过写更多，选了写那个项目并记住 ｜ 前面的胶囊用 Chip"
+      >
+        <Specimen label="从没选过 · 更多">
+          <MenuChip expanded={false} onClick={noop}>
+            更多
+          </MenuChip>
+        </Specimen>
+        <Specimen label="选中 · 项目名 + ˅">
+          <SlotChip
+            name="weibo_mini_program"
+            selected
+            open={false}
+            chevronLabel="换一个项目"
+            onToggle={noop}
+          />
+        </Specimen>
+        <Specimen label="点了前面的胶囊 · 变灰、名字留着">
+          <SlotChip
+            name="weibo_mini_program"
+            selected={false}
+            open={false}
+            chevronLabel="换一个项目"
+            onPick={noop}
+            onToggle={noop}
+          />
+        </Specimen>
+        <Specimen label="单子开着（˅ 出小圆底）">
+          <SlotChip
+            name="weibo_mini_program"
+            selected={false}
+            open
+            chevronLabel="换一个项目"
+            onPick={noop}
+            onToggle={noop}
+          />
+        </Specimen>
+        <Specimen label="长名字截到约 180">
+          <SlotChip
+            name="a-really-long-project-folder-name-from-somewhere"
+            selected
+            open={false}
+            chevronLabel="换一个项目"
+            onToggle={noop}
+          />
+        </Specimen>
+      </Block>
+
       <Block name="ModelChip" guide="已选、可移除的值（在用的模型）｜ 筛选用筛选片">
         <Specimen label="静止">
           <ModelChip name="Kimi K2" id="moonshotai/kimi-k2" onRemove={noop} />
         </Specimen>
-        <Specimen label="两家网关同名 · 带网关后缀">
+        <Specimen label="两家提供商同名 · 带提供商后缀">
           <ModelChip name="GLM-4.6" suffix="openrouter" id="z-ai/glm-4.6" onRemove={noop} />
         </Specimen>
         <Specimen label="× 悬停" force="hover">
@@ -248,15 +331,26 @@ export function SelectionFamily() {
 
       <Block
         name="Menu · MenuItem"
-        guide="浮层里的一组选项：普通 / 单选打勾 / 多选勾选，项高 30、13 号字｜ 页面上常驻的列表用 CheckRow / ListRow"
+        guide="浮层里的一组选项：普通 / 单选打勾 / 多选勾选，项高 30、14 号字｜ 页面上常驻的列表用 CheckRow / ListRow"
       >
-        <Specimen label="单选（项目排序）">
+        <Specimen label="单选 · 名字后灰字 · 末尾一项（筛选行项目单子）">
           <div className="gallery-layer">
-            <Menu label="项目排序">
-              <MenuItem kind="radio" checked>
-                最近活跃
+            <Menu label="切换项目">
+              <MenuItem kind="radio" checked count={41}>
+                全部
               </MenuItem>
-              <MenuItem kind="radio">名称</MenuItem>
+              <MenuSeparator />
+              <MenuItem kind="radio" count={30}>
+                用户级
+              </MenuItem>
+              <MenuItem kind="radio" count={3} note="shop">
+                web
+              </MenuItem>
+              <MenuItem kind="radio" count={1} note="admin">
+                web
+              </MenuItem>
+              <MenuSeparator />
+              <MenuItem>添加项目…</MenuItem>
             </Menu>
           </div>
         </Specimen>
@@ -301,7 +395,7 @@ export function SelectionFamily() {
         </Specimen>
         <Specimen label="普通 · 带副行与标题（MCP 同名挑选）">
           <div className="gallery-layer">
-            <Menu title="notion 有 2 份，写进哪一份？">
+            <Menu title="notion 有 2 份，加哪一份？">
               <MenuItem sub="与另一份差在 url">Claude Code · Project MCPs</MenuItem>
               <MenuItem sub="与另一份差在 url">Codex · User MCPs</MenuItem>
             </Menu>

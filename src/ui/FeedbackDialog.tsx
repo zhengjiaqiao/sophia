@@ -269,6 +269,10 @@ export function FeedbackDialog({ upload, send, onClose, onSent, onGithub }: Feed
       onEscape={() => {
         if (!sendingNow.current) onClose();
       }}
+      // 点遮罩：没写字、没贴截图才收起（没有「还没发送」那一问，写了的不因点偏就没了）
+      onVeil={() => {
+        if (!sendingNow.current && text.trim() === "" && shots.length === 0) onClose();
+      }}
       // ⌘Q 退出：发送中也直接收起，在路上的请求结果不再理会
       onDismiss={onClose}
       onPaste={onPaste}
@@ -424,21 +428,24 @@ export function FeedbackFoot({
         </span>
       ) : null}
       <BusySlot busy={sending} label={t("common.feedback.sending")}>
-        {key.cancelDisabledReason ? (
-          <Button size="row" disabled disabledReason={t(key.cancelDisabledReason)}>
-            {t("common.cancel")}
-          </Button>
-        ) : (
-          <Button size="row" onClick={onCancel}>
-            {t("common.cancel")}
-          </Button>
-        )}
+        <Button
+          size="row"
+          onClick={onCancel}
+          ariaDisabledReason={key.busyReason ? t(key.busyReason) : undefined}
+        >
+          {t("common.cancel")}
+        </Button>
         {key.disabledReason ? (
           <Button variant="primary" size="row" disabled disabledReason={t(key.disabledReason)}>
             {t(key.label)}
           </Button>
         ) : (
-          <Button variant="primary" size="row" onClick={onSend}>
+          <Button
+            variant="primary"
+            size="row"
+            onClick={onSend}
+            ariaDisabledReason={key.busyReason ? t(key.busyReason) : undefined}
+          >
             {t(key.label)}
           </Button>
         )}

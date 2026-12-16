@@ -38,22 +38,3 @@ export function displayPath(path: string): string {
   }
   return path;
 }
-
-/// MCP「配置文件」列的写法（spec 2026-09-30-mcp-config-scope R1）：主目录写成 ~；项目里的文件写成
-/// `~/…/<项目里的相对路径>`（项目名已在前一列：`~/…/.mcp.json`、`~/…/.codex/config.toml`）；别处超过两级的，
-/// 中段省成 …、留文件名（`~/…/claude_desktop_config.json`）。完整路径在提示框里
-export function configPathText(path: string, projectRoot?: string): string {
-  const shown = displayPath(path);
-  const sep = shown.includes("\\") && !shown.includes("/") ? "\\" : "/";
-  if (projectRoot !== undefined) {
-    const root = projectRoot.replace(/[\\/]+$/, "");
-    for (const s of ["/", "\\"]) {
-      if (!path.startsWith(root + s)) continue;
-      const first = displayPath(root).split(sep)[0];
-      return [first, "…", path.slice(root.length + 1)].join(sep);
-    }
-  }
-  const parts = shown.split(sep);
-  if (parts.length <= 3) return shown;
-  return [parts[0], "…", parts[parts.length - 1]].join(sep);
-}

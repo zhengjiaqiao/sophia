@@ -19,11 +19,13 @@ pub mod models;
 pub mod provider_presets;
 pub mod redact;
 pub mod report;
+pub mod skill_scope;
 pub mod skills;
 pub mod store;
 pub mod subscriptions;
 pub mod sync;
 pub mod usage;
+pub mod version_dirs;
 pub mod workbuddy_models;
 
 #[cfg(test)]

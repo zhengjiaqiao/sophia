@@ -14,6 +14,8 @@ export interface SpinnerProps {
   size?: 14 | 24;
   /// 忙什么，作读屏文本
   label: string;
+  /// 旁边的可见文字已经说了忙什么（`BusySlot` 的那一句）：刻度不再有自己的读屏名，免得念两遍
+  decorative?: boolean;
 }
 
 /// 两档的刻度几何（DESIGN：14 宽 → 5 根 1.5 × 7、间距 1.6；24 宽 → 7 根 2 × 10、间距 1.7）。
@@ -24,7 +26,7 @@ export const SWEEP: Record<14 | 24, { ticks: number; width: number; height: numb
     24: { ticks: 7, width: 2, height: 10, gap: 1.7 },
   };
 
-export function Spinner({ size = 14, label }: SpinnerProps) {
+export function Spinner({ size = 14, label, decorative = false }: SpinnerProps) {
   const { ticks, width, height, gap } = SWEEP[size];
   const pitch = width + gap;
   // 一排刻线在 size 宽里居中（总宽 13.9 / 24.2，差的那一点两边分）
@@ -47,8 +49,9 @@ export function Spinner({ size = 14, label }: SpinnerProps) {
       width={size}
       height={height}
       viewBox={`0 0 ${size} ${height}`}
-      role="img"
-      aria-label={label}
+      role={decorative ? undefined : "img"}
+      aria-label={decorative ? undefined : label}
+      aria-hidden={decorative ? "true" : undefined}
     >
       {Array.from({ length: ticks }, (_, i) =>
         tick(+(x0 + i * pitch).toFixed(2), "ss-spinner__tick", i),

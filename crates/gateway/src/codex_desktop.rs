@@ -616,7 +616,7 @@ mod tests {
         });
         let err = d.open().unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::TimedOut);
-        assert_eq!(err.to_string(), "20 秒内没看到 Codex 在运行");
+        assert_eq!(err.to_string(), "Codex 未在 20 秒内启动");
     }
 
     // ----- 显示名：路径指向临时目录 -----

@@ -23,6 +23,8 @@ export interface CodexFixture {
   portNotice?: GatewayPortNotice | null;
   /// Codex「开着」（用户的选择）；不给同 `enabled`
   wanted?: boolean;
+  /// 开着时 Codex 设置被别的程序改出冲突（#445）；不给是 false
+  overridden?: boolean;
   codex: GatewayCodex;
   /// Codex 的接法；不给是借用内置
   mode?: GatewayHookupMode;
@@ -46,13 +48,19 @@ export function picked(...items: string[]): AgentModels {
     const [provider, ...rest] = item.split("/");
     const model = rest.join("/");
     if (provider === "官方") {
-      return { ref: { provider: "@official", model }, displayName: model, providerName: "" };
+      return {
+        ref: { provider: "@official", model },
+        displayName: model,
+        providerName: "",
+        fixed: false,
+      };
     }
     names.add(provider);
     return {
       ref: { provider: provider.toLowerCase(), model },
       displayName: model,
       providerName: provider,
+      fixed: false,
     };
   });
   return { picked: list, groups: [], providers: names.size };
@@ -97,6 +105,7 @@ export function gatewayFixture(f: CodexFixture): GatewayState {
             conflict: f.conflict,
             codex: {
               wanted: f.wanted ?? f.enabled,
+              overridden: f.overridden ?? false,
               needsRestart: f.needsCodexRestart,
               app: f.codex,
               takeover: f.takeover,

@@ -1,15 +1,12 @@
-//! 随包市场数据（`data/market/*.json`）的形状与不变量：热门快照（spec R5）与 MCP 精选（R7）。
+//! 随包市场数据（`data/market/*.json`）的形状与不变量：热门快照（spec R5）与 MCP 装法修正表（#695，取代精选）。
 //! 解析走 core 的公共类型，格式一错这里就红，不会在运行时静默变成空列表。
 
 use serde::Deserialize;
-use sophia_core::market::{
-    curated_mcp, popular_snapshot, LocalText, McpCatalogEntry, McpFieldKind, McpTransport,
-    SkillListing,
-};
-use std::collections::{BTreeMap, BTreeSet};
+use sophia_core::market::mcp_board;
+use sophia_core::market::{popular_snapshot, LocalText, McpFieldKind, McpTransport, SkillListing};
+use std::collections::BTreeSet;
 
 const POPULAR_JSON: &str = include_str!("../data/market/skills-popular.json");
-const CURATED_JSON: &str = include_str!("../data/market/mcp-curated.json");
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -17,26 +14,6 @@ struct PopularFile {
     source: String,
     generated_at: Option<String>,
     skills: Vec<SkillListing>,
-}
-
-#[derive(Deserialize)]
-struct CuratedFile {
-    attribution: String,
-    servers: Vec<McpCatalogEntry>,
-}
-
-/// 精选文件里 core 类型之外的标记：远程服务器首次使用时在浏览器里登录
-#[derive(Deserialize)]
-struct RawCurated {
-    servers: Vec<RawServer>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct RawServer {
-    name: String,
-    #[serde(default)]
-    sign_in: bool,
 }
 
 fn is_slug(s: &str) -> bool {
@@ -78,11 +55,11 @@ fn placeholders(text: &str) -> Vec<String> {
 }
 
 #[test]
-fn popular_snapshot_is_top_200_by_installs() {
+fn popular_snapshot_is_homepage_by_installs() {
     let file: PopularFile = serde_json::from_str(POPULAR_JSON).expect("skills-popular.json");
     assert!(!file.source.trim().is_empty(), "要写明数据从哪来");
     assert!(file.generated_at.is_some(), "要写明生成时刻");
-    assert_eq!(file.skills.len(), 200, "热门 200");
+    assert!(file.skills.len() >= 200, "首页热门，至少 200");
     assert_eq!(popular_snapshot(), file.skills, "core 读到的就是文件里的");
 
     let mut seen = BTreeSet::new();
@@ -111,48 +88,27 @@ fn popular_snapshot_is_top_200_by_installs() {
 }
 
 #[test]
-fn curated_mcp_entries_are_complete_and_consistent() {
-    let file: CuratedFile = serde_json::from_str(CURATED_JSON).expect("mcp-curated.json");
-    assert!(
-        file.attribution.contains("NOTICE") && file.attribution.contains("MIT"),
-        "要写明起点的许可，并指到 NOTICE"
-    );
-    assert_eq!(file.servers.len(), 26, "精选包含新增的 git 与 time");
-    for name in ["git", "time"] {
-        let entry = file
-            .servers
-            .iter()
-            .find(|e| e.name == name)
-            .expect("新增精选存在");
-        assert_eq!(entry.definition.command.as_deref(), Some("uvx"));
-        assert_eq!(entry.definition.args, vec![format!("mcp-server-{name}")]);
-    }
-    assert_eq!(curated_mcp(), file.servers, "core 读到的就是文件里的");
-
-    let sign_in: BTreeMap<String, bool> = serde_json::from_str::<RawCurated>(CURATED_JSON)
-        .unwrap()
-        .servers
-        .into_iter()
-        .map(|s| (s.name, s.sign_in))
-        .collect();
-
-    let mut names = BTreeSet::new();
-    for e in &file.servers {
+fn mcp_overrides_are_complete_and_consistent() {
+    let rules = mcp_board::rules();
+    assert!(!rules.overrides.is_empty());
+    let board = mcp_board::bundled_board();
+    for (name, e) in &rules.overrides {
         let d = &e.definition;
-        assert!(names.insert(e.name.clone()), "服务名重复：{}", e.name);
-        assert_eq!(d.name, e.name, "{}：定义里的名字要与条目一致", e.name);
-        assert!(!e.publisher.trim().is_empty(), "{} 缺发布方", e.name);
+        // 修正表只管装法：上不上榜由数据定，这里只查写法
+        assert!(!name.trim().is_empty());
         assert!(
-            all_languages(&e.description),
-            "{} 的说明要写全三种语言",
-            e.name
+            board.overrides.get(name) == Some(e)
+                || !board
+                    .servers
+                    .iter()
+                    .any(|s| s.server["name"] == name.as_str()),
+            "{name}：随包快照带的修正与修正表不一致，重新生成快照"
         );
-        assert_eq!(e.source, "curated", "{} 的出处", e.name);
-        let home = e.homepage.as_deref().unwrap_or_default();
         assert!(
-            home.starts_with("https://"),
-            "{} 缺说明页：{home:?}",
-            e.name
+            e.why
+                .as_deref()
+                .is_some_and(|w| w.starts_with("[fix]") || w.starts_with("[login]")),
+            "{name}：写明为什么要修正"
         );
 
         match d.transport {
@@ -160,24 +116,24 @@ fn curated_mcp_entries_are_complete_and_consistent() {
                 assert!(
                     d.command.as_deref().is_some_and(|c| !c.is_empty()),
                     "{}：本机命令要有 command",
-                    e.name
+                    name
                 );
                 assert!(
                     d.url.is_none() && d.headers.is_empty(),
                     "{}：本机命令不带地址",
-                    e.name
+                    name
                 );
             }
             McpTransport::Http | McpTransport::Sse => {
                 assert!(
                     d.url.as_deref().is_some_and(|u| u.starts_with("https://")),
                     "{}：远程要有 https 地址",
-                    e.name
+                    name
                 );
                 assert!(
                     d.command.is_none() && d.args.is_empty() && d.env.is_empty(),
                     "{}：远程不带命令",
-                    e.name
+                    name
                 );
             }
         }
@@ -188,19 +144,19 @@ fn curated_mcp_entries_are_complete_and_consistent() {
             assert!(
                 keys.insert(field.key.clone()),
                 "{}：要填的项重复 {}",
-                e.name,
+                name,
                 field.key
             );
             assert!(
                 field.label.as_ref().is_some_and(all_languages),
                 "{}：{} 的标签要写全三种语言",
-                e.name,
+                name,
                 field.key
             );
             assert!(
                 field.help.as_ref().is_none_or(all_languages),
                 "{}：{} 的框下说明要写全三种语言",
-                e.name,
+                name,
                 field.key
             );
             let token = format!("${{{}}}", field.key);
@@ -212,7 +168,7 @@ fn curated_mcp_entries_are_complete_and_consistent() {
             assert!(
                 found,
                 "{}：{} 不在它声明的 {:?} 里",
-                e.name, token, field.kind
+                name, token, field.kind
             );
         }
 
@@ -229,19 +185,19 @@ fn curated_mcp_entries_are_complete_and_consistent() {
                 assert!(
                     keys.contains(&key),
                     "{}：占位 ${{{key}}} 没有对应的要填项",
-                    e.name
+                    name
                 );
             }
         }
 
         // 要登录的是远程服务器，登录由 agent 做，不在这里填值
-        if sign_in.get(&e.name).copied().unwrap_or(false) {
+        if e.sign_in {
             assert!(
                 matches!(d.transport, McpTransport::Http | McpTransport::Sse),
                 "{}：只有远程服务器才在浏览器里登录",
-                e.name
+                name
             );
-            assert!(e.fields.is_empty(), "{}：登录的不再要填值", e.name);
+            assert!(e.fields.is_empty(), "{}：登录的不再要填值", name);
         }
     }
 }

@@ -133,15 +133,15 @@ pub fn start() {
                 let env = query_with(&shell(), TIMEOUT);
                 match &env {
                     Some(env) => log::info!(
-                        "登录 shell 的环境已读到（PATH {} 项，CLAUDE_CONFIG_DIR {}，CODEX_HOME {}）",
+                        "login shell environment read (PATH entries {}, CLAUDE_CONFIG_DIR {}, CODEX_HOME {})",
                         env.path.as_deref().map_or(0, |p| std::env::split_paths(p).count()),
                         env.claude_config_dir.is_some(),
                         env.codex_home.is_some()
                     ),
-                    None => log::warn!("登录 shell 的环境没读到（超时或起不来），按现状找程序"),
+                    None => log::warn!("login shell environment not read (timed out or failed to start), locating programs as is"),
                 }
                 if let Some(env) = &env {
-                    log::info!("登录 shell 里设了 {} 个代理变量", env.proxy.len());
+                    log::info!("login shell sets {} proxy variables", env.proxy.len());
                 }
                 *RESULT.lock().unwrap_or_else(|p| p.into_inner()) = env;
             })

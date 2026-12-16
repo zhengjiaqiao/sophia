@@ -1,4 +1,4 @@
-/// 写进或改写进要点「信任」的 agent（WorkBuddy）之后右下那一窗（#256，画板「国产 agent 与国内网络」第 6 屏）：
+/// 写进或改写进要点「信任」的 agent（WorkBuddy）之后底部居中那一窗（#256，画板「国产 agent 与国内网络」第 6 屏）：
 /// 主句 `已加到 WorkBuddy，还要在 WorkBuddy 里点一下「信任」才会连上`，第二行在它里面去哪点，浅键 `打开 WorkBuddy ↗`。
 /// 要用户离开 Sophia 去做一步，停留比例行成功长（同部分失败），带 ×。文案由 `mcpTrust.ts` 造
 import { api } from "./api.ts";

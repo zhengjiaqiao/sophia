@@ -25,11 +25,20 @@
 //!   刷新档位算出来的分钟级间隔（分钟级间隔在 300+ 会话文件、几十秒就有新数据的场景下太粗，
 //!   会导致明明有更新的会话记录也要等一整个刷新周期才升级到 app-server，或者反过来刷新周期
 //!   很短时把 app-server 当成兜底频繁打）。
-//! - **限流按「后端」聚合，读本机文件的例外。** 同一个 agent 除读本机文件（Rollout、DesktopHistory，
+//! - **限流按「后端」聚合，读本机文件的例外。** 同一个 agent 除读本机文件（Rollout，
 //!   见 `Source::reads_local_file`）外的取法这一版都算同一个后端：只要其中一条被限流，其余不读本机文件的
 //!   取法在这个 agent 上一起等到限流解除；读本机文件的不打服务端请求，永远按自己的状态单独判断。
-//! - **读本机文件的取法同一类节奏。** Codex 会话记录与 Claude 桌面应用的用量历史都是最短间隔 30 秒、
+//! - **提供商的额度接口（`Source::PlanQuota`，HTTP）**：最短间隔 2 分钟（比起进程的 5 分钟短），固定档、
+//!   后台下限、限流退避与「再试一次」同起进程的取法。一个提供商只有这一条取法，限流只挡它自己。
+//!   调度的「项」可以是 agent 也可以是提供商：`AgentSchedule` / `ScheduleInput` / `SchedulePlan` 按项的键泛化，
+//!   默认是 `AgentId`；网关把两种合在一起用 `UsageSubject` 决策一次。
+//! - **读本机文件的取法一类节奏。** Codex 会话记录最短间隔 30 秒、
 //!   不受起进程的后台下限（低电量 30 分钟、固定档用电池翻倍）与「再试一次」放宽的牵连。
+//! - **按使用情况去问（#607，magpie 的做法）。** 上次起进程取数之后 agent 没被用过（`AgentSchedule::idle`，
+//!   由调用方看会话记录有没有更新），后台不起打服务端的取法、也不为它追重置；有人看着、文件变了照常。
+//!   快用完（`near_out`）时后台的最短间隔放宽到有人看着时的 5 分钟，并为它提前醒（重置边界之外唯一的
+//!   提前唤醒）；后台下限与限流退避照守。盯着的文件变了（`Trigger::FilesChanged`）按有人看着算，
+//!   读本机文件的取法不等 30 秒；「关」档时只读本机文件。只剩读本机文件的取法时不追重置边界。
 //! - **`wake_at` 不为「单纯的最短间隔冷却」单独提前，只为「重置边界」单独提前。** 每条取法的
 //!   最短间隔本身只在每次 Tick／显式触发时当场检查（能跑就跑，不能跑就等下一次），不会
 //!   反过来把 `wake_at` 拉到冷却结束的那一刻——否则「自动」档的 15 / 30 分钟两级会形同虚设
@@ -55,11 +64,14 @@ pub enum Trigger {
     Woke,
     /// 用量设置刚被改动
     SettingsChanged,
+    /// 盯着的文件变了（#607）：登录、凭据。读本机文件的取法当场再读，起进程的按
+    /// 有人看着的间隔（换了账号时调用方清掉了上次尝试，当场起）；不算没用过（idle）；「关」档只读本机文件
+    FilesChanged,
 }
 
-/// 一次决策的输入。时刻一律是 Unix 秒；这里只做决策，不读时钟、不做 IO
+/// 一次决策的输入。时刻一律是 Unix 秒；这里只做决策，不读时钟、不做 IO。`K` 是项的键（见模块说明）
 #[derive(Debug, Clone)]
-pub struct ScheduleInput {
+pub struct ScheduleInput<K = AgentId> {
     /// 决策发生的当前时刻
     pub now: i64,
     /// 最近一次打开托盘或用量页的时刻（「自动」档按它分四级）；从没打开过是 `None`
@@ -74,18 +86,18 @@ pub struct ScheduleInput {
     pub visible: bool,
     /// 促成这次决策的触发原因
     pub trigger: Trigger,
-    /// 各 agent 的调度状态，顺序不重要
-    pub agents: Vec<AgentSchedule>,
+    /// 各项的调度状态，顺序不重要
+    pub agents: Vec<AgentSchedule<K>>,
 }
 
-/// 一个 agent 的调度状态
+/// 一个 agent（或提供商）的调度状态
 #[derive(Debug, Clone)]
-pub struct AgentSchedule {
-    pub agent: AgentId,
+pub struct AgentSchedule<K = AgentId> {
+    pub agent: K,
     /// 已登录、且不是「没有订阅额度」；为 `false` 时这个 agent 这一轮永远不跑
     pub available: bool,
     /// 这个 agent 此刻能用的取法，按 spec 第 2 节的回退顺序排列（Codex：Rollout 在前，AppServer 在后；
-    /// Claude 命令行可用时只有 `GetUsage`，不可用时只有 `DesktopHistory`，由调用方按可用性挑好）
+    /// Claude 只有 `GetUsage`，由调用方按可用性挑好）
     pub sources: Vec<SourceSchedule>,
     /// 它的窗口里最早的、还没被观测到已经发生过的未来重置时刻；没有窗口、或所有窗口都没有
     /// `resets_at` 时是 `None`
@@ -93,6 +105,12 @@ pub struct AgentSchedule {
     /// 这个 agent 目前最新一次成功读数的观测时刻（不分取法，取最新的一次）；`None` 表示从没
     /// 成功读到过。用于判断「本机数据是否够新」（见上面的设计要点）
     pub last_success_observed_at: Option<i64>,
+    /// 上次起进程取数之后这个 agent 没被用过（#607，magpie 的 `claudeUsedSince`）：额度没人用就不会变，
+    /// 后台（到点、睡醒）不起打服务端的取法，也不为它追重置；有人看着、文件变了照常
+    pub idle: bool,
+    /// 快用完了（[`crate::usage::Reading::near_out`]，#607 magpie 的 `claudeWaitOf`）：后台打服务端的取法
+    /// 最短间隔放宽到 5 分钟、并为它提前醒；后台下限（低电量、用电池）与限流退避照守
+    pub near_out: bool,
 }
 
 /// 一条取法的调度状态
@@ -108,21 +126,27 @@ pub struct SourceSchedule {
 
 /// 一次决策的输出
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SchedulePlan {
+pub struct SchedulePlan<K = AgentId> {
     /// 这次要跑的 `(agent, source)` 组合
-    pub run: Vec<(AgentId, Source)>,
+    pub run: Vec<(K, Source)>,
     /// 下次应该唤醒调度器的时刻；`None` 表示这一轮之后不会再有后台触发
     /// （`refresh=Off`，或者什么都不 visible）
     pub wake_at: Option<i64>,
 }
 
-/// 读本机文件的取法（Codex 会话记录、Claude 桌面应用的用量历史）的最短间隔（R6）
+/// 读本机文件的取法（Codex 会话记录）的最短间隔（R6）
 const LOCAL_FILE_MIN_SPACING_SECONDS: i64 = 30;
 /// 要起进程的取法的最短间隔（R6）：`app-server` 一律如此，`get_usage` 在有人看着时如此
 const PROCESS_MIN_SPACING_SECONDS: i64 = 5 * 60;
 /// `get_usage` 后台的最短间隔（R6）：同一个用量接口的限额还被 Claude Code 自己的 `/usage`
 /// 与别的读令牌工具共用，限流只能靠降频
 const GET_USAGE_BACKGROUND_SPACING_SECONDS: i64 = 15 * 60;
+/// 盯着的文件变了时读本机文件的取法的最短间隔（#607）：当场再读，只挡同一秒里的第二次
+const CHANGED_LOCAL_SPACING_SECONDS: i64 = 1;
+/// 快用完时后台打服务端的取法的最短间隔（#607）：同有人看着时的 5 分钟，不再短（账号风险，spec 非功能需求）
+const NEAR_OUT_SPACING_SECONDS: i64 = PROCESS_MIN_SPACING_SECONDS;
+/// 提供商额度接口（HTTP）的最短间隔（#325）：不起进程，比 5 分钟短
+pub const PLAN_QUOTA_MIN_SPACING_SECONDS: i64 = 2 * 60;
 
 /// 限流但没给截止时刻时，第一次退避的时长（R7）
 const RATE_LIMIT_BASE_BACKOFF_SECONDS: i64 = 5 * 60;
@@ -152,6 +176,13 @@ fn spacing_seconds(source: Source, attended: bool, refresh: Refresh) -> i64 {
     if source.reads_local_file() {
         return LOCAL_FILE_MIN_SPACING_SECONDS;
     }
+    if source == Source::PlanQuota {
+        return match (fixed_minutes(refresh), attended) {
+            (Some(m), false) => m * 60,
+            (Some(m), true) => (m * 60).min(PLAN_QUOTA_MIN_SPACING_SECONDS),
+            (None, _) => PLAN_QUOTA_MIN_SPACING_SECONDS,
+        };
+    }
     match (fixed_minutes(refresh), source, attended) {
         (Some(m), _, false) => m * 60,
         (Some(m), _, true) => (m * 60).min(PROCESS_MIN_SPACING_SECONDS),
@@ -163,7 +194,7 @@ fn spacing_seconds(source: Source, attended: bool, refresh: Refresh) -> i64 {
 /// 后台触发时起进程的取法的最短间隔下限：按此刻的系统状态（低电量 / 发热一律 30 分钟，固定档用电池翻倍）。
 /// 下次醒来的时刻是上一轮按当时的状态算的，状态在中间变了（刚开低电量、刚拔电源），到点那一轮也要按
 /// 新状态挡住（SCH-11，2026-09-29 真机）。有人看着时不用它；本机会话记录不起进程，也不用它
-fn background_floor_seconds(input: &ScheduleInput) -> i64 {
+fn background_floor_seconds<K>(input: &ScheduleInput<K>) -> i64 {
     if input.constrained {
         return CONSTRAINED_INTERVAL_MINUTES * 60;
     }
@@ -188,7 +219,7 @@ pub fn rate_limited_until(now: i64, told: Option<i64>, consecutive: u32) -> i64 
 }
 
 /// 决定这一轮要跑哪些取法、下次什么时候醒
-pub fn decide(input: &ScheduleInput) -> SchedulePlan {
+pub fn decide<K: Clone>(input: &ScheduleInput<K>) -> SchedulePlan<K> {
     if !input.visible {
         // 什么都不 visible：这一轮不跑、也不再安排后台唤醒
         return SchedulePlan {
@@ -213,28 +244,63 @@ pub fn decide(input: &ScheduleInput) -> SchedulePlan {
         Trigger::Opened | Trigger::Manual | Trigger::Retry | Trigger::SettingsChanged
     );
     let retry = matches!(input.trigger, Trigger::Retry);
+    let changed = matches!(input.trigger, Trigger::FilesChanged);
+    // 只跑读本机文件的取法（#607）：「关」档时文件变了；没用过的 agent 在后台
+    let off_and_changed = changed && matches!(input.refresh, Refresh::Off);
+    let background = !explicit && !changed;
+    let local_only = |agent: &AgentSchedule<K>| off_and_changed || agent.idle && background;
 
     for agent in &input.agents {
         if !agent.available {
             continue;
         }
+        let trimmed;
+        let agent = if local_only(agent) {
+            let mut a = agent.clone();
+            a.sources.retain(|s| s.source.reads_local_file());
+            trimmed = a;
+            &trimmed
+        } else {
+            agent
+        };
+        if agent.sources.is_empty() {
+            continue;
+        }
 
         // 这个 agent 目前的数据是否已经盖过了它的重置边界（R7：过了重置时刻还没取到新数时，
         // 那个窗口要显示「已重置」——调度这边要保证尽快去补一次新数）
+        // 只有打服务端的取法才盖得住重置边界（重置时刻来自它的读数）：只剩读本机文件的就不追，
+        // 不然过了重置时刻每 30 秒醒一次去读本机文件
+        let chases = agent.sources.iter().any(|s| s.source.hits_server());
         let covers_reset = match (agent.next_reset, agent.last_success_observed_at) {
+            _ if !chases => true,
             (Some(reset), Some(observed)) => observed >= reset,
             (Some(_), None) => false,
             (None, _) => true,
         };
         let reset_passed = agent.next_reset.is_some_and(|reset| reset <= input.now);
-        let attended = explicit || (reset_passed && !covers_reset);
+        let attended = explicit || changed || (reset_passed && !covers_reset);
+        let pace = Pace {
+            now: input.now,
+            attended,
+            retry,
+            changed,
+            refresh: input.refresh,
+            background_floor: floor,
+        };
 
-        let (runnable, earliest_future) =
-            decide_agent_source(agent, input.now, attended, retry, input.refresh, floor);
+        let (runnable, earliest_future) = decide_agent_source(agent, &pace);
 
         if let Some(source) = runnable {
-            run.push((agent.agent, source));
-        } else if !covers_reset {
+            run.push((agent.agent.clone(), source));
+        } else if agent.near_out && !attended {
+            // 快用完：为打服务端的取法到点那一刻醒（不只是档位的周期）。已经到点却没跑（链上前一条的数还新）
+            // 不另外醒，交给周期
+            if let Some(at) = server_ready_at(agent, &pace).filter(|&at| at > input.now) {
+                wake_candidates.push(at);
+            }
+        }
+        if runnable.is_none() && !covers_reset {
             if let Some(reset) = agent.next_reset {
                 // 这条取法此刻还不能跑，但重置边界还没被盖住：按 max(重置时刻, 最短间隔允许的
                 // 时刻) 记一个 wake 候选（AC15）。过了重置时刻就按「有人看着」的间隔，
@@ -242,7 +308,14 @@ pub fn decide(input: &ScheduleInput) -> SchedulePlan {
                 let earliest_at_reset = if attended {
                     earliest_future
                 } else {
-                    decide_agent_source(agent, input.now, true, retry, input.refresh, floor).1
+                    decide_agent_source(
+                        agent,
+                        &Pace {
+                            attended: true,
+                            ..pace
+                        },
+                    )
+                    .1
                 };
                 let candidate = match earliest_at_reset {
                     Some(earliest) => earliest.max(reset),
@@ -274,18 +347,62 @@ pub fn decide(input: &ScheduleInput) -> SchedulePlan {
     SchedulePlan { run, wake_at }
 }
 
-/// 给一个 agent 的取法链做决策：`(Some(source), _)` 表示这条取法此刻就能跑；
-/// `(None, Some(t))` 表示都不能跑，最早要等到 `t`；`(None, None)` 表示这个 agent 没有
-/// 任何取法（空链），永远不会自己触发。`retry`：点了「再试一次」，起进程的取法不等最短间隔
-/// （限流退避照守；链上的新鲜度仍按平常的间隔判断，本机会话记录的 30 秒也照旧）
-fn decide_agent_source(
-    agent: &AgentSchedule,
+/// 一个 agent 这次按什么节奏判断
+#[derive(Debug, Clone, Copy)]
+struct Pace {
     now: i64,
+    /// 有人看着、文件变了，或过了重置时刻还没取到新数
     attended: bool,
+    /// 点了「再试一次」：起进程的取法不等最短间隔（限流退避照守；链上的新鲜度仍按平常的间隔判断，
+    /// 本机会话记录的 30 秒也照旧）
     retry: bool,
+    /// 盯着的文件变了：读本机文件的取法不等 30 秒
+    changed: bool,
     refresh: Refresh,
     background_floor: i64,
-) -> (Option<Source>, Option<i64>) {
+}
+
+/// 一条取法此刻的最短间隔（含后台下限、快用完、「再试一次」与文件变了的放宽）
+fn effective_spacing<K>(agent: &AgentSchedule<K>, source: Source, pace: &Pace) -> i64 {
+    let mut spacing = spacing_seconds(source, pace.attended, pace.refresh);
+    if !pace.attended && agent.near_out && source.hits_server() {
+        spacing = spacing.min(NEAR_OUT_SPACING_SECONDS);
+    }
+    if !pace.attended && source.hits_server() {
+        spacing = spacing.max(pace.background_floor);
+    }
+    if pace.retry && source.hits_server() {
+        spacing = 0;
+    }
+    if pace.changed && source.reads_local_file() {
+        // 当场再读；同一秒里刚读过的不再读，链上后面的取法才轮得到
+        spacing = CHANGED_LOCAL_SPACING_SECONDS;
+    }
+    spacing
+}
+
+/// 打服务端的取法最早什么时候能跑（最短间隔与限流退避都过了）；没有这类取法是 None
+fn server_ready_at<K>(agent: &AgentSchedule<K>, pace: &Pace) -> Option<i64> {
+    agent
+        .sources
+        .iter()
+        .filter(|s| s.source.hits_server())
+        .map(|s| {
+            let spaced = s
+                .last_attempt
+                .map_or(pace.now, |at| at + effective_spacing(agent, s.source, pace));
+            let limited = effective_rate_limited_until(&agent.sources, s.source).unwrap_or(0);
+            spaced.max(limited)
+        })
+        .min()
+}
+
+/// 给一个 agent 的取法链做决策：`(Some(source), _)` 表示这条取法此刻就能跑；
+/// `(None, Some(t))` 表示都不能跑，最早要等到 `t`；`(None, None)` 表示这个 agent 没有
+/// 任何取法（空链），永远不会自己触发
+fn decide_agent_source<K>(agent: &AgentSchedule<K>, pace: &Pace) -> (Option<Source>, Option<i64>) {
+    let now = pace.now;
+    let (attended, refresh) = (pace.attended, pace.refresh);
     let mut earliest_wake: Option<i64> = None;
 
     for (idx, candidate) in agent.sources.iter().enumerate() {
@@ -307,13 +424,7 @@ fn decide_agent_source(
             }
         }
 
-        let mut spacing = spacing_seconds(candidate.source, attended, refresh);
-        if !attended && candidate.source.spawns_process() {
-            spacing = spacing.max(background_floor);
-        }
-        if retry && candidate.source.spawns_process() {
-            spacing = 0;
-        }
+        let spacing = effective_spacing(agent, candidate.source, pace);
         let next_ok = candidate
             .last_attempt
             .map_or(now, |attempt| attempt + spacing);
@@ -326,7 +437,7 @@ fn decide_agent_source(
     (None, earliest_wake)
 }
 
-/// 这条取法实际生效的限流截止时刻：读本机文件的（Rollout、DesktopHistory）只看它自己；其它取法这一版
+/// 这条取法实际生效的限流截止时刻：读本机文件的（Rollout）只看它自己；其它取法这一版
 /// 共享同一个后端，谁被限流，同 agent 里其余不读本机文件的取法一起等到最晚的那个截止时刻
 fn effective_rate_limited_until(sources: &[SourceSchedule], source: Source) -> Option<i64> {
     if source.reads_local_file() {
@@ -343,7 +454,7 @@ fn effective_rate_limited_until(sources: &[SourceSchedule], source: Source) -> O
 }
 
 /// 算出这一档刷新设置对应的分钟数；`Off` 由调用方单独处理，这里不会被调用到
-fn base_interval_minutes(input: &ScheduleInput) -> Option<i64> {
+fn base_interval_minutes<K>(input: &ScheduleInput<K>) -> Option<i64> {
     if matches!(input.refresh, Refresh::Off) {
         return None;
     }
@@ -405,6 +516,8 @@ mod tests {
             sources,
             next_reset: None,
             last_success_observed_at: None,
+            idle: false,
+            near_out: false,
         }
     }
 
@@ -415,6 +528,8 @@ mod tests {
             sources,
             next_reset: None,
             last_success_observed_at: None,
+            idle: false,
+            near_out: false,
         }
     }
 
@@ -1143,59 +1258,251 @@ mod tests {
         assert_eq!(decide(&input).run, vec![]);
     }
 
-    // ---------------- Claude 桌面应用的用量历史：归「读本机文件」一类 ----------------
+    // ---------------- 提供商的额度接口（HTTP，#325） ----------------
 
-    fn desktop_attempted(ago: i64) -> ScheduleInput {
-        base_input(vec![claude_agent(vec![SourceSchedule {
-            source: Source::DesktopHistory,
-            last_attempt: Some(NOW - ago),
-            rate_limited_until: None,
-        }])])
+    fn plan_quota(last_attempt: Option<i64>) -> AgentSchedule<&'static str> {
+        AgentSchedule {
+            agent: "provider:kimi",
+            available: true,
+            sources: vec![SourceSchedule {
+                source: Source::PlanQuota,
+                last_attempt,
+                rate_limited_until: None,
+            }],
+            next_reset: None,
+            last_success_observed_at: None,
+            idle: false,
+            near_out: false,
+        }
     }
 
-    /// 同会话记录：最短间隔 30 秒，后台不受 get_usage 的 15 分钟与低电量 30 分钟限制
+    fn plan_input(agent: AgentSchedule<&'static str>) -> ScheduleInput<&'static str> {
+        ScheduleInput {
+            now: NOW,
+            last_opened: None,
+            refresh: Refresh::Auto,
+            on_battery: false,
+            constrained: false,
+            visible: true,
+            trigger: Trigger::Tick,
+            agents: vec![agent],
+        }
+    }
+
+    /// 最短间隔 2 分钟（比起进程的 5 分钟短）：自动档有人看着、后台都一样
     #[test]
-    fn desktop_history_spaced_like_rollout_not_like_process() {
-        for trigger in [Trigger::Tick, Trigger::Woke, Trigger::Opened] {
-            let mut input = desktop_attempted(30);
+    fn plan_quota_min_spacing_is_2_minutes() {
+        assert_eq!(PLAN_QUOTA_MIN_SPACING_SECONDS, 120);
+        for trigger in [Trigger::Tick, Trigger::Opened] {
+            let mut input = plan_input(plan_quota(Some(NOW - 119)));
             input.trigger = trigger;
-            input.constrained = true;
+            assert!(decide(&input).run.is_empty(), "{trigger:?}");
+            let mut input = plan_input(plan_quota(Some(NOW - 120)));
+            input.trigger = trigger;
             assert_eq!(
                 decide(&input).run,
-                vec![(AgentId::ClaudeCode, Source::DesktopHistory)],
-                "{trigger:?}"
+                vec![("provider:kimi", Source::PlanQuota)]
             );
-            let mut input = desktop_attempted(29);
-            input.trigger = trigger;
-            assert_eq!(decide(&input).run, vec![], "{trigger:?} 30 秒没到");
         }
-        // 「再试一次」也不放宽本机文件的 30 秒（只放宽起进程的）
-        let mut input = desktop_attempted(10);
-        input.trigger = Trigger::Retry;
-        assert_eq!(decide(&input).run, vec![]);
     }
 
-    /// 不打服务端：get_usage 留下的限流截止不挡它
+    /// 固定档：后台严格按档位，有人看着时取档位与 2 分钟中较短的；用电池翻倍、低电量 30 分钟同起进程的取法
     #[test]
-    fn desktop_history_ignores_server_rate_limit() {
-        let mut input = base_input(vec![claude_agent(vec![SourceSchedule {
-            source: Source::DesktopHistory,
-            last_attempt: Some(NOW - 60),
-            rate_limited_until: None,
-        }])]);
-        input.agents[0].sources.push(SourceSchedule {
-            source: Source::GetUsage,
-            last_attempt: Some(NOW - 60),
-            rate_limited_until: Some(NOW + 30 * 60),
-        });
-        assert_eq!(
-            effective_rate_limited_until(&input.agents[0].sources, Source::DesktopHistory),
-            None
-        );
-        input.trigger = Trigger::Tick;
+    fn plan_quota_follows_fixed_refresh_and_background_floor() {
+        let mut input = plan_input(plan_quota(Some(NOW - 4 * 60)));
+        input.refresh = Refresh::Every5;
+        assert!(decide(&input).run.is_empty());
+        input.trigger = Trigger::Manual;
         assert_eq!(
             decide(&input).run,
-            vec![(AgentId::ClaudeCode, Source::DesktopHistory)]
+            vec![("provider:kimi", Source::PlanQuota)]
         );
+
+        let mut input = plan_input(plan_quota(Some(NOW - 6 * 60)));
+        input.refresh = Refresh::Every5;
+        input.on_battery = true;
+        assert!(
+            decide(&input).run.is_empty(),
+            "用电池：5 分钟档翻倍成 10 分钟"
+        );
+
+        let mut input = plan_input(plan_quota(Some(NOW - 20 * 60)));
+        input.constrained = true;
+        assert!(decide(&input).run.is_empty(), "低电量：后台不短于 30 分钟");
+    }
+
+    /// 「再试一次」不等最短间隔，限流退避照守
+    #[test]
+    fn plan_quota_retry_skips_spacing_but_not_rate_limit() {
+        let mut input = plan_input(plan_quota(Some(NOW - 10)));
+        input.trigger = Trigger::Retry;
+        assert_eq!(
+            decide(&input).run,
+            vec![("provider:kimi", Source::PlanQuota)]
+        );
+        let mut limited = plan_quota(Some(NOW - 10));
+        limited.sources[0].rate_limited_until = Some(NOW + 60);
+        let mut input = plan_input(limited);
+        input.trigger = Trigger::Retry;
+        assert!(decide(&input).run.is_empty());
+    }
+
+    // ---------------- 按使用情况去问、文件变了（#607） ----------------
+
+    fn source_at(source: Source, last_attempt: i64) -> SourceSchedule {
+        SourceSchedule {
+            source,
+            last_attempt: Some(last_attempt),
+            rate_limited_until: None,
+        }
+    }
+
+    /// Claude：`get_usage` `cli_ago` 秒前起过
+    fn claude_chain(cli_ago: i64) -> AgentSchedule {
+        claude_agent(vec![source_at(Source::GetUsage, NOW - cli_ago)])
+    }
+
+    fn run_with(agent: AgentSchedule, trigger: Trigger) -> Vec<(AgentId, Source)> {
+        let mut input = base_input(vec![agent]);
+        input.trigger = trigger;
+        decide(&input).run
+    }
+
+    /// 上次起 `get_usage` 之后没用过 Claude Code：后台（到点、睡醒）不再起；有人看着、文件变了照常
+    #[test]
+    fn idle_agent_is_not_asked_in_background() {
+        let mut idle = claude_chain(20 * 60);
+        idle.idle = true;
+        for trigger in [Trigger::Tick, Trigger::Woke] {
+            assert!(run_with(idle.clone(), trigger).is_empty(), "{trigger:?}");
+            assert_eq!(
+                run_with(claude_chain(20 * 60), trigger),
+                vec![(AgentId::ClaudeCode, Source::GetUsage)],
+                "用过就照常问：{trigger:?}"
+            );
+        }
+        for trigger in [
+            Trigger::Opened,
+            Trigger::Manual,
+            Trigger::Retry,
+            Trigger::SettingsChanged,
+        ] {
+            assert_eq!(
+                run_with(idle.clone(), trigger),
+                vec![(AgentId::ClaudeCode, Source::GetUsage)],
+                "{trigger:?}"
+            );
+        }
+        // 文件变了：起进程的照常
+        assert_eq!(
+            run_with(idle, Trigger::FilesChanged),
+            vec![(AgentId::ClaudeCode, Source::GetUsage)]
+        );
+    }
+
+    /// 没用过：过了重置时刻也不追
+    #[test]
+    fn idle_agent_does_not_chase_reset() {
+        let mut idle = claude_chain(20 * 60);
+        idle.idle = true;
+        idle.next_reset = Some(NOW - 60);
+        idle.last_success_observed_at = Some(NOW - 20 * 60);
+        let plan = decide(&base_input(vec![idle]));
+        assert!(plan.run.is_empty());
+        assert_eq!(plan.wake_at, Some(NOW + 30 * 60), "只按档位醒");
+    }
+
+    /// 起进程的被挡着（调用方只给了读本机文件的取法）时同样不追重置
+    #[test]
+    fn local_only_chain_does_not_chase_reset() {
+        let mut agent = codex_agent(vec![source_at(Source::Rollout, NOW - 5)]);
+        agent.next_reset = Some(NOW - 60);
+        agent.last_success_observed_at = Some(NOW - 3600);
+        let plan = decide(&base_input(vec![agent]));
+        assert!(plan.run.is_empty());
+        assert_eq!(plan.wake_at, Some(NOW + 30 * 60));
+    }
+
+    /// 快用完：后台 5 分钟问一次（不再是 15 分钟），并为它提前醒
+    #[test]
+    fn near_out_is_asked_every_5_minutes_in_background() {
+        let mut near = claude_chain(5 * 60);
+        near.near_out = true;
+        assert_eq!(
+            run_with(near.clone(), Trigger::Tick),
+            vec![(AgentId::ClaudeCode, Source::GetUsage)]
+        );
+        assert!(
+            run_with(claude_chain(5 * 60), Trigger::Tick).is_empty(),
+            "没快用完照旧 15 分钟"
+        );
+
+        let mut near = claude_chain(4 * 60);
+        near.near_out = true;
+        let plan = decide(&base_input(vec![near]));
+        assert!(plan.run.is_empty());
+        assert_eq!(plan.wake_at, Some(NOW + 60), "到 5 分钟那一刻醒");
+    }
+
+    /// 快用完也守着低电量 / 用电池的下限、限流退避；没用过就不因为快用完而问
+    #[test]
+    fn near_out_keeps_floor_rate_limit_and_idle() {
+        let mut near = claude_chain(10 * 60);
+        near.near_out = true;
+        let mut input = base_input(vec![near.clone()]);
+        input.constrained = true;
+        let plan = decide(&input);
+        assert!(plan.run.is_empty(), "低电量：后台不短于 30 分钟");
+        assert_eq!(plan.wake_at, Some(NOW + 20 * 60));
+
+        let mut limited = near.clone();
+        limited.sources[0].rate_limited_until = Some(NOW + 120);
+        let plan = decide(&base_input(vec![limited]));
+        assert!(plan.run.is_empty());
+        assert_eq!(plan.wake_at, Some(NOW + 120));
+
+        let mut idle = near;
+        idle.idle = true;
+        let plan = decide(&base_input(vec![idle]));
+        assert!(plan.run.is_empty());
+        assert_eq!(plan.wake_at, Some(NOW + 30 * 60));
+    }
+
+    /// 文件变了：读本机文件的当场再读（不等 30 秒；同一秒里读过的轮到链上下一条），起进程的按有人看着的 5 分钟
+    #[test]
+    fn changed_rereads_local_files_at_once() {
+        let local = codex_agent(vec![source_at(Source::Rollout, NOW - 5)]);
+        assert!(run_with(local.clone(), Trigger::Tick).is_empty());
+        assert_eq!(
+            run_with(local, Trigger::FilesChanged),
+            vec![(AgentId::Codex, Source::Rollout)]
+        );
+        assert_eq!(
+            run_with(claude_chain(20 * 60), Trigger::FilesChanged),
+            vec![(AgentId::ClaudeCode, Source::GetUsage)]
+        );
+
+        let cli = claude_agent(vec![source_at(Source::GetUsage, NOW - 6 * 60)]);
+        assert!(run_with(cli.clone(), Trigger::Tick).is_empty());
+        assert_eq!(
+            run_with(cli, Trigger::FilesChanged),
+            vec![(AgentId::ClaudeCode, Source::GetUsage)]
+        );
+        let cli = claude_agent(vec![source_at(Source::GetUsage, NOW - 4 * 60)]);
+        assert!(run_with(cli, Trigger::FilesChanged).is_empty());
+    }
+
+    /// 「关」：文件变了只读本机文件，不起进程（「关」只在打开托盘或用量页时取）
+    #[test]
+    fn changed_with_refresh_off_reads_only_local_files() {
+        let mut input = base_input(vec![
+            claude_agent(vec![never_run(Source::GetUsage)]),
+            codex_agent(vec![never_run(Source::Rollout)]),
+        ]);
+        input.refresh = Refresh::Off;
+        input.trigger = Trigger::FilesChanged;
+        let plan = decide(&input);
+        assert_eq!(plan.run, vec![(AgentId::Codex, Source::Rollout)]);
+        assert_eq!(plan.wake_at, None);
     }
 }

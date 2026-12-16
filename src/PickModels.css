@@ -1,175 +1,421 @@
-/* 选模型浮层（PickModels.tsx，#259，DESIGN-components「模型浮层」，画板 9UGdeLt4rvg2dm8SpStvHo 第 1、2 屏）。
-   同「启用模型」浮层的骨架：宽 380，标题、搜索与页签（同一行）钉在顶上，底部一行钉在底下，中间随浮层滚动。
+/* 选模型浮层（PickModels.tsx；spec 2026-10-08-models-rework R7、R8，画板 My1eocPRf1hwfMaMdGy6Ju 第 46 版；
+   DESIGN-components「模型浮层」）：宽 660、定高 480（窗口不够时缩到窗口高 − 48）的两栏，背后整窗一层淡遮罩。
+   已选区在最上面横跨两栏、最少两行高往下长；左栏 184（face 底）；右栏搜索 → 列表 → `+ 填模型 id`。
+   字号先走 token：说明里写 14 的用 --size-caption、写 13 的用 --size-label（#313 R3 升档时随 token 一起变）。
    色值一律 var(--…)，唯一来源是 tokens.css。 */
 @import "./tokens.css";
 
 .pick-layer {
-  display: flex;
-  flex-direction: column;
-  width: 380px;
-  padding: 0 var(--space-md);
+  width: min(660px, calc(100vw - 32px));
+  padding: 0;
 }
 
-.pick-layer__head {
-  position: sticky;
-  top: 0;
-  z-index: var(--z-fade);
+/* 定高：切换左栏时浮层不跳；放在窗口正中（centerLayer），窗口矮时缩到窗口高 − 48 */
+.pick-layer__frame {
   display: flex;
   flex-direction: column;
+  height: min(480px, calc(100vh - 48px));
+}
+
+/* ----- 已选区 ----- */
+
+.pick-band {
+  flex-shrink: 0;
+  padding: 14px var(--space-md) var(--space-sm);
+  border-bottom: var(--border-row);
+}
+
+.pick-band__head {
+  display: flex;
+  align-items: center;
   gap: var(--space-xs);
-  padding: 14px 0 var(--space-xs);
-  background: var(--paper);
+  height: var(--control-h);
+  margin-bottom: var(--space-xxs);
 }
 
-.pick-layer__title {
+.pick-band__title {
+  flex-shrink: 0;
   font-size: var(--size-body);
   font-weight: 600;
-  line-height: var(--leading-head);
   color: var(--ink);
 }
 
-/* 搜索框与页签同一行（画板第 1、2 屏）：两列网格，搜索框占满余下的宽，页签在右、间距 8 */
-.pick-layer__bar {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: center;
-  gap: var(--space-xs);
-}
-
-.pick-layer__tabs {
-  display: flex;
-}
-
-.pick-layer__rows {
-  display: flex;
-  flex-direction: column;
-  padding-bottom: var(--space-xs);
-}
-
-/* 一组：组头 12 Condensed 600 ink-mute（区块小标），原因 12 ink-faint 跟在名字后 8 */
-.pick-layer__group {
-  display: flex;
-  flex-direction: column;
-  margin-top: var(--space-xs);
-}
-
-.pick-layer__group-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 0 var(--space-xs);
-  padding: var(--space-xxs) 0;
+/* `已选 N`：13 tabular ink-faint；满了转 ink。数一变弹一下（同页签计数，减少动效时 --dur-release 为 0） */
+.pick-band__count {
+  flex: 1 1 auto;
   font-size: var(--size-label);
-  line-height: var(--leading-label);
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-faint);
+  animation: pick-count-bump var(--dur-release) var(--spring-slide);
 }
 
-.pick-layer__group-name {
-  font-family: var(--font-cond);
-  font-weight: 600;
-  color: var(--ink-mute);
+.pick-band__count[data-full] {
+  color: var(--ink);
 }
 
-.pick-layer__group-why {
+@keyframes pick-count-bump {
+  from {
+    transform: scale(1.3);
+  }
+}
+
+/* 少于 2 个能挪的：⇅ 隐去、占位保留（标题行不跳） */
+.pick-band__sort[data-gone] {
+  visibility: hidden;
+}
+
+.pick-band__hint {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  margin-bottom: var(--space-xs);
+  font-size: var(--size-label);
   color: var(--ink-faint);
 }
 
-/* 勾选行左右各 8 的悬停带由这里让出：方框与组头、标题、搜索框落在同一条左线上（浮层内边距 16，走查 2026-10-07） */
-.pick-layer__check {
-  margin-inline: calc(var(--space-xs) * -1);
+/* `恢复默认顺序` 外面一层：「已恢复默认顺序 · 撤销」锚在它上面 */
+.pick-band__restore {
+  display: inline-flex;
 }
 
-.pick-layer__none {
+/* 模型片：最少两行高 62（26 × 2 + 6 + 上面留给浮起的 4）——一行变两行时下面的列表不跳；再多往下长、全部露出来，
+   不区内滚（上限 20 个，至多四五行；下面两栏让出高度，列表照旧在里面滚） */
+.pick-band__chips {
   display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: var(--space-xs);
-  margin: var(--space-xs) 0;
+  flex-wrap: wrap;
+  align-content: flex-start;
+  gap: 6px;
+  box-sizing: border-box;
+  min-height: 62px;
+  margin-inline: -2px;
+  padding: var(--space-xxs) 2px 0;
+  user-select: none;
 }
 
-.pick-layer__empty {
-  margin: var(--space-xs) 0;
-  font-size: var(--size-caption);
-  line-height: var(--leading-caption);
-  color: var(--ink-mute);
+.pick-band__chips:has(> .pick-band__empty) {
+  align-content: stretch;
 }
 
-/* 「已选」（#265，画板第 2 屏）：一项一行 34（--row-h）——拉手（常显）｜ 编号 ｜ 名字 body 15 ｜ 提供商名 12 ink-mute ｜ ×。
-   行与行之间不画线：悬停与拖着时的 surface 行带由 ui 的 data-rowband 钩子给（control 7，左右各外扩 8，字仍与组头左沿对齐），
-   拉手随之转 ink。整行可按住拖（光标照旧是箭头），拖着的那一行半透明、别的行当场让位 */
-.pick-layer__picked {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.pick-layer__item {
+/* 一个没选：两行高的位置画成灰色虚线空位，字在中间——同虚线文件夹「还没有，放进来就有」（2026-10-08 产品负责人对比四种后定） */
+.pick-band__empty {
   display: flex;
+  flex: 1;
+  align-self: stretch;
   align-items: center;
-  gap: var(--space-xs);
-  min-height: var(--row-h);
+  justify-content: center;
+  box-sizing: border-box;
+  min-height: 54px;
+  margin: 0;
+  border: 1px dashed var(--ctl-border);
+  border-radius: var(--radius-face);
+  font-size: var(--size-label);
+  color: var(--ink-faint);
+}
+
+.pick-chip {
+  display: inline-flex;
+  border-radius: var(--radius-pill);
   touch-action: none;
 }
 
-.pick-layer__item:focus-visible {
-  outline: 1px solid var(--ink);
-  outline-offset: -1px;
+.pick-chip:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: 2px;
 }
 
-.pick-layer__item.is-dragging {
-  opacity: 0.5;
+/* 还没落地（「加入」飞着）的那一枚先藏着 */
+.pick-chip[data-landing] {
+  opacity: 0;
 }
 
-.pick-layer__grip {
+/* 拖动时原位留的同宽空位：1.5px ctl-edge 内环 */
+.pick-chip--slot {
+  height: var(--control-h-chip);
+  outline: 1.5px solid var(--ctl-edge);
+  outline-offset: -1.5px;
+}
+
+/* 拖着跟手的那一颗（挂在 body 上） */
+.pick-ghost {
+  position: fixed;
+  z-index: calc(var(--z-layer) + 1);
+  display: inline-flex;
+  pointer-events: none;
+}
+
+/* ----- 两栏 ----- */
+
+/* 勾选 / 调序没写成：失败面板在已选区下面、两栏之上（浮层开着时行下被遮罩盖住，#526） */
+.pick-layer__notice {
+  flex-shrink: 0;
+  padding: var(--space-sm) var(--space-md);
+  border-bottom: var(--border-row);
+}
+
+.pick-layer__cols {
+  display: grid;
+  flex: 1 1 auto;
+  grid-template-columns: 184px minmax(0, 1fr);
+  min-height: 0;
+}
+
+/* 左栏：face 底、右边一条 row-line；项高 32、control 7，选中 paper + raise；底部钉住 `+ 提供商` */
+.pick-side {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-height: 0;
+  padding: var(--space-sm) var(--space-md);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border-right: var(--border-row);
+  background: var(--face);
+}
+
+.pick-side__slot {
+  display: flex;
+  flex-direction: column;
+}
+
+.pick-side__item {
+  display: flex;
+  align-items: center;
+  gap: var(--space-xs);
+  height: 32px;
+  border: 0;
+  background: none;
+  color: var(--ink-mute);
+  font: inherit;
+  font-size: var(--size-caption);
+  text-align: left;
+  cursor: default;
+}
+
+.pick-side__item[aria-current="true"],
+.pick-side__item[aria-current="true"]:hover {
+  background: var(--paper);
+  box-shadow: var(--raise);
+  color: var(--ink);
+  font-weight: 500;
+}
+
+.pick-side__mark {
   display: inline-flex;
   flex-shrink: 0;
-  color: var(--ink-mute);
-  transition: color var(--motion-fast) var(--ease-mech);
-}
-
-.pick-layer__item:hover .pick-layer__grip,
-.pick-layer__item.is-dragging .pick-layer__grip {
+  justify-content: center;
+  width: 16px;
   color: var(--ink);
 }
 
-/* 编号：12 tabular ink-faint，右对齐成一列（到两位数也不挪名字） */
-.pick-layer__order {
-  flex-shrink: 0;
-  min-width: 14px;
-  font-size: var(--size-label);
-  font-variant-numeric: tabular-nums;
-  text-align: right;
-  color: var(--ink-faint);
-}
-
-.pick-layer__name {
+.pick-side__name {
   flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
-  font-size: var(--size-body);
-  color: var(--ink);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.pick-layer__provider {
+.pick-side__count {
   flex-shrink: 0;
   font-size: var(--size-label);
-  color: var(--ink-mute);
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-faint);
 }
 
-.pick-layer__foot {
+/* 拉不到模型：计数的位置换成「!」（红色三角，#513；地方只够一个图标，不跟短说明） */
+.pick-side__bang {
+  display: inline-flex;
+  flex-shrink: 0;
+  color: var(--bad);
+}
+
+.pick-side__sep {
+  height: 1px;
+  margin: 6px 0;
+  background: var(--row-line);
+}
+
+.pick-side__foot {
+  display: flex;
+  margin-top: auto;
+  padding-top: var(--space-xs);
+}
+
+/* 右栏 */
+.pick-main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  padding: 14px var(--space-md) var(--space-sm);
+}
+
+.pick-main__search,
+.pick-main__note {
+  margin: 0 0 var(--space-xs);
+  font-size: var(--size-caption);
+  line-height: 1.5;
+  color: var(--ink-faint);
+}
+
+/* 勾选列表：在中间滚；左右各让出 8 给勾选行的悬停带（方框仍与搜索框同一条左线） */
+.pick-main__list {
+  flex: 0 1 auto;
+  min-height: 0;
+  margin-inline: calc(var(--space-xs) * -1);
+  padding-inline: var(--space-xs);
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+/* 一列：按下即说的提示框给上时包层不再是 display: contents，行照样撑满 */
+.pick-main__check {
+  display: flex;
+  flex-direction: column;
+  margin-inline: calc(var(--space-xs) * -1);
+}
+
+/* 暂时用不了的官方模型（Codex 没登录 OpenAI）：空的禁用框，名字 ink-mute（#536）；禁用行默认的 ink-faint 太淡 */
+.pick-main__check.is-onhold {
+  --checkrow-off-ink: var(--ink-mute);
+}
+
+/* 勾选行里的模型 id：等宽那一档 13（`mono`，同已选区的模型片），颜色随行名（ink）；原来随行名 15（#472）。
+   等宽字（Mono inherit）随这一层的字号 */
+.pick-main__id {
+  font-size: var(--size-mono);
+}
+
+/* `全部` 下的组头：13 / 500 ink-mute，吸顶；标志 + 名字 + 折叠箭头（不写数字），不能选的原因在后面 */
+.pick-group__head {
   position: sticky;
-  bottom: 0;
+  top: 0;
+  z-index: var(--z-fade);
   display: flex;
   align-items: center;
-  justify-content: flex-end;
-  gap: var(--space-sm);
-  padding: var(--space-xs) 0 var(--space-sm);
-  border-top: var(--border-row);
+  gap: var(--space-xs);
+  height: 30px;
+  margin-top: 6px;
   background: var(--paper);
+  font-size: var(--size-label);
+  /* 组头是一组的名字、又是折叠键：600 墨色，比下面 14 号的模型行先被看见（2026-10-08 真机：灰细字比内容还弱） */
+  font-weight: 600;
+  color: var(--ink);
 }
 
-/* 读屏报位置（「第 2 个，共 5 个」）的 live 区：看不见、不占位 */
+/* 标志与组头的字同大（12），包一层块级盒子垂直居中——行内的图标按基线排会偏高 */
+.pick-group__mark {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+}
+
+.pick-group:first-child .pick-group__head {
+  margin-top: 0;
+}
+
+.pick-group__name {
+  flex-shrink: 0;
+}
+
+/* 组头的折叠键：标志 + 名字 + 10 的箭头，整个组头高都能按（命中区与视觉尺寸是两回事），不画底与边 */
+.pick-group__toggle {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: var(--space-xs);
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: default;
+}
+
+.pick-group__chevron {
+  color: var(--ink-mute);
+  transition: transform var(--dur-drawer) var(--spring-slide);
+}
+
+.pick-group__toggle[aria-expanded="false"] .pick-group__chevron {
+  transform: rotate(-90deg);
+}
+
+.pick-group__toggle:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: var(--radius-control);
+}
+
+.pick-group__note {
+  margin: 0 0 var(--space-xs);
+  font-size: var(--size-caption);
+  line-height: 1.5;
+  color: var(--ink-faint);
+  white-space: normal;
+}
+
+.pick-group__why {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-xxs);
+  min-width: 0;
+  margin-left: auto;
+  overflow: hidden;
+  font-weight: 400;
+  color: var(--ink-faint);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 分组头原因前的「!」（没有原文时的静态记号）：红色三角，#513 */
+.pick-group__why > svg {
+  flex-shrink: 0;
+  color: var(--bad);
+}
+
+.pick-main__empty {
+  margin: 10px 0 0;
+  font-size: var(--size-caption);
+  color: var(--ink-faint);
+}
+
+.pick-main__failed {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
+}
+
+/* `+ 填模型 id`：在列表外面——模型多时钉在列表下，模型少时紧跟最后一项 */
+.pick-main__type {
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+  align-items: flex-start;
+  gap: var(--space-xs);
+  margin-top: var(--space-xxs);
+}
+
+.pick-main__typerow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  align-self: stretch;
+}
+
+.pick-main__typefield {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.pick-main__typekey {
+  display: inline-flex;
+}
+
+/* 读屏报位置、按下即说的那一句的 live 区：看不见、不占位 */
 .pick-layer__said {
   position: absolute;
   width: 1px;
@@ -177,12 +423,4 @@
   overflow: hidden;
   clip-path: inset(50%);
   white-space: nowrap;
-}
-
-/* 一句在左、键在右；「全部」只有键（2026-10-08），照旧在右 */
-.pick-layer__note {
-  margin-right: auto;
-  font-size: var(--size-label);
-  line-height: var(--leading-label);
-  color: var(--ink-mute);
 }

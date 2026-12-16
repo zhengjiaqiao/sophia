@@ -2,7 +2,7 @@
 /// 从勾选处冒出，先向下被抛出一小段（越走越慢），再折返被吸向它加入的集合（越飞越快）、边飞边缩小、轻微倾斜，
 /// 到了淡出——一道向下鼓的二次贝塞尔弧，共 `--dur-join`（400ms）。照 Dia 下载的轨迹逐帧看过。
 ///
-/// 只用在「勾选＝加进一个集合」的地方（选模型浮层勾一个 → 飞进 `已选` 页签）。落点的计数怎么弹由调用方定
+/// 只用在「勾选＝加进一个集合」的地方（选模型浮层勾一个 → 飞进已选区模型片行的末尾）。落点的计数怎么弹由调用方定
 /// （页签计数换数时自己弹一下）。减少动态效果时 `--dur-join` 是 0：不飞，立刻落地，调用方只换数字
 import { motionMs } from "./motion.ts";
 
@@ -53,7 +53,8 @@ export interface JoinBox {
 
 /// 放一枚：小片从 `from`（勾选框所在处，左沿对齐、上下居中）飞到 `to`（落点的中心）。飞完（或不飞）时 resolve。
 /// 小片挂在 body 上、fixed、不吃指针；读屏不读它（落地后的计数与「已选」才是结果）
-export function playJoin(from: JoinBox, to: JoinBox, label: string): Promise<void> {
+/// `delay`：连着放几枚时依次晚一点起飞（选模型浮层一次最多 5 枚、间隔 60）
+export function playJoin(from: JoinBox, to: JoinBox, label: string, delay = 0): Promise<void> {
   const ms = motionMs("--dur-join");
   if (ms <= 0 || typeof document === "undefined") return Promise.resolve();
   const chip = document.createElement("span");
@@ -80,7 +81,9 @@ export function playJoin(from: JoinBox, to: JoinBox, label: string): Promise<voi
       done();
       return;
     }
-    const animation = chip.animate(keyframes, { duration: ms, easing: "linear" });
+    // 起飞前（`delay` 期间）停在第一帧：透明、不露在勾选处
+    const fill: FillMode = "backwards";
+    const animation = chip.animate(keyframes, { duration: ms, delay, easing: "linear", fill });
     animation.onfinish = done;
     animation.oncancel = done;
   });

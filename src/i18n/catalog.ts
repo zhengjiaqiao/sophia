@@ -2,7 +2,7 @@
 /// （spec 2026-09-30-language-and-theme R7、R12）。
 ///
 /// 区块清单与目录下的文件一一对应（`tests/i18n-catalog.test.ts` 核对）；core 的 `i18n.rs` 另有一份
-/// `include_str!` 清单读同一批文件。`weiboap.json` 只归后端的 weiboap feature，前端不读。
+/// `include_str!` 清单读同一批文件。
 /// 键带区块前缀（`skills.cell.addTo`），各区块文件只放自己前缀的键，所以合并不会互相覆盖
 import zhHansCommon from "../../locales/zh-Hans/common.json" with { type: "json" };
 import zhHansHints from "../../locales/zh-Hans/hints.json" with { type: "json" };

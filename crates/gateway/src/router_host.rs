@@ -109,7 +109,7 @@ impl RouterHost {
                 let _ = stopped.await;
             };
             if let Err(e) = router.serve_until(listener, shutdown).await {
-                log::error!("路由停了：{e}");
+                log::error!("router stopped: {e}");
             }
             let _ = finish.send(());
         });

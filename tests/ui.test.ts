@@ -28,12 +28,20 @@ const { Button, IconButton, AddButton } = await import("../src/ui/Button.tsx");
 const { RefreshSpin } = await import("../src/ui/RefreshSpin.tsx");
 const { Switch, Checkbox, Indicator } = await import("../src/ui/Switch.tsx");
 const { Tabs } = await import("../src/ui/Tabs.tsx");
-const { Cap } = await import("../src/ui/Cap.tsx");
 const { Chip } = await import("../src/ui/Chip.tsx");
 const { ModelChip } = await import("../src/ui/ModelChip.tsx");
 const { Tag } = await import("../src/ui/Tag.tsx");
-const { Tooltip, TruncTip, isClipped, TIP_DELAY_MS, PINNED_TIP_MS, TIP_IDLE, nextTip } =
-  await import("../src/ui/Tooltip.tsx");
+const {
+  Tooltip,
+  TruncTip,
+  isClipped,
+  TIP_DELAY_MS,
+  PINNED_TIP_MS,
+  TIP_IDLE,
+  nextTip,
+  tipClamps,
+  wholeLinesHeight,
+} = await import("../src/ui/Tooltip.tsx");
 const { Spinner, BUSY_DELAY_MS } = await import("../src/ui/Spinner.tsx");
 const { BusySlot, BusyToast } = await import("../src/ui/BusySlot.tsx");
 const { Toast, ToastCount, TOAST_DWELL_MS, CELL_TOAST_DWELL_MS, TOAST_LEAVE_MS } =
@@ -41,10 +49,11 @@ const { Toast, ToastCount, TOAST_DWELL_MS, CELL_TOAST_DWELL_MS, TOAST_LEAVE_MS }
 const { NoticePanel } = await import("../src/ui/NoticePanel.tsx");
 const { CornerToast, FloatingToast, ToastStack } = await import("../src/ui/FloatingToast.tsx");
 const { Confirm } = await import("../src/ui/Confirm.tsx");
-const { PushedPage, holdInert } = await import("../src/ui/PushedPage.tsx");
+const { PushedPage, holdInert, focusBackTo } = await import("../src/ui/PushedPage.tsx");
 const { AgentIcon, agentInitial, hasAgentIcon } = await import("../src/ui/AgentIcon.tsx");
 const { Empty } = await import("../src/ui/Empty.tsx");
 const { Drawer, DrawerHandle } = await import("../src/ui/Drawer.tsx");
+const { SentenceKey } = await import("../src/ui/SentenceKey.tsx");
 const { IconTick } = await import("../src/ui/icons.tsx");
 
 test("index 把组件和样式一起交出去，用的人不必自己 import css", async () => {
@@ -63,8 +72,9 @@ test("index 把组件和样式一起交出去，用的人不必自己 import css
     "Spinner",
     "Toast",
     "NoticePanel",
-    "useHintStack",
-    "hintStackOf",
+    "useNoticeQueue",
+    "noticeQueueOrder",
+    "NoticeQueueLive",
     "Confirm",
     "PushedPage",
     "Tabs",
@@ -86,9 +96,9 @@ test("index 把组件和样式一起交出去，用的人不必自己 import css
     "BusyToast",
     "AgentIcon",
     "Empty",
-    "Cap",
     "Drawer",
     "DrawerHandle",
+    "SentenceKey",
     "IconTick",
     "Details",
     "PageFault",
@@ -101,8 +111,9 @@ test("index 把组件和样式一起交出去，用的人不必自己 import css
   assert.equal((ui as Record<string, unknown>).PendingWindow, undefined);
   // 已删：整块变暗的 Busy（单一对象的操作不许整片变暗，忙碌只落在按下的那颗键上，见 BusySlot）
   assert.equal((ui as Record<string, unknown>).Busy, undefined);
-  // Cap 已恢复（2026-09-24 字体回到原设计）；它的出口 Plain 不恢复（大写只经 Cap 这一条路）
+  // 大写结构词 Cap 与它的出口 Plain 都退役（2026-10-08 #313 R4：界面文字一律原样）
   assert.equal((ui as Record<string, unknown>).Plain, undefined);
+  assert.equal((ui as Record<string, unknown>).Cap, undefined);
   // 2026-09-25 设计系统梳理删掉的死件：整窗二级页、没人用的 agent 标记、第二枚 ›、JS 里镜像 CSS 的时长；
   // 四路迁完之后删掉的转接：错误横幅（并进 NoticePanel scope="app"）、勾选框记号（CheckRow 内部用）；
   // 2026-10-04：新手提示条并进灰面板（NoticePanel 没有 ! 的用法）
@@ -136,7 +147,7 @@ test("tokens：V4 的 14 个色、六档字号、V4 圆角、层次 token、28/2
     ["track", "#dcdcd7"],
     ["ink", "#1c1c1a"],
     ["ink-mute", "#4e4e4a"],
-    ["ink-faint", "#6f6f6a"],
+    ["ink-faint", "#6c6c67"],
     ["accent", "#e0652a"],
   ]) {
     assert.match(tokensCss, new RegExp(`--${name}:\\s*${value};`), name);
@@ -151,7 +162,8 @@ test("tokens：V4 的 14 个色、六档字号、V4 圆角、层次 token、28/2
     /@fontsource\/inter/,
     /--radius-(layer|dialog)\b/,
     /--elev-(layer|tip)\b/,
-    /--size-(wordmark|micro|nav)\b/,
+    // --size-nav 2026-10-09 起回来：front-matter 的 typography 有 nav 一档，tokens.css 逐项照抄（tests/design-tokens.test.ts）
+    /--size-(wordmark|micro)\b/,
     /--leading-micro\b/,
     // 2026-09-24 物性：墨键底边色、1px 底边式行程与按下内凹，由抬起投影取代
     /--ink-edge\b/,
@@ -161,17 +173,17 @@ test("tokens：V4 的 14 个色、六档字号、V4 圆角、层次 token、28/2
   ]) {
     assert.doesNotMatch(tokensCss, gone, String(gone));
   }
-  // 字号在用五档（display 28 随整窗二级页删了），没有 14px；行高没有 2.0
+  // 字号随 DESIGN front-matter 的 typography（2026-10-09 #349 补齐，逐项比对在 tests/design-tokens.test.ts）；
+  // 14 只给灰色的说明与按钮（2026-10-08 #313，取代「14 不用」）；行高没有 2.0
   for (const [name, value] of [
-    ["title", "20px"],
+    ["title", "22px"],
     ["head", "16px"],
     ["body", "15px"],
-    ["caption", "13px"],
-    ["label", "12px"],
+    ["caption", "14px"],
+    ["label", "13px"],
   ]) {
     assert.match(tokensCss, new RegExp(`--size-${name}:\\s*${value};`), name);
   }
-  assert.doesNotMatch(tokensCss, /\b14px/);
   // 死 token（2026-09-25 设计系统梳理）：没有机面的页边、整窗二级页的头高与 display 档
   for (const gone of [
     /--space-xxl\b/,
@@ -194,7 +206,7 @@ test("tokens：V4 的 14 个色、六档字号、V4 圆角、层次 token、28/2
     "z token 从低到高",
   );
   assert.doesNotMatch(tokensCss, /--leading-[a-z]+:\s*2;/);
-  // 字族：Barlow + Barlow Condensed + 苹方，等宽只给 id（2026-09-24 回到原设计）
+  // 字族：Barlow + 苹方，等宽只给 id；--font-cond 只留给官网（应用界面 2026-10-08 起不用窄体，#313 R4）
   // 中文字族经 --font-cjk（繁体在 :root:lang(zh-Hant) 上只换它）
   assert.match(tokensCss, /--font-cjk: "PingFang SC", "Microsoft YaHei";/);
   assert.match(tokensCss, /--font-ui: Barlow, var\(--font-cjk\), sans-serif;/);
@@ -216,18 +228,8 @@ test("tokens：V4 的 14 个色、六档字号、V4 圆角、层次 token、28/2
     "ibm-plex-mono 400",
     "ibm-plex-mono 500",
   ]);
-  // 正字距只留三个，只给经 Cap 的拉丁 run
-  for (const [name, value] of [
-    ["nav", "1.17px"],
-    ["label", "0.96px"],
-    ["head", "1.1px"],
-  ]) {
-    assert.match(tokensCss, new RegExp(`--track-${name}:\\s*${value};`), name);
-  }
-  assert.deepEqual(
-    [...tokensCss.matchAll(/--track-([a-z]+):/g)].map((m) => m[1]),
-    ["nav", "label", "head"],
-  );
+  // 字距 token 随 Cap 退役（#313 R4）：界面文字字距一律 0
+  assert.doesNotMatch(tokensCss, /--track-(nav|label|head):/);
   // 圆角：刻线 1（2026-09-25 刻条 12×6 改成 8×2 的一道线）/ 记号 4 / 滑块 4 / 槽 5 / 控件 7 / 页签槽 10 /
   // 面 12 / 浮层 12 / 胶囊 999
   for (const [name, value] of [
@@ -429,43 +431,108 @@ test("StateDot 异常：失效＝4 段虚线环、放不进去＝斜杠环 ⊘�
   );
 });
 
-// 2026-09-25：环一律 1.3px ink-mute（纯墨环让一整表的 ○ 和 ● 抢眼），外径仍 10（r 随描边调到 4.35）；
-// 实心、原件的 4px 芯、⊘ 的斜线仍是 ink。取代原来统一 1.5、ink 的写法
-test("StateDot 10px：环 1.3 ink-mute、外径 10；实心 / 芯 / 斜线 ink；无格短横 1.5 ink-faint", () => {
-  for (const dot of [
-    "missing",
-    "own",
-    "linked",
-    "broken",
-    "blocked",
-    "readOnly",
-    "wholeLinked",
-  ] as const) {
+// 2026-09-25：环 1.3px ink-mute（纯墨环让一整表的 ○ 和 ● 抢眼），外径仍 10（r 随描边调到 4.35）；
+// 实心、原件的 4px 芯仍是 ink。2026-10-08 #313 R27：未加上的 ○ 调淡调细成 1px ctl-edge（r 4.5，外径仍 10）；
+// #455 一墨一灰：失效的虚线环是 ink；受阻 ⊘（blocked、readOnly，环与斜线）与 ○ 同是 ctl-edge 灰；格子上不用 bad。
+// #488 D-a：原件不再是环 + 芯（⦿ 退役），与已加上同是 12px 纯实心（r 6），圆心不动
+test("StateDot：环 1.3 ink、外径 10；○ 1px ctl-edge；失效 ink、受阻 ctl-edge；已加上与原件 12 实心 ink；无格短横 1.5 ctl-edge", () => {
+  for (const dot of ["broken", "blocked", "readOnly", "wholeLinked"] as const) {
     assert.match(
       render(StateDot, { dot }),
       /<circle class="ss-dot__ring" cx="5" cy="5" r="4\.35" stroke-width="1\.3"/,
       dot,
     );
   }
-  assert.match(cssRule(uiCss, ".ss-dot__ring"), /stroke:\s*var\(--ink-mute\)/);
-  assert.match(cssRule(uiCss, ".ss-dot"), /color:\s*var\(--ink\)/);
-  // 原件：环 + 4px 实心芯（currentColor＝ink）
-  assert.match(
-    render(StateDot, { dot: "own" }),
-    /<circle cx="5" cy="5" r="2" stroke="none" fill="currentColor"/,
+  // ○ 与 ● 同一套节点（#427 刚写入的动效）：都有 ○ 的 1px 细环，● 里它透明、被实心盖住
+  for (const dot of ["missing", "linked"] as const) {
+    assert.match(
+      render(StateDot, { dot }),
+      /<circle class="ss-dot__ring" cx="5" cy="5" r="4\.5" stroke-width="1"/,
+      dot,
+    );
+  }
+  assert.match(cssRule(uiCss, ".ss-dot__ring"), /stroke:\s*var\(--ink\)/);
+  assert.match(cssRule(uiCss, ".ss-dot--missing .ss-dot__ring"), /stroke:\s*var\(--ctl-edge\)/);
+  assert.match(cssRule(uiCss, ".ss-dot--linked .ss-dot__ring"), /stroke:\s*var\(--ctl-edge\)/);
+  assert.match(cssRule(uiCss, ".ss-dot--broken .ss-dot__ring"), /stroke:\s*var\(--ink\)/);
+  assert.match(uiCss, /\.ss-dot--blocked,\s*\.ss-dot--readOnly \{\s*color: var\(--ctl-edge\);/);
+  assert.doesNotMatch(
+    uiCss.slice(uiCss.indexOf("/* ===== 5. 状态点"), uiCss.indexOf(".ss-dot__halo")),
+    /var\(--bad\)/,
   );
-  // 已加上：10 实心
-  assert.match(render(StateDot, { dot: "linked" }), /class="ss-dot__fill" cx="5" cy="5" r="5"/);
-  // 受阻：斜线 1.3 ink，不加粗整个记号
+  assert.match(cssRule(uiCss, ".ss-dot"), /color:\s*var\(--ink\)/);
+  // 原件：12 纯实心（currentColor＝ink），没有环
+  const own = render(StateDot, { dot: "own" });
+  assert.match(own, /<circle cx="5" cy="5" r="6" stroke="none" fill="currentColor"/);
+  assert.doesNotMatch(own, /ss-dot__ring|<mask/);
+  // 已加上：12 实心（包在缩放的那一组里）
+  assert.match(
+    render(StateDot, { dot: "linked" }),
+    /<g class="ss-dot__fill"><circle cx="5" cy="5" r="6" stroke="none" fill="currentColor"/,
+  );
+  // 受阻：斜线 1.3（颜色随记号，ctl-edge），不加粗整个记号
   assert.match(render(StateDot, { dot: "blocked" }), /<path d="M2 8 L8 2" stroke-width="1\.3"/);
   // 无格：8×1.5 短横
   assert.match(render(StateDot, { dot: "none" }), /<path d="M1 5H9" stroke-width="1\.5"/);
-  assert.match(cssRule(uiCss, ".ss-dot--none"), /color:\s*var\(--ink-faint\)/);
-  // 反色闪、禁用：环跟着记号一起转色
+  assert.match(cssRule(uiCss, ".ss-dot--none"), /color:\s*var\(--ctl-edge\)/);
+  // 禁用：环跟着记号一起转色；刚写入不再给环换色（整格反色撤了，#427）
+  assert.match(uiCss, /\.ss-dot\.is-muted \.ss-dot__ring \{\s*stroke: currentColor;/);
+  assert.doesNotMatch(uiCss, /\[data-flash\] \.ss-dot__ring \{\s*stroke/);
+});
+
+// #427：实心常驻、靠 scale 变；○ 时缩成 0，● 时细环透明；涟漪一层平时透明
+test("StateDot ○ / ●：同一套三层（涟漪、细环、实心），实心从中心缩放", () => {
+  for (const dot of ["missing", "linked"] as const) {
+    const html = render(StateDot, { dot });
+    assert.match(
+      html,
+      /<circle class="ss-dot__ripple" cx="5" cy="5" r="5"><\/circle><circle class="ss-dot__ring"[^>]*><\/circle><g class="ss-dot__fill"><circle cx="5" cy="5" r="6"/,
+      dot,
+    );
+  }
   assert.match(
-    uiCss,
-    /\.ss-dot\.is-muted \.ss-dot__ring,\s*\[data-flash\] \.ss-dot__ring \{\s*stroke: currentColor;/,
+    cssRule(uiCss, ".ss-dot__fill"),
+    /transform-box:\s*fill-box;\s*transform-origin:\s*center/,
   );
+  assert.match(cssRule(uiCss, ".ss-dot--missing .ss-dot__fill"), /transform:\s*scale\(0\)/);
+  assert.match(uiCss, /\.ss-dot--linked \.ss-dot__ring \{\s*opacity: 0;/);
+  const ripple = cssRule(uiCss, ".ss-dot__ripple");
+  assert.match(ripple, /fill:\s*var\(--ctl-edge\);\s*stroke:\s*none;\s*opacity:\s*0;/);
+  // 首次渲染没有「上一个样子」，不带 data-from
+  assert.doesNotMatch(render(StateDot, { dot: "missing" }), /data-from/);
+});
+
+// #488 D-a：skill 的软链接是同一颗 12 实心圆里用遮罩挖空一枚链环（#576 起是横放的「⊂—⊃」三笔，描回一成点色），
+// 透出格子此刻的底；遮罩挂在缩放组里的圆上，刚写入时链环跟着圆一起长出来。MCP 的 ●、原件、○ 不挂遮罩
+test("StateDot 软链接：实心圆里挖空链环（全文档一份遮罩，挂在缩放组里的圆上），只在 link 的 ● 上", async () => {
+  const { LINK_MASK_ID, LINK_MASK_SVG } = await import("../src/ui/StateDot.tsx");
+  // 遮罩全文档一份（#488 审查 G）：点上只引用，不各带一份
+  const html = render(StateDot, { dot: "linked", link: true });
+  assert.doesNotMatch(html, /<mask/);
+  assert.match(
+    html,
+    new RegExp(
+      `<g class="ss-dot__fill"><circle cx="5" cy="5" r="6" stroke="none" fill="currentColor" mask="url\\(#${LINK_MASK_ID}\\)"`,
+    ),
+  );
+  // 那一份：userSpaceOnUse（每颗点自己 10 方视框的坐标），白底全留、链环黑色挖掉
+  assert.match(LINK_MASK_SVG, new RegExp(`<mask id="${LINK_MASK_ID}" maskUnits="userSpaceOnUse"`));
+  assert.match(LINK_MASK_SVG, /<rect x="-2" y="-2" width="14" height="14" fill="white"/);
+  // #576 画板 2B：横放的「⊂—⊃」三笔（两个半圆括号 + 一横），10 方视框里的坐标，线宽 1.1
+  assert.match(LINK_MASK_SVG, /<g fill="none" stroke="black" stroke-width="1\.1"/);
+  assert.match(LINK_MASK_SVG, /<path d="M4\.3 3\.4H3\.4a1\.6 1\.6 0 0 0 0 3\.2H4\.3"\/>/);
+  assert.match(LINK_MASK_SVG, /<path d="M3\.9 5H6\.1"\/>/);
+  // 降对比（#576）：挖空处再用点色描回一成，链环不是满亮的白线；描回的那一层也在缩放组里
+  assert.match(
+    html,
+    /<g class="ss-dot__fill"><circle [^>]*><\/circle><g stroke-width="1\.1" opacity="0\.1"><path d="M4\.3 3\.4H3\.4/,
+  );
+  assert.match(LINK_MASK_SVG, /^<svg class="ss-dot-defs"/);
+  assert.doesNotMatch(cssRule(uiCss, ".ss-dot-defs"), /display:\s*none/);
+  // 不挖：MCP 的 ●（不给 link）、原件、没从软链接变来的 ○
+  assert.doesNotMatch(render(StateDot, { dot: "linked" }), /mask=/);
+  assert.doesNotMatch(render(StateDot, { dot: "own", link: true }), /mask=/);
+  assert.doesNotMatch(render(StateDot, { dot: "missing", link: true }), /mask=/);
 });
 
 // 2026-09-25 设计系统梳理：16px 版、反色、自带按钮三个分支没人用，删了——外层按钮由表格自己渲染（整格命中）
@@ -512,26 +579,45 @@ test("StateDot 悬停：点本身不变，只在下层出 hairline 光晕（surf
   }
   assert.match(uiCss, /\.ss-dot__halo \{\s*fill: var\(--hairline\);\s*opacity: 0;/);
   assert.doesNotMatch(uiCss, /\.ss-dot__fill[^{]*\{\s*opacity:\s*0;/);
-  // 闪烁帧（黑底）上不出光晕：由组件库自己做（格子上的 data-flash），页面不再覆盖光晕
+  // 页面不覆盖光晕；刚写入时格子不再变墨底（#427），光晕照常、不再压住
   const matrixCss = readFileSync(new URL("../src/Matrix.css", import.meta.url), "utf8");
   assert.doesNotMatch(matrixCss, /ss-dot__preview|data-preview|ss-dot__halo|ss-flash/);
-  assert.match(
-    uiCss,
-    /\[data-flash\] \.ss-dot-btn \.ss-dot\[data-hoverable\] \.ss-dot__halo \{\s*opacity:\s*0;\s*transition:\s*none;/,
-  );
-  // 与悬停规则同一特异性、写在它后面才压得住
-  assert.ok(
-    uiCss.indexOf("[data-flash] .ss-dot-btn .ss-dot[data-hoverable] .ss-dot__halo") >
-      uiCss.indexOf(".ss-dot-btn:hover .ss-dot[data-hoverable] .ss-dot__halo"),
-  );
+  assert.doesNotMatch(uiCss, /\[data-flash\][^{]*\.ss-dot__halo/);
 });
 
-test("StateDot 禁用：muted 退到 ink-faint（刚点亮的反色闪走格子上的 data-flash）", () => {
+test("StateDot 禁用：muted 退到 ctl-edge（刚写入的动效走格子上的 data-flash）", () => {
   assert.match(
     render(StateDot, { dot: "own", muted: true }),
     /class="ss-dot ss-dot--own is-muted"/,
   );
-  assert.match(cssRule(uiCss, ".ss-dot.is-muted"), /color:\s*var\(--ink-faint\)/);
+  assert.match(cssRule(uiCss, ".ss-dot.is-muted"), /color:\s*var\(--ctl-edge\)/);
+});
+
+// #455 一墨一灰：格子（状态点与表格格子）的规则里，颜色变量只许 ink / ctl-edge（及 currentColor）。
+// 豁免：键盘焦点环（accent，焦点指示不算记号）、悬停光晕（hairline / track，是点下层的底，不是记号）
+test("格子记号只用 ink 与 ctl-edge 两种颜色", () => {
+  const matrixCss = readFileSync(new URL("../src/Matrix.css", import.meta.url), "utf8");
+  const colorProps =
+    /(?:^|[;\s])(color|stroke|fill|background(?:-color)?|border(?:-color)?|outline(?:-color)?|box-shadow)\s*:\s*([^;}]+)/g;
+  let checked = 0;
+  for (const css of [uiCss, matrixCss]) {
+    for (const m of css.matchAll(/([^{}@]+)\{([^{}]*)\}/g)) {
+      const selectors = m[1].replace(/\/\*[\s\S]*?\*\//g, "").trim();
+      if (!/\.ss-dot(?![-\w]*btn|-wrap)|\.mx-cell/.test(selectors)) continue;
+      if (/__halo|focus/.test(selectors)) continue;
+      for (const c of m[2].matchAll(colorProps)) {
+        const vars = [...c[2].matchAll(/var\((--[\w-]+)\)/g)].map((v) => v[1]);
+        checked += 1;
+        for (const v of vars) {
+          assert.ok(
+            v === "--ink" || v === "--ctl-edge",
+            `${selectors.replace(/\s+/g, " ")} { ${c[1]}: ${c[2]} } 用了 ${v}`,
+          );
+        }
+      }
+    }
+  }
+  assert.ok(checked >= 8, `只检查到 ${checked} 条颜色声明，选择器没对上？`);
 });
 
 // 2026-09-26：同名 ×2 并进 Tag 的 count 一档（原 DupMark）
@@ -564,7 +650,7 @@ test("Tag count：名字后 ×2——12 tabular ink-faint，读屏读「同名�
 
 // ===== 按钮 =====
 
-test("Button 默认键：paper 面 + raise 抬起（不画描边），原样大小写、字距 0、Barlow 13/600；四态", () => {
+test("Button 默认键：paper 面 + raise 抬起（不画描边），原样大小写、字距 0、Barlow 14/500；四态", () => {
   const html = render(Button, { children: "配置网关", onClick: noop });
   assert.match(html, /class="ss-btn"/);
   const rule = cssRule(uiCss, ".ss-btn");
@@ -575,7 +661,8 @@ test("Button 默认键：paper 面 + raise 抬起（不画描边），原样大�
   assert.match(rule, /box-shadow:\s*var\(--key-shadow, var\(--raise\)\)/);
   assert.match(rule, /border-radius:\s*var\(--key-radius, var\(--radius-control\)\)/);
   assert.match(rule, /font-family:\s*var\(--font-ui\)/);
-  assert.match(rule, /font-weight:\s*var\(--key-weight, 600\)/);
+  // 键 600 → 500（#313 R2：一页里只有节名是粗的）
+  assert.match(rule, /font-weight:\s*var\(--key-weight, var\(--weight-button\)\)/);
   assert.match(rule, /letter-spacing:\s*0/);
   assert.doesNotMatch(rule, /text-transform/);
   assert.match(rule, /height:\s*var\(--control-h\)/);
@@ -664,7 +751,8 @@ test("Button 浅键（离开 Sophia）：平贴的 surface 小键面、13 ink-mu
   assert.match(rule, /gap:\s*3px/);
   assert.match(rule, /height:\s*var\(--control-h-compact\)/);
   assert.match(rule, /padding:\s*0 var\(--space-xs\)/);
-  assert.match(rule, /background:\s*var\(--surface\)/);
+  // 静止 surface；底的那一层是 surface 时由它经 --key-quiet-bg 换成 paper（#669）
+  assert.match(rule, /background:\s*var\(--key-quiet-bg, var\(--surface\)\)/);
   assert.match(rule, /box-shadow:\s*none/);
   assert.match(rule, /color:\s*var\(--ink-mute\)/);
   assert.match(rule, /font-weight:\s*400/);
@@ -679,11 +767,25 @@ test("Button 浅键（离开 Sophia）：平贴的 surface 小键面、13 ink-mu
     cssRule(uiCss, ".ss-btn--quiet:active:not(:disabled)"),
     /box-shadow:\s*var\(--raise-pressed\)/,
   );
-  // 灰面板、抽屉上键面换 paper、仍平贴；跟在句子后面的（inline）除外，灰面板里也不垫底
+  // surface 底上键面换 paper、仍平贴（#669）：画 surface 底的那一层设 --key-quiet-bg（灰面板、表格行带与勾选中的行）；
+  // 深色另加 hairline 细边（--key-quiet-edge）。跟在句子后面的（inline）照旧不垫底（.ss-btn--inline 压掉）
+  const matrixCss = readFileSync(new URL("../src/Matrix.css", import.meta.url), "utf8");
+  for (const [css, selector] of [
+    [uiCss, ".ss-noticepanel"],
+    [matrixCss, ".mx-row.is-selected"],
+  ] as const) {
+    const host = cssRule(css, selector);
+    assert.match(host, /background:\s*var\(--surface\)/, selector);
+    assert.match(host, /--key-quiet-bg:\s*var\(--paper\)/, selector);
+    assert.match(host, /--key-quiet-edge:\s*var\(--hairline\)/, selector);
+  }
+  assert.match(matrixCss, /\n\.mx-row\.is-hot,\n\.mx-row\.is-selected \{/);
   assert.match(
     uiCss,
-    /\n\.ss-noticepanel \.ss-btn--quiet:not\(:disabled\):not\(\.ss-btn--inline\) \{\s*background: var\(--paper\);\s*\}/,
+    /@media \(prefers-color-scheme: dark\) \{\s*\.ss-btn--quiet:not\(:disabled\):not\(\.ss-btn--inline\):not\(:focus-visible\) \{\s*outline: 1px solid var\(--key-quiet-edge, transparent\);\s*outline-offset: -1px;/,
   );
+  // 旧的按容器写的那条已并入
+  assert.doesNotMatch(uiCss, /\.ss-noticepanel \.ss-btn--quiet/);
   // 固定 24：不叠尺寸类
   assert.match(
     render(Button, { children: "在访达中显示", variant: "quiet", size: "compact", onClick: noop }),
@@ -724,9 +826,11 @@ test("Button 句后浅键（inline）：静止不垫底、不带左右留白（�
   assert.match(rule, /padding:\s*2px var\(--space-xxs\)/);
   assert.match(rule, /margin:\s*-2px calc\(-1 \* var\(--space-xxs\)\)/);
   assert.match(rule, /line-height:\s*var\(--leading-caption\)/);
+  // 字号随所在那一句（来历行 13、说明 14），不取键的 --key-size
+  assert.match(rule, /font-size:\s*inherit/);
   // 写在浅键规则之后（同特异性靠先后压过 surface 底）；悬停的 :hover 特异性更高，照旧浮起
   assert.ok(uiCss.indexOf("\n.ss-btn--inline {") > uiCss.indexOf("\n.ss-btn--quiet {"));
-  // 灰面板那条特异性更高，先后压不过它：靠它自己排除 inline（上面的断言）
+  // surface 底换 paper 走的是 --key-quiet-bg（同一条 .ss-btn--quiet 的值），在灰面板、行带里也照样被它压过
 });
 
 // 2026-09-25 提示条一律是纸、墨色浮窗只给提示框：墨面上的浅描边键随墨窗一起删掉
@@ -830,7 +934,7 @@ test("Switch regular 34×20 / compact 28×16：role=switch，读屏名必填；�
     checked: false,
     onChange: noop,
     size: "compact",
-    label: "以后新出现的自动加到",
+    label: "新出现的自动加到",
   });
   assert.match(compact, /aria-checked="false"/);
   assert.match(compact, /class="ss-switch ss-switch--compact"/);
@@ -851,9 +955,11 @@ test("Switch regular 34×20 / compact 28×16：role=switch，读屏名必填；�
   assert.match(small, /--scribe-h:\s*2px/);
   assert.match(small, /--scribe-left:\s*4px/);
   assert.match(small, /--travel:\s*12px/);
-  // 槽：recess 凹面（与页签槽、搜索框同一种）、5 圆角、内凹；滑块：paper、4 圆角、raise 抬起（不画描边）
+  // 槽：关着深一档 track（机面上看得见，#319）、开着 recess 凹面（与页签槽、搜索框同一种）、5 圆角、内凹；
+  // 滑块：paper、4 圆角、raise 抬起（不画描边）
   const track = cssRule(uiCss, ".ss-switch__track");
-  assert.match(track, /background:\s*var\(--recess\)/);
+  assert.match(track, /background:\s*var\(--track\)/);
+  assert.match(cssRule(uiCss, ".ss-switch.is-on .ss-switch__track"), /var\(--recess\)/);
   // 圆角、滑块面、刻线色：默认值照旧，托盘的系统样式开关经变量钩子换（2026-09-30）
   assert.match(track, /border-radius:\s*var\(--switch-track-radius, var\(--radius-track\)\)/);
   assert.match(track, /box-shadow:\s*var\(--recess-track\)/);
@@ -898,10 +1004,11 @@ test("Indicator：6px accent 圆点 + 2px 灯罩环（--accent-halo）；关着�
   assert.match(rule, /background:\s*var\(--accent\)/);
   assert.match(rule, /box-shadow:\s*0 0 0 2px var\(--accent-halo\)/);
   assert.doesNotMatch(uiCss, /ss-indicator--compact|ss-indicator\.is-disabled/);
-  // 橙与灯罩色的规则只在开关与指示点的选择器里
+  // 橙与灯罩色的规则只在开关、指示点与焦点（#313 R8：焦点环 1px accent）的选择器里
   const css = uiCss.replace(/\/\*[\s\S]*?\*\//g, "");
   for (const m of css.matchAll(/([^{}]+)\{([^{}]*var\(--accent(?:-halo)?\)[^{}]*)\}/g)) {
-    for (const sel of m[1].split(",")) assert.match(sel, /\.ss-switch|\.ss-indicator/, sel);
+    for (const sel of m[1].split(","))
+      assert.match(sel, /\.ss-switch|\.ss-indicator|:focus-visible/, sel);
   }
 });
 
@@ -1023,10 +1130,14 @@ test("Checkbox 14px：未勾 / 手靠近 / 勾上 / 半选 / 不可选；与 Che
     cssRule(uiCss, ".ss-checkbox:active:not(:disabled)"),
     /transform:\s*var\(--press-transform\)/,
   );
-  // 不可选：平贴 hairline
+  // 不可选：平贴、ctl-edge 边、没勾的方框里一道斜线（同矩阵「用不了」的 ⊘；2026-10-08 产品负责人定），禁用记号只用这一种灰
   const disabled = cssRule(uiCss, ".ss-checkbox:disabled");
-  assert.match(disabled, /border-color:\s*var\(--hairline\)/);
-  assert.match(disabled, /background:\s*transparent/);
+  assert.match(disabled, /border-color:\s*var\(--ctl-edge\)/);
+  assert.match(disabled, /box-shadow:\s*none/);
+  const slash = cssRule(uiCss, ".ss-checkbox:disabled:not(.is-on):not(.is-mixed)::after");
+  assert.match(slash, /background:\s*var\(--ctl-edge\)/);
+  assert.match(slash, /rotate\(45deg\)/);
+  assert.match(cssRule(uiCss, ".ss-checkbox.is-on:disabled"), /background:\s*var\(--ctl-edge\)/);
   // 整行是按钮的列表画出来的方框与 Checkbox 同一个记号
   const { CheckMark } = await import("../src/ui/CheckRow.tsx");
   const drawn = render(CheckMark, { on: true });
@@ -1050,10 +1161,10 @@ test("✓ 只有一种画法：IconTick 10px / 1.8（旧名 IconCheck 已删）�
 
 // ===== 页签滑槽 =====
 
-test("Tabs：surface 槽 + recess-tabs 内凹 + 10 圆角、内边距 3；页签高 28、左右 16、Condensed 15/700 ink-mute、经 Cap 大写、选中同重", () => {
+test("Tabs：surface 槽 + recess-tabs 内凹 + 10 圆角、内边距 3；页签高 28、左右 16、Barlow 15 / 400 ink-faint、标签原样、选中 500 ink", () => {
   const html = render(Tabs, {
     items: [
-      { id: "skills", label: "skills" },
+      { id: "skills", label: "Skills" },
       { id: "mcp", label: "MCP" },
     ],
     value: "skills",
@@ -1065,12 +1176,9 @@ test("Tabs：surface 槽 + recess-tabs 内凹 + 10 圆角、内边距 3；页签
   assert.match(html, /<span class="ss-tabs__thumb" aria-hidden="true"><\/span>/);
   assert.match(
     html,
-    /<button type="button" class="ss-tabs__tab is-on" aria-current="page"><span class="ss-cap-wrap ss-cap-wrap--nav"><span class="ss-cap">skills<\/span><\/span><\/button>/,
+    /<button type="button" class="ss-tabs__tab is-on" aria-current="page">Skills<\/button>/,
   );
-  assert.match(
-    html,
-    /<button type="button" class="ss-tabs__tab"><span class="ss-cap-wrap ss-cap-wrap--nav"><span class="ss-cap">MCP<\/span>/,
-  );
+  assert.match(html, /<button type="button" class="ss-tabs__tab">MCP<\/button>/);
   const track = cssRule(uiCss, ".ss-tabs");
   assert.match(track, /background:\s*var\(--surface\)/);
   assert.match(track, /box-shadow:\s*var\(--recess-tabs\)/);
@@ -1079,18 +1187,18 @@ test("Tabs：surface 槽 + recess-tabs 内凹 + 10 圆角、内边距 3；页签
   const tab = cssRule(uiCss, ".ss-tabs__tab");
   assert.match(tab, /height:\s*var\(--control-h\)/);
   assert.match(tab, /padding:\s*0 var\(--space-md\)/);
-  assert.match(tab, /font-size:\s*var\(--size-body\)/);
-  assert.match(tab, /font-family:\s*var\(--font-cond\)/);
-  assert.match(tab, /font-weight:\s*700/);
-  assert.match(tab, /color:\s*var\(--ink-mute\)/);
-  // 大写与字距不写在页签上：经 Cap 只作用于拉丁 run（`skills` 显示为 `SKILLS`），数据本身不改
+  assert.match(tab, /font-size:\s*var\(--size-nav\)/);
+  assert.match(tab, /font-family:\s*var\(--font-ui\)/);
+  // 未选 400 ink-faint、选中 500 ink（#313 R2，取代「Condensed 700、选中同重」）
+  assert.match(tab, /font-weight:\s*var\(--weight-nav\)/);
+  assert.match(tab, /color:\s*var\(--ink-faint\)/);
+  // 标签原样：不大写、字距 0（#313 R4）
   assert.doesNotMatch(tab, /text-transform/);
   assert.match(tab, /letter-spacing:\s*0;/);
   assert.match(cssRule(uiCss, ".ss-tabs__tab:hover:not(.is-on)"), /color:\s*var\(--ink\)/);
   const on = cssRule(uiCss, ".ss-tabs__tab.is-on");
   assert.match(on, /color:\s*var\(--ink\)/);
-  // 选中同重 700：靠滑块与墨色区分，切换前后字宽不变
-  assert.doesNotMatch(on, /font-weight/);
+  assert.match(on, /font-weight:\s*500/);
 });
 
 test("Tabs 滑块：paper + raise 抬起、7 圆角；位移与变宽 260ms 弹簧；悬停影子略重；按住贴近槽底；量到之前由选中页签自己画", () => {
@@ -1313,6 +1421,57 @@ test("Tooltip 图层：打开的气泡浮在 body 上（fixed），盖过侧栏�
   );
 });
 
+test("Tooltip 最多 8 行（#689）：纯文字行数截断以 … 收尾，结构化内容按 8 行高整行限高，读屏仍是全文", () => {
+  const floating = cssRule(uiCss, ".ss-tip.is-floating");
+  // 8 行高（13 号字的行高）取代「窗口高减 32」的兜底；窗口比 8 行还矮时仍夹在窗口四边 16 之内
+  assert.match(
+    floating,
+    /max-height:\s*min\(calc\(8 \* var\(--size-label\) \* var\(--leading-caption\) \+ 12px\), calc\(100vh - 32px\)\)/,
+  );
+  assert.doesNotMatch(floating, /max-height:\s*calc\(100vh - 32px\)/);
+  assert.match(floating, /overflow:\s*hidden/);
+  // 上下内边距是同为墨底的透明边：裁在边以内，第 9 行露不出半截
+  assert.match(floating, /padding-block:\s*0/);
+  assert.match(floating, /border-block:\s*6px solid transparent/);
+  // 纯文字：第 8 行末尾 …
+  const clamp = cssRule(uiCss, ".ss-tip.ss-tip--clamp.is-floating");
+  assert.match(clamp, /display:\s*-webkit-box/);
+  assert.match(clamp, /-webkit-box-orient:\s*vertical/);
+  assert.match(clamp, /-webkit-line-clamp:\s*8/);
+  // 哪些走行数截断：只有纯文字、没有快捷键的
+  const long = "Browser automation CLI for AI agents. ".repeat(30).trim();
+  assert.equal(tipClamps(long), true);
+  assert.equal(tipClamps("agent-browser"), true);
+  assert.equal(tipClamps(long, "空格"), false);
+  assert.equal(tipClamps(createElement("b", null, "x")), false);
+  assert.equal(tipClamps(undefined), false);
+  // 结构化内容被裁到时收到最后一整行：行下沿 19.5 的倍数，几条之间有 4 的间隙时裁切线落在行中间也不露半行
+  assert.equal(wholeLinesHeight([19.5, 39, 58.5], 0, 156), 58.5);
+  assert.equal(wholeLinesHeight([19.5, 43, 66, 89.5, 112.5, 136, 159], 0, 156), 136);
+  assert.equal(wholeLinesHeight([110, 130.5, 150, 171], 100, 160), 50);
+  assert.equal(wholeLinesHeight([], 0, 156), 0);
+  // 收着时（服务端渲染）不挂截断类；长说明整段都在气泡里，读屏照旧读到全文
+  const html = render(Tooltip, {
+    content: long,
+    children: createElement("button", { type: "button" }, "卡"),
+  });
+  const id = html.match(/aria-describedby="([^"]+)"/)?.[1];
+  assert.ok(id);
+  assert.match(
+    html,
+    new RegExp(`<span id="${id}" role="tooltip" class="ss-tip ss-tip--top">${long}</span>`),
+  );
+  assert.doesNotMatch(html, /ss-tip--clamp/);
+  // 短文字（名字、路径）照旧完整
+  assert.match(
+    render(Tooltip, {
+      content: "~/.agents/skills/defuddle",
+      children: createElement("button", { type: "button" }, "路径"),
+    }),
+    /role="tooltip" class="ss-tip ss-tip--top">~\/\.agents\/skills\/defuddle<\/span>/,
+  );
+});
+
 test("Tooltip 时机：表格内 700ms、表格外 400ms", () => {
   assert.equal(TIP_DELAY_MS.table, 700);
   assert.equal(TIP_DELAY_MS.default, 400);
@@ -1512,15 +1671,15 @@ test("TruncTip：内容只是触发文字的完整值，文字真被截断才出
 
 // ===== 提示条 =====
 
-/// 右下那一叠里的（CornerToast 给出「右下」）；不在任何外壳里的按锚点档画
+/// 底部居中那一叠里的（CornerToast 给出「底部居中」）；不在任何外壳里的按锚点档画
 const corner = (props: Record<string, unknown>) =>
   render(CornerToast, { children: createElement(Toast, props as never) });
 const anchored = (props: Record<string, unknown>) =>
   render(FloatingToast, { children: createElement(Toast, props as never) });
 
-test("Toast 右下（notice 档）：纸窗（paper + hairline 边），40px 记号栏 + 动词 + 图标 + 名字 + 默认键紧凑 + ×；不用墨", () => {
+test("Toast 底部居中（notice 档）：纸窗（paper + hairline 边），40px 记号栏 + 动词 + 图标 + 名字 + 默认键紧凑 + ×；不用墨", () => {
   // 2026-09-25：提示条一律是纸，失败与成功靠句首记号与否定动词分（DESIGN-decisions「黑条提示全部改纸窗」）。
-  // 2026-10-04：哪一种长相由出在哪定（锚点轻量一行、右下带记号栏），不由 kind 定；调用方不传
+  // 2026-10-04：哪一种长相由出在哪定（锚点轻量一行、底部居中带记号栏），不由 kind 定；调用方不传
   const html = corner({
     kind: "partial",
     sentence: "toast.line.partial.write",
@@ -1648,7 +1807,7 @@ test("Toast 锚点档（FloatingToast 里）：三种 kind 都是轻量一行纸
   // 键行内：` · 撤销`，× 在键后
   assert.match(
     partial,
-    /<span class="ss-toast__sep">·<\/span><span class="ss-tipwrap is-idle"><button[^>]*>撤销<\/button><\/span><span class="ss-toast__close">/,
+    /<span class="ss-toast__sep">·<\/span><span class="ss-busyhost" data-busyslot=""><span class="ss-tipwrap is-idle"><button[^>]*>撤销<\/button><\/span><\/span><span class="ss-toast__close">/,
   );
   // 不在任何外壳里（测试、画廊就地画的）按锚点档
   assert.match(
@@ -1691,8 +1850,8 @@ test("Toast 锚点档的失败第二行（路径）：12 等宽 ink-mute，缩�
   assert.doesNotMatch(src, /kind === "success" && wrappedFor/);
 });
 
-// Codex 复审（2026-10-04）：右下成功直接排主行，读数一整段 nowrap，长项目名（`只在……里能用了`）撑出 ≤400 的纸窗
-test("Toast 读数可折：右下档的 trail / reading 在正文里折行，不撑出纸窗；锚点两行时读数同样能折", () => {
+// Codex 复审（2026-10-04）：底部居中成功直接排主行，读数一整段 nowrap，长项目名（`只在……里能用了`）撑出 ≤400 的纸窗
+test("Toast 读数可折：底部居中档的 trail / reading 在正文里折行，不撑出纸窗；锚点两行时读数同样能折", () => {
   for (const sel of [
     ".ss-toast--notice .ss-toast__trail",
     ".ss-toast--notice .ss-toast__reading",
@@ -1707,7 +1866,7 @@ test("Toast 读数可折：右下档的 trail / reading 在正文里折行，不
   assert.match(cssRule(uiCss, ".ss-toast--routine.is-wrapped"), /white-space: normal;/);
 });
 
-test("Toast 右下档（CornerToast / ToastStack 里）：三种 kind 都带 40 记号栏，成功的记号栏里是 ✓", () => {
+test("Toast 底部居中档（CornerToast / ToastStack 里）：三种 kind 都带 40 记号栏，成功的记号栏里是 ✓", () => {
   const ok = corner({ kind: "success", sentence: "toast.line.success.link", names: ["pdf"] });
   assert.match(ok, /^<div class="ss-toast ss-toast--notice" data-kind="success" role="status">/);
   assert.match(ok, /class="ss-toast__indicator" role="img" aria-label="成功"><svg class="ss-tick"/);
@@ -1756,7 +1915,7 @@ test("Toast 成功：不给档位也是纸窗（paper + hairline 边 + float 12 
   assert.match(rule, /border-radius:\s*var\(--radius-float\)/);
   assert.match(rule, /box-shadow:\s*var\(--elev-float\)/);
   assert.match(rule, /height:\s*var\(--control-h-row\)/);
-  // 做不成 / 部分失败在右下时才带记号栏（notice 档）；锚在触发处的同成功一样是轻量一行
+  // 做不成 / 部分失败在底部居中时才带记号栏（notice 档）；锚在触发处的同成功一样是轻量一行
   assert.match(corner({ kind: "cannot", sentence: "toast.line.cannot.link" }), /ss-toast--notice/);
   assert.match(
     anchored({ kind: "cannot", sentence: "toast.line.cannot.link" }),
@@ -1778,7 +1937,7 @@ test("第三批 8A 例行提示条：最宽 420；放得下（简体短句）照
   // 一行：✓、整句、` · 读数`、` · `、撤销依次是根下的兄弟，没有折行用的包层
   assert.match(
     html,
-    /^<div class="ss-toast ss-toast--routine" data-kind="success" role="status"><span class="ss-toast__mark"[^]*?<\/span><span class="ss-toast__verb">加到<\/span><span class="ss-toast__agents">[^]*?<\/span><span class="ss-toast__names">brave-search<\/span><span class="ss-toast__trail"><span class="ss-toast__sep">·<\/span><span>重启 Claude Desktop 后生效<\/span><\/span><span class="ss-toast__sep">·<\/span><span class="ss-tipwrap is-idle"><button type="button" class="ss-btn ss-btn--compact">撤销<\/button><\/span><\/div>$/,
+    /^<div class="ss-toast ss-toast--routine" data-kind="success" role="status"><span class="ss-toast__mark"[^]*?<\/span><span class="ss-toast__verb">加到<\/span><span class="ss-toast__agents">[^]*?<\/span><span class="ss-toast__names">brave-search<\/span><span class="ss-toast__trail"><span class="ss-toast__sep">·<\/span><span>重启 Claude Desktop 后生效<\/span><\/span><span class="ss-toast__sep">·<\/span><span class="ss-busyhost" data-busyslot=""><span class="ss-tipwrap is-idle"><button type="button" class="ss-btn ss-btn--compact">撤销<\/button><\/span><\/span><\/div>$/,
   );
   assert.doesNotMatch(html, /is-wrapped|ss-toast__line|ss-toast__trailline|ss-toast__keys/);
 });
@@ -1794,7 +1953,7 @@ test("第三批 8A 例行提示条放不下 420：整句一行，读数（trail�
   });
   assert.match(
     html,
-    /^<span class="ss-toast__line"><span class="ss-toast__verb">Wrote<\/span><\/span><span class="ss-toast__trailline"><span>Restart Claude Desktop to apply<\/span><span class="ss-toast__sep">·<\/span><span>2 files<\/span><\/span><span class="ss-toast__keys"><span class="ss-tipwrap is-idle"><button type="button" class="ss-btn ss-btn--compact">Undo<\/button><\/span><\/span>$/,
+    /^<span class="ss-toast__line"><span class="ss-toast__verb">Wrote<\/span><\/span><span class="ss-toast__trailline"><span>Restart Claude Desktop to apply<\/span><span class="ss-toast__sep">·<\/span><span>2 files<\/span><\/span><span class="ss-toast__keys"><span class="ss-busyhost" data-busyslot=""><span class="ss-tipwrap is-idle"><button type="button" class="ss-btn ss-btn--compact">Undo<\/button><\/span><\/span><\/span>$/,
   );
   // 没有读数、没有键：只剩整句那一行
   assert.equal(
@@ -1864,7 +2023,7 @@ test("忙碌门槛 0.3 秒：触发键先锁住、外观不变，过了门槛才
   const early = render(BusySlot, { busy: true, label: "正在检查", children: button });
   assert.match(
     early,
-    /^<span class="ss-locked" aria-busy="true"><button type="button">检查更新<\/button>/,
+    /^<span class="ss-locked" data-busyslot="" aria-busy="true"><button type="button">检查更新<\/button>/,
   );
   assert.doesNotMatch(early, /ss-spinner/);
   assert.match(cssRule(uiCss, ".ss-locked"), /pointer-events:\s*none/);
@@ -1872,12 +2031,129 @@ test("忙碌门槛 0.3 秒：触发键先锁住、外观不变，过了门槛才
   // 不忙：原样
   assert.equal(
     render(BusySlot, { busy: false, label: "正在检查", children: button }),
-    '<button type="button">检查更新</button>',
+    '<span class="ss-busyhost" data-busyslot=""><button type="button">检查更新</button></span>',
   );
 });
 
 // 2026-09-25 设计系统梳理：门槛的几份实现（Matrix 的 busyLockClass、表格格子的浮起忙碌条、灰面板自带的一份）
 // 收到 BusySlot 的两种形态上
+test("BusySlot 替换形态的焦点（#440）：包层一直在不重挂键；那一句 tabIndex=-1 接住焦点，忙完还给键；接焦点时关掉 live 区不念两遍", () => {
+  const src = readFileSync(new URL("../src/ui/BusySlot.tsx", import.meta.url), "utf8");
+  // 包层记焦点；换形时那一句接住、忙完还给键、键已不在交最近的祖先
+  assert.match(src, /onFocus=\{onFocus\}/);
+  assert.match(src, /onBlur=\{onBlur\}/);
+  assert.match(src, /status\.current\?\.focus\(/);
+  assert.match(src, /querySelectorAll<HTMLElement>\(FOCUSABLE\)/);
+  assert.match(src, /list\[heldIndex\.current\] \?\? list\[0\]/);
+  assert.match(src, /document\.hasFocus\(\)/);
+  assert.match(src, /data-focus-fallback/);
+  assert.match(src, /tabIndex=\{-1\}/);
+  // 读屏：持焦点时靠焦点念一次，live 区关掉；刻度自己的读屏名也去掉（字就在旁边）
+  assert.match(src, /aria-live=\{holding \? "off" : undefined\}/);
+  assert.match(src, /<Spinner size=\{14\} label=\{label\} decorative \/>/);
+  // 键在忙闲两头同一个位置：空闲也有包层（不占盒子）
+  const button = createElement("button", { type: "button" }, "检查更新");
+  assert.equal(
+    render(BusySlot, { busy: false, label: "正在检查", children: button }),
+    '<span class="ss-busyhost" data-busyslot=""><button type="button">检查更新</button></span>',
+  );
+  assert.match(cssRule(uiCss, ".ss-busyhost"), /display:\s*contents/);
+  assert.doesNotMatch(cssRule(uiCss, ".ss-busyhost"), /pointer-events/);
+  assert.match(cssRule(uiCss, ".ss-busyslot:focus"), /outline:\s*none/);
+});
+
+test("BusySlot 替换形态的焦点（#440 复核）：按序号还给按下的那颗键、切走窗口不算挪走、键已不在由落点接、live 区外层忙碌时 aria-busy", () => {
+  const src = readFileSync(new URL("../src/ui/BusySlot.tsx", import.meta.url), "utf8");
+  // 多颗键：focusin 记序号，忙完按序号还
+  assert.match(src, /heldIndex\.current = at/);
+  assert.match(src, /list\[heldIndex\.current\] \?\? list\[0\]/);
+  // 切到别的 App（整窗失焦）不算用户挪走焦点
+  assert.match(src, /target\.isConnected && document\.hasFocus\(\)/);
+  // 落点：调用处指定的（ref 或函数，摘除前问一次、提交后再问一次），再 `data-focus-fallback` 祖先，再最近能聚焦的祖先
+  assert.match(src, /fallbackFocus\?: FallbackFocus/);
+  assert.match(src, /hasAttribute\("data-focus-fallback"\)/);
+  assert.match(src, /\[resolveFallback\(f\), before, \.\.\.chain, near\]/);
+  // live 区开关用 state（用户中途挪走后能重新打开），不在 render 里读 ref
+  assert.match(src, /const \[holding, setHolding\] = useState\(false\)/);
+  assert.doesNotMatch(src, /aria-live=\{held\.current/);
+  // 外面套着 live 区：忙碌期间给它 aria-busy，几处同时忙就数着
+  assert.match(src, /setAttribute\("aria-busy", "true"\)/);
+  assert.match(src, /dataset\.busyCount/);
+  // 落脚处不画焦点环
+  assert.match(cssRule(uiCss, "[data-focus-fallback]:focus"), /outline:\s*none/);
+});
+
+test("落脚处平时不带 tabindex（鼠标点按钮时焦点仍在 body），放焦点那一刻才临时加、失焦摘掉；aria-disabled 的键不让包层再成一个 Tab 站；aria-busy 赶在结果之前摘", () => {
+  const src = readFileSync(new URL("../src/ui/BusySlot.tsx", import.meta.url), "utf8");
+  assert.match(src, /el\.setAttribute\("tabindex", "-1"\)/);
+  assert.match(src, /el\.removeAttribute\("tabindex"\)/);
+  for (const file of [
+    "../src/App.tsx",
+    "../src/ui/Drawer.tsx",
+    "../src/PickModels.tsx",
+    "../src/ui/PushedPage.tsx",
+  ]) {
+    const text = readFileSync(new URL(file, import.meta.url), "utf8");
+    const at = text.indexOf("data-focus-fallback");
+    assert.ok(at > 0, file);
+    assert.doesNotMatch(text.slice(Math.max(0, at - 120), at + 40), /tabIndex/, file);
+  }
+  const key = render(Button, { ariaDisabledReason: "正在发送", children: "发送" });
+  assert.doesNotMatch(key, /tabindex/);
+  assert.match(key, /aria-describedby/);
+  const sw = render(Switch, {
+    checked: false,
+    label: "x",
+    ariaDisabledReason: "忙",
+    onChange: () => {},
+  });
+  assert.doesNotMatch(sw, /tabindex/);
+  // 禁用的键（disabled）自己聚焦不了，包层照旧 tabindex=0
+  assert.match(
+    render(Button, { disabled: true, disabledReason: "原因", children: "x" }),
+    /tabindex="0"/,
+  );
+  // aria-busy：`busy` 落下的那次渲染里就摘（先于这次提交的 DOM 写入）
+  assert.match(src, /if \(!busy\) release\(\)/);
+  assert.match(src, /useInsertionEffect\(\(\) => release, \[\]\)/);
+  assert.match(src, /if \(!shown \|\| region\.current\) return/);
+});
+
+test("忙碌期间不再给键设 disabled：键走 aria-disabled + 原因进提示框（焦点不丢）；BusySlot 常驻、busy 走 prop", () => {
+  const busyKey = render(Button, { ariaDisabledReason: "正在发送", children: "发送" });
+  assert.match(busyKey, /<button[^>]*aria-disabled="true"[^>]*>发送<\/button>/);
+  assert.doesNotMatch(busyKey, /\sdisabled=/);
+  assert.match(busyKey, /role="tooltip"[^>]*>正在发送</);
+  const sw = render(Switch, {
+    checked: false,
+    label: "x",
+    ariaDisabledReason: "上一步还没做完",
+    onChange: () => {},
+  });
+  assert.match(sw, /role="switch"[^>]*aria-disabled="true"/);
+  assert.doesNotMatch(sw, /\sdisabled=/);
+  assert.match(sw, /role="tooltip"[^>]*>上一步还没做完</);
+  // 调用处不再写 `busy ? <BusySlot busy>键</BusySlot> : <Button>`（键会在忙闲之间重挂）
+  const sites = [
+    "../src/ProviderDialog.tsx",
+    "../src/market/InstallParts.tsx",
+    "../src/pages/SkillSourcesPage.tsx",
+    "../src/pages/ScopedSources.tsx",
+    "../src/codexControls.tsx",
+    "../src/claudeControls.tsx",
+    "../src/usage/UsageWindows.tsx",
+  ];
+  for (const file of sites) {
+    const text = readFileSync(new URL(file, import.meta.url), "utf8");
+    assert.doesNotMatch(text, /\?\s*\(\s*<BusySlot busy label=/, file);
+    assert.doesNotMatch(text, /^\s*<BusySlot busy label=\{[^}]*\}>\s*\n\s*<Button/m, file);
+  }
+  const wb = readFileSync(new URL("../src/workbuddyControls.tsx", import.meta.url), "utf8");
+  assert.match(wb, /ariaDisabledReason=\{switching !== null/);
+  const fb = readFileSync(new URL("../src/ui/FeedbackDialog.tsx", import.meta.url), "utf8");
+  assert.doesNotMatch(fb, /disabledReason=\{t\(key\.cancelDisabledReason/);
+});
+
 test("BusySlot 变淡（dim）：包层一直在、忙了就锁，过了门槛变淡到 --busy-dim，不换字", () => {
   const dot = createElement("button", { type: "button" }, "●");
   // 空闲：包层在、不带样子（键不因忙闲重挂）
@@ -1946,7 +2222,7 @@ test("提示小窗的动作在等（MCP 撤销）：只锁那颗键，门槛前�
   });
   assert.match(
     busy,
-    /<span class="ss-locked" aria-busy="true">(<span[^>]*>)?<button[^>]*>撤销<\/button>/,
+    /<span class="ss-locked" data-busyslot="" aria-busy="true">(<span[^>]*>)?<button[^>]*>撤销<\/button>/,
   );
   assert.doesNotMatch(busy, /ss-spinner/);
   // 不在等：原样，不包一层
@@ -2040,7 +2316,7 @@ test("NoticePanel：surface 灰面板，! + 一句 + 默认键紧凑（纸面）
   });
   assert.match(
     busy,
-    /<span class="ss-locked" aria-busy="true"><span class="ss-noticepanel__actions">[^]*>接管</,
+    /<span class="ss-locked" data-busyslot="" aria-busy="true"><span class="ss-noticepanel__actions">[^]*>接管</,
   );
   assert.doesNotMatch(busy, /ss-spinner/);
   // 过了门槛的那一句与键同一个位置、同样的间距
@@ -2053,6 +2329,13 @@ test("NoticePanel：surface 灰面板，! + 一句 + 默认键紧凑（纸面）
 test("NoticePanel 两端：左 ! 默认有（要你处理），mark={false} 没有（一次性说明，读屏念「提示」）；× 的提示框随之默认", () => {
   const problem = render(NoticePanel, { message: "没重启 Codex", onClose: noop });
   assert.match(problem, /class="ss-noticepanel__mark" role="img" aria-label="要你动手"/);
+  // 冲突类（同名原件，#513）给自己的读屏名
+  const conflict = render(NoticePanel, {
+    message: "2 个 skill 有两份同名的",
+    markLabel: "要你注意",
+    onClose: noop,
+  });
+  assert.match(conflict, /class="ss-noticepanel__mark" role="img" aria-label="要你注意"/);
   assert.match(problem, /aria-label="关闭"[^]*role="tooltip"[^>]*>关闭</);
   const hint = render(NoticePanel, {
     scope: "section",
@@ -2113,10 +2396,47 @@ test("NoticePanel 行下失败：原因写全、可折行，给了 onClose 才�
 
 // spec 2026-10-04-local-diagnostics R13；2026-10-06 产品负责人（画板 5703fb83 方案 D）：不再是一颗 `详情` 键，
 // 也不挂在句子上——左端的 `!` 就是入口（图标键），停上去或点一下浮起悬浮卡；键区不多一颗键，句子照旧是字
+// 2026-10-09 #418 定稿第 5 条：每页顶部的提示始终一行
+test("NoticePanel oneLine：主句一行、放不下末尾截断；原因与补充不跟在句后，进停在句子上出的提示框（可聚焦）", () => {
+  const html = render(NoticePanel, {
+    scope: "section",
+    oneLine: true,
+    message: "安装了 10 个 agent，列表里最多显示 4 个",
+    reason: "Gemini CLI、OpenCode 没显示",
+  });
+  assert.match(
+    html,
+    /<span class="ss-tipwrap ss-tipwrap--grow" tabindex="0"[^>]*><span class="ss-noticepanel__message ss-noticepanel__message--line">安装了 10 个 agent，列表里最多显示 4 个<\/span><span[^>]*role="tooltip"[^>]*>Gemini CLI、OpenCode 没显示<\/span>/,
+  );
+  assert.doesNotMatch(html, /ss-noticepanel__reason/);
+  // 没有补充（也没被截断）时没有提示框：包层不占盒、不可聚焦
+  const plain = render(NoticePanel, { scope: "section", oneLine: true, message: "x" });
+  assert.match(plain, /ss-tipwrap[^"]*is-idle/);
+  assert.doesNotMatch(plain, /tabindex/);
+  const line =
+    uiCss.match(/\n\.ss-noticepanel \.ss-noticepanel__message--line \{([^}]*)\}/)?.[1] ?? "";
+  assert.match(line, /white-space: nowrap;/);
+  assert.match(line, /text-overflow: ellipsis;/);
+  assert.match(line, /min-width: 0;/);
+});
+
+test("灰面板里的默认键是平贴纸面键：1px hairline 细边、不带投影，悬停 raise-hover 抬起，按下 raise-pressed；托盘照旧（#418）", () => {
+  const sel =
+    'html:not([data-window="tray"])\n  .ss-noticepanel\n  .ss-btn:not(.ss-btn--quiet):not(.ss-btn--primary):not(:disabled):not(:focus-visible)';
+  const rule = (suffix: string) => {
+    const at = uiCss.indexOf(`${sel}${suffix} {`);
+    assert.ok(at >= 0, `缺 ${suffix || "静止"}`);
+    return uiCss.slice(at, uiCss.indexOf("}", at));
+  };
+  assert.match(rule(""), /box-shadow: none;[^]*outline: 1px solid var\(--hairline\);/);
+  assert.match(rule(":hover"), /box-shadow: var\(--raise-hover\);/);
+  assert.match(rule(":active"), /box-shadow: var\(--raise-pressed\);/);
+});
+
 test("NoticePanel technical：左端的 `!` 是图标键（读屏「查看错误详情」），句子照旧是字，键区没有 `详情`；没给 onCopy 时 `!` 只是记号", () => {
   const html = render(NoticePanel, {
     scope: "section",
-    message: "读不到第三方模型的状态",
+    message: "无法读取第三方模型的状态",
     reason: "~/.codex/config.toml 不归你的账户所有",
     technical: "open ~/.codex/config.toml\nPermission denied (os error 13)",
     onCopy: noop,
@@ -2128,7 +2448,7 @@ test("NoticePanel technical：左端的 `!` 是图标键（读屏「查看错误
   );
   assert.match(
     html,
-    /<span class="ss-noticepanel__message">读不到第三方模型的状态<span class="ss-noticepanel__reason"> · ~\/\.codex\/config\.toml 不归你的账户所有<\/span><\/span>/,
+    /<span class="ss-noticepanel__message">无法读取第三方模型的状态<span class="ss-noticepanel__reason"> · ~\/\.codex\/config\.toml 不归你的账户所有<\/span><\/span>/,
   );
   assert.match(
     html,
@@ -2171,9 +2491,9 @@ test("Confirm：纸浮层 384（paper + hairline 边 + float 12 + 浮层投影�
   assert.match(board, /box-shadow:\s*var\(--elev-float\)/);
   assert.match(board, /width:\s*384px/);
   assert.match(board, /padding:\s*20px 20px var\(--space-md\)/);
-  // 标题 head Condensed 16/600、原样字距 0，正文 body 15 ink-mute（不是 14）
+  // 标题 head Barlow 16/600、原样字距 0，正文 body 15 ink-mute（不是 14）
   const title = cssRule(uiCss, ".ss-confirm__title");
-  assert.match(title, /font-family:\s*var\(--font-cond\)/);
+  assert.match(title, /font-family:\s*var\(--font-ui\)/);
   assert.match(title, /font-size:\s*var\(--size-head\)/);
   assert.match(title, /font-weight:\s*600/);
   assert.match(title, /letter-spacing:\s*0;/);
@@ -2214,6 +2534,43 @@ test("Confirm 一律在窗口正中，遮罩整面压暗；不再有锚点", () 
     readFileSync(new URL("../src/ui/Confirm.tsx", import.meta.url), "utf8"),
     /anchor\?:|align\?:/,
   );
+});
+
+// #472：照填短表单的弹窗——背景 inert、Tab 只在框里转、收起后焦点回到打开它的那颗键；窄面板形态不压别处
+test("Confirm 居中形态是模态的：挂到 body 上、#root inert、Tab 在框里转圈、焦点还给打开它的键", () => {
+  const src = readFileSync(new URL("../src/ui/Confirm.tsx", import.meta.url), "utf8");
+  assert.match(src, /createPortal\(layer, document\.body\)/);
+  assert.match(
+    src,
+    /useLayoutEffect\(\(\) => \{\s*if \(inline\) return;\s*return inertBehind\(\(id\) => document\.getElementById\(id\)\);/,
+  );
+  assert.match(src, /cycleFocus\(/);
+  assert.match(src, /onKeyDown=\{onKeyDown\}/);
+  // 打开前焦点在哪：第一次渲染时记下（同 FormDialog），收起时还回去
+  assert.match(
+    src,
+    /const opener = useRef\(typeof document === "undefined" \? null : document\.activeElement\)/,
+  );
+  assert.match(src, /before\.isConnected\) before\.focus\(\)/);
+  // 窄面板形态照旧就地展开、不挂 body
+  const inline = render(Confirm, {
+    title: "重启 Codex？",
+    confirmLabel: "重启",
+    onCancel: noop,
+    inline: true,
+  });
+  assert.match(inline, /^<div class="ss-confirm ss-confirm--inline"/);
+});
+
+test("IconButton label：读屏名另写（列表行里带上对象名），提示框仍是 title", () => {
+  const html = render(IconButton, {
+    icon: IconTick(),
+    title: "编辑",
+    label: "编辑 Kimi",
+    onClick: noop,
+  });
+  assert.match(html, /aria-label="编辑 Kimi"/);
+  assert.match(html, /role="tooltip"[^>]*>编辑</);
 });
 
 test("Confirm 路径：等宽 ink 字、不垫色块、路径可拖选；主动作禁用时带原因", () => {
@@ -2296,7 +2653,10 @@ test("PushedPage：只替换机面——壳的页面头（← + 页面名 title 
     children: "内容",
   });
   // 打开时焦点落在页面名上（读屏先读页面名）：页面名是程序放焦点的落点，region 本身不再可聚焦
-  assert.match(html, /^<div class="ss-pushed" role="region" aria-label="CardBox 的来源">/);
+  assert.match(
+    html,
+    /^<div class="ss-pushed" role="region" aria-label="CardBox 的来源" data-focus-fallback="">/,
+  );
   assert.match(
     html,
     /<h1 class="page-head__title" data-tauri-drag-region="deep" tabindex="-1">CardBox 的来源<\/h1>/,
@@ -2318,7 +2678,7 @@ test("PushedPage：只替换机面——壳的页面头（← + 页面名 title 
       children: "",
       footer: createElement("button", { type: "button" }, "添加 2 个来源"),
     }),
-    /^<div class="ss-pushed" role="region" aria-label="添加来源到 CardBox" data-footer="">[^]*<div class="ss-pushed__foot"><button type="button">添加 2 个来源<\/button><\/div>/,
+    /^<div class="ss-pushed" role="region" aria-label="添加来源到 CardBox" data-footer="" data-focus-fallback="">[^]*<div class="ss-pushed__foot"><button type="button">添加 2 个来源<\/button><\/div>/,
   );
   assert.doesNotMatch(html, /data-footer/);
   const foot = cssRule(uiCss, ".ss-pushed__foot");
@@ -2343,66 +2703,25 @@ test("PushedPage：只替换机面——壳的页面头（← + 页面名 title 
   assert.match(reduced, /\.ss-pushed,\s*\.ss-pushed\.is-leaving \{\s*animation: none;/);
 });
 
-// ===== 大小写：大写与正字距只经 Cap =====
+// ===== 大小写：界面文字一律原样 =====
 
-test("Cap：按脚本切 run，只给含字母的拉丁 run 套 Condensed 大写 + 字距，汉字 run 原样、字距 0", () => {
-  const html = render(Cap, { children: "Claude Code 用户" });
-  assert.equal(
-    html,
-    '<span class="ss-cap-wrap ss-cap-wrap--label"><span class="ss-cap">Claude Code </span>用户</span>',
-  );
-  // 四档：nav / label（默认）/ head / mark
-  for (const tone of ["nav", "label", "head", "mark"]) {
-    assert.match(render(Cap, { children: "AGENT", tone }), new RegExp(`ss-cap-wrap--${tone}`));
-  }
-  const cap = cssRule(uiCss, ".ss-cap");
-  assert.match(cap, /font-family:\s*var\(--font-cond\)/);
-  assert.match(cap, /text-transform:\s*uppercase/);
-  assert.match(cap, /letter-spacing:\s*var\(--track-label\)/);
-  assert.match(cssRule(uiCss, ".ss-cap-wrap--nav .ss-cap"), /letter-spacing:\s*var\(--track-nav\)/);
-  assert.match(
-    cssRule(uiCss, ".ss-cap-wrap--head .ss-cap"),
-    /letter-spacing:\s*var\(--track-head\)/,
-  );
-  // 首字母方块里单个字母只大写：字距会把它挤出方块中线
-  assert.match(cssRule(uiCss, ".ss-cap-wrap--mark .ss-cap"), /letter-spacing:\s*0;/);
-  // 包层自己不变换、不加字距：汉字 run 落在包层里，只继承位置给的字号字重
-  assert.throws(() => cssRule(uiCss, ".ss-cap-wrap"));
-});
-
-test("全应用的大写变换与正字距只在 Cap 的样式里，没有小写变换；--track-* 只被 Cap 引用", async () => {
+test("全应用没有大写变换、正字距、窄体与小写变换（#313 R4：Cap 退役，字标是 SVG 资产）", async () => {
   const { readdirSync, statSync } = await import("node:fs");
   const walk = (dir: URL): URL[] =>
     readdirSync(dir).flatMap((name) => {
       const u = new URL(name, dir.href.endsWith("/") ? dir : new URL(dir.href + "/"));
       return statSync(u).isDirectory() ? walk(new URL(u.href + "/")) : [u];
     });
-  const upperRules: string[] = [];
-  const trackRules: string[] = [];
   for (const u of walk(new URL("../src/", import.meta.url))) {
     if (!/\.(css|tsx?|html)$/.test(u.pathname)) continue;
     const src = readFileSync(u, "utf8").replace(/\/\*[\s\S]*?\*\//g, " ");
-    assert.doesNotMatch(src, /text-?[Tt]ransform\s*[:=]\s*["']?lower/, u.pathname);
-    assert.doesNotMatch(src, /ss-plain/, u.pathname);
-    if (!u.pathname.endsWith(".css")) {
-      assert.doesNotMatch(src, /uppercase|letterSpacing|--track-/, u.pathname);
-      continue;
-    }
+    assert.doesNotMatch(src, /text-?[Tt]ransform\s*[:=]\s*["']?(lower|upper)/, u.pathname);
+    assert.doesNotMatch(src, /ss-plain|ss-cap|--track-(nav|label|head)/, u.pathname);
     if (u.pathname.endsWith("/tokens.css")) continue;
-    for (const m of src.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
-      const sel = m[1].trim();
-      if (/uppercase/.test(m[2])) upperRules.push(sel);
-      const spacing = m[2].match(/letter-spacing:\s*([^;]+);/);
-      if (spacing && !/^(0|0px|normal)$/.test(spacing[1].trim())) trackRules.push(sel);
-      else if (/--track-/.test(m[2])) trackRules.push(sel);
-    }
+    assert.doesNotMatch(src, /var\(--font-cond\)/, u.pathname);
+    for (const m of src.matchAll(/(?:letter-spacing|letterSpacing)\s*[:=]\s*["']?([^;"'}\n,]+)/g))
+      assert.match(m[1].trim(), /^(0|0px|normal)$/, u.pathname);
   }
-  assert.deepEqual(upperRules, [".ss-cap"]);
-  assert.deepEqual(trackRules, [
-    ".ss-cap",
-    ".ss-cap-wrap--nav .ss-cap",
-    ".ss-cap-wrap--head .ss-cap",
-  ]);
 });
 
 // ===== agent 图标 =====
@@ -2431,24 +2750,25 @@ test("AgentIcon labelled：旁边没有名字时自己带读屏名，悬停出�
   assert.match(html, /role="img" aria-label="Codex"/);
   assert.match(html, /role="tooltip"[^>]*>Codex</);
   assert.doesNotMatch(html, /<title>| title=/);
-  const box = render(AgentIcon, { id: "cline", name: "Cline", labelled: true });
-  assert.match(box, /class="ss-mark__box" role="img" aria-label="Cline"/);
-  assert.match(box, /role="tooltip"[^>]*>Cline</);
+  const box = render(AgentIcon, { id: "continue", name: "Continue", labelled: true });
+  assert.match(box, /class="ss-mark__box" role="img" aria-label="Continue"/);
+  assert.match(box, /role="tooltip"[^>]*>Continue</);
   // 旁边有名字时不出提示框
   assert.doesNotMatch(render(AgentIcon, { id: "codex", name: "Codex" }), /role="tooltip"/);
 });
 
-test("AgentIcon：没图标的降级成首字母方块（14 方、mark 4 圆角、ctl-border 边、Condensed 11/600，字母经 Cap）", () => {
-  const html = render(AgentIcon, { id: "windsurf", name: "Windsurf" });
-  assert.equal(hasAgentIcon("windsurf"), false);
-  // 首字母经 Cap（mark 档：Condensed 大写、字距 0）
-  assert.match(
-    html,
-    /class="ss-mark__box"[^>]*><span class="ss-cap-wrap ss-cap-wrap--mark"><span class="ss-cap">W<\/span><\/span>/,
-  );
+test("AgentIcon：没图标的降级成首字母方块（14 方、mark 4 圆角、ctl-border 边、Barlow 11/600，首字母大写）", () => {
+  const html = render(AgentIcon, { id: "kode", name: "Kode" });
+  assert.equal(hasAgentIcon("kode"), false);
+  // 首字母取大写，直接写在方块里（不套窄体）
+  assert.match(html, /class="ss-mark__box"[^>]*>K<\/span>/);
+  // 一张表里首字母撞了（#468）：调用方给两个字母，方块随字变宽
+  const two = render(AgentIcon, { id: "crush", name: "Crush", initial: "Cr" });
+  assert.match(two, /class="ss-mark__box ss-mark__box--two"[^>]*>Cr<\/span>/);
+  assert.match(cssRule(uiCss, ".ss-mark__box--two"), /width:\s*auto/);
   assert.equal(agentInitial("amp"), "A");
   const box = cssRule(uiCss, ".ss-mark__box");
-  assert.match(box, /font-family:\s*var\(--font-cond\)/);
+  assert.match(box, /font-family:\s*var\(--font-ui\)/);
   assert.match(box, /font-size:\s*11px/);
   assert.match(box, /font-weight:\s*600/);
   assert.match(box, /border:\s*1px solid var\(--ctl-border\)/);
@@ -2511,7 +2831,7 @@ test("Empty 空态图像：图在上、装饰（alt 空 + aria-hidden）；首�
   assert.match(folders, /class="ss-empty has-art"/);
   assert.match(
     folders,
-    /<img class="ss-empty__art ss-empty__art--noDirs" src="empty-no-dirs\.png" alt="" aria-hidden="true"\/>/,
+    /<img class="ss-empty__art ss-empty__art--noDirs ss-empty__art--light" src="empty-no-dirs\.png" alt="" aria-hidden="true"\/>/,
   );
   // 顺序：图 → 一句现状 → 动作
   assert.ok(folders.indexOf("ss-empty__art") < folders.indexOf("ss-empty__description"));
@@ -2589,17 +2909,83 @@ test("DrawerHandle：名字前一枚 10px 线形箭头（1.4、ink-mute），无
   );
 });
 
+test("SentenceKey（#658）：一句灰字 + 6 + 拉手那枚线形 ›，整句一颗键、不画键面；样式与「还有 N 条 ˅」共用一条规则；› 不转动、没有 aria-expanded", () => {
+  const html = render(SentenceKey, {
+    ariaLabel: "查看全部近一周热门",
+    onClick: noop,
+    children: "全部",
+  });
+  assert.match(
+    html,
+    /^<button type="button" class="ss-sentencekey" aria-label="查看全部近一周热门">全部<svg class="ss-chevron ss-sentencekey__glyph is-forward" width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1\.4"[^>]*><path d="M1\.5 3\.5 5 7 8\.5 3\.5"><\/path><\/svg><\/button>$/,
+  );
+  assert.doesNotMatch(html, /aria-expanded/);
+  // 同一条规则：14 ink-mute、间 6、没有键面、箭头光标；悬停 / 键盘焦点转 ink
+  const rule = cssRule(uiCss, ".ss-sentencekey");
+  assert.match(uiCss, /\.ss-sentencekey,\s*\.ss-noticequeue__key \{/);
+  assert.match(rule, /font-size:\s*var\(--size-caption\)/);
+  assert.match(rule, /color:\s*var\(--ink-mute\)/);
+  assert.match(rule, /gap:\s*6px/);
+  assert.match(rule, /background:\s*transparent/);
+  assert.match(rule, /border:\s*0/);
+  assert.match(rule, /cursor:\s*default/);
+  assert.doesNotMatch(rule, /box-shadow/);
+  assert.match(
+    uiCss,
+    /\.ss-sentencekey:is\(:hover, :focus-visible\),\s*\.ss-noticequeue__key:is\([^)]*\) \{\s*color: var\(--ink\);/,
+  );
+  assert.match(
+    uiCss,
+    /\.ss-sentencekey:focus-visible,\s*\.ss-noticequeue__key:focus-visible \{\s*outline: 1px solid var\(--accent\);/,
+  );
+  // 箭头是拉手那枚 ˅ 转 -90° 成 ›，不转动
+  const glyph = cssRule(uiCss, ".ss-sentencekey__glyph");
+  assert.doesNotMatch(glyph, /transition/);
+  assert.match(
+    cssRule(uiCss, ".ss-sentencekey__glyph.is-forward"),
+    /transform:\s*rotate\(-90deg\)/,
+  );
+});
+
+test("SentenceKey 原位开合（#663）：`其余 N 个 ˅` 原样朝下、`收起 ˄` 转 180°；带 aria-expanded 与 aria-controls", () => {
+  const more = render(SentenceKey, {
+    glyph: "down",
+    expanded: false,
+    controls: "dests",
+    onClick: noop,
+    children: "其余 4 个",
+  });
+  assert.match(
+    more,
+    /^<button type="button" class="ss-sentencekey" aria-expanded="false" aria-controls="dests">其余 4 个<svg class="ss-chevron ss-sentencekey__glyph is-down"/,
+  );
+  const less = render(SentenceKey, {
+    glyph: "up",
+    expanded: true,
+    controls: "dests",
+    onClick: noop,
+    children: "收起",
+  });
+  assert.match(
+    less,
+    /aria-expanded="true" aria-controls="dests">收起<svg class="ss-chevron ss-sentencekey__glyph is-up"/,
+  );
+  assert.match(cssRule(uiCss, ".ss-sentencekey__glyph.is-up"), /transform:\s*rotate\(180deg\)/);
+  // 拉开着不转 ink（只有悬停 / 焦点转，同合集页原来那颗键）
+  assert.doesNotMatch(uiCss, /\.ss-sentencekey:is\([^)]*aria-expanded/);
+});
+
 test("Drawer：行下的详情，不垫色块、左沿对齐名字，上 6 下 12、下沿 row-line；高度 0 ↔ 内容高 260ms 机械缓动", () => {
   const open = render(Drawer, { open: true, id: "d1", children: "传输 stdio" });
   assert.equal(
     open,
-    '<div class="ss-drawer is-open" id="d1"><div class="ss-drawer__clip"><div class="ss-drawer__room"><div class="ss-drawer__well">传输 stdio</div></div></div></div>',
+    '<div class="ss-drawer is-open" id="d1" data-focus-fallback=""><div class="ss-drawer__clip"><div class="ss-drawer__room"><div class="ss-drawer__well">传输 stdio</div></div></div></div>',
   );
   // 收起：外层留着（高 0，拉开时才有动效可播），里面不挂内容，读屏与键盘都进不去
   const closed = render(Drawer, { open: false, className: "mx-drawer", children: "x" });
   assert.equal(
     closed,
-    '<div class="ss-drawer mx-drawer" inert=""><div class="ss-drawer__clip"></div></div>',
+    '<div class="ss-drawer mx-drawer" inert="" data-focus-fallback=""><div class="ss-drawer__clip"></div></div>',
   );
   const outer = cssRule(uiCss, ".ss-drawer");
   assert.match(outer, /grid-template-rows:\s*0fr/);
@@ -2637,10 +3023,21 @@ test("Drawer inset / rule / flush：左沿（和右沿）让位写在 well 上�
   assert.match(cssRule(uiCss, ".ss-drawer.is-flush .ss-drawer__room"), /padding-top:\s*0/);
 });
 
-test("刚变化的格子闪一下：120ms 反色再回落，减少动效时退化为无", () => {
+test("刚写入的格子（#427）：格子底不动，只动记号；批量按行错开；减少动效时即时", () => {
+  // 整格反色撤了：格子本身不播动画、不变底色；错开的延迟由表格写在格子上（--flash-delay，缺省 0）
+  assert.doesNotMatch(uiCss, /\[data-flash\] \{/);
+  assert.equal((uiCss.match(/var\(--flash-delay, 0ms\) both;/g) ?? []).length, 4);
+  // 涟漪用 forwards：批量里还没轮到的格，延迟期间不先套上 from 帧
   assert.match(
-    cssRule(uiCss, "[data-flash]"),
-    /animation:\s*ss-flash var\(--motion-fast\) var\(--ease-mech\)/,
+    uiCss,
+    /ss-fill-ripple var\(--dur-fill-ripple\)[^;]*var\(--flash-delay, 0ms\) forwards;/,
+  );
+  assert.doesNotMatch(uiCss, /@keyframes ss-flash/);
+  // 减少动效：三层都不播
+  const reduced = uiCss.slice(uiCss.lastIndexOf("@media (prefers-reduced-motion: reduce)"));
+  assert.match(
+    reduced,
+    /\[data-flash\] \.ss-dot__fill,\s*\[data-flash\] \.ss-dot__ring,\s*\[data-flash\] \.ss-dot__ripple \{\s*animation: none !important;/,
   );
 });
 
@@ -2708,6 +3105,63 @@ test("holdInert：推入页打开时下面那一页加 inert，多页同时持�
   assert.equal(attrs.has("inert"), true, "同一个释放函数调两次只算一次");
   b();
   assert.equal(attrs.has("inert"), false);
+});
+
+test("focusBackTo：返回时焦点还给进页前那颗键；鼠标点进来（body）或那颗键已不在页面上时，还给调用方给的入口键（#436）", () => {
+  const body = { isConnected: true, name: "body" };
+  const key = { isConnected: true, name: "key" };
+  const entry = { isConnected: true, name: "entry" };
+  const gone = { isConnected: false, name: "gone" };
+  // Tab + 回车进来：进页前那颗键拿着焦点，就还给它
+  assert.equal(
+    focusBackTo(key, body, () => entry),
+    key,
+  );
+  // 鼠标点进来：WebKit 点按钮不给焦点，进页前是 body
+  assert.equal(
+    focusBackTo(body, body, () => entry),
+    entry,
+  );
+  // 进页前没有焦点元素
+  assert.equal(
+    focusBackTo(null, body, () => entry),
+    entry,
+  );
+  // 进页前那颗键已经卸掉（从来源管理页的 `+ 来源` 进添加来源页、回来时那一页重挂）
+  assert.equal(
+    focusBackTo(gone, body, () => entry),
+    entry,
+  );
+  // 没给入口键、或入口键也不在页面上：不动焦点
+  assert.equal(focusBackTo(body, body), null);
+  assert.equal(
+    focusBackTo(body, body, () => null),
+    null,
+  );
+  assert.equal(
+    focusBackTo(body, body, () => gone),
+    null,
+  );
+});
+
+test("focusBackTo entryFirst：入口键在页面上就先还给它，不看进页前那颗键（发现页装完整叠收起，#438）", () => {
+  const body = { isConnected: true, name: "body" };
+  const key = { isConnected: true, name: "key" };
+  const entry = { isConnected: true, name: "entry" };
+  const gone = { isConnected: false, name: "gone" };
+  assert.equal(
+    focusBackTo(key, body, () => entry, true),
+    entry,
+  );
+  // 入口键不在了：照旧还给进页前那颗键
+  assert.equal(
+    focusBackTo(key, body, () => gone, true),
+    key,
+  );
+  assert.equal(
+    focusBackTo(body, body, () => null, true),
+    null,
+  );
 });
 
 test("提示框：墨窗 face 字、control 7 圆角 + 浮层投影；平铺在页面流里的灰面板不浮起、无阴影", () => {
@@ -2878,14 +3332,33 @@ test("Toast 失败句：对象 + 动作 + 失败（2026-09-29 产品负责人：
     }),
     /加上失败/,
   );
-  // 部分失败而名字写的是没成的（添加来源）：整句自己写好，名字在前、句尾「失败」
+  // 部分失败而名字写的是没成的：整句自己写好，名字在前、句尾「失败」
   assert.match(
     text({
       kind: "partial",
-      sentence: "sources.add.partial",
+      sentence: "sources.add.cannot",
       names: ["A"],
       tally: { done: 1, failed: 1 },
     }),
     /A添加失败/,
   );
+});
+
+test("Button flat：只对默认键，平贴纸面键（高 22、无投影、hairline 细边、悬停才浮起），不叠加紧凑尺寸", () => {
+  const html = render(Button, { flat: true, size: "compact", children: "更新" });
+  assert.match(html, /class="ss-btn ss-btn--flat"/);
+  assert.doesNotMatch(html, /ss-btn--compact/);
+  assert.doesNotMatch(
+    render(Button, { flat: true, variant: "quiet", children: "x" }),
+    /ss-btn--flat/,
+  );
+  assert.doesNotMatch(render(Button, { children: "x" }), /ss-btn--flat/);
+  const css = readFileSync(new URL("../src/ui/ui.css", import.meta.url), "utf8");
+  assert.match(css, /\.ss-btn--flat \{[^}]*height: 22px[^}]*box-shadow: none/);
+  // 悬停与按下不压掉键盘焦点环（outline-color: transparent 只给没有焦点环的键）
+  assert.match(
+    css,
+    /\.ss-btn--flat:hover:not\(:disabled\):not\(:focus-visible\) \{[^}]*raise-hover/,
+  );
+  assert.match(css, /\.ss-btn--flat:active:not\(:disabled\):not\(:focus-visible\) \{/);
 });

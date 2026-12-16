@@ -26,14 +26,14 @@
   display: none;
 }
 
-/* 页面名一律 title Condensed 20 / 700，原样、字距 0；前置图标后 10 */
+/* 页面名一律 title 档 Barlow，原样、不大写、字距 0；前置图标后 10 */
 .page-head__title {
   display: flex;
   align-items: center;
   gap: 10px;
   margin: 0;
-  font-family: var(--font-cond);
+  font-family: var(--font-ui);
   font-size: var(--size-title);
-  font-weight: 700;
+  font-weight: var(--weight-title);
   line-height: var(--leading-title);
 }

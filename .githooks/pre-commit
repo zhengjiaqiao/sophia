@@ -1,0 +1,18 @@
+#!/bin/sh
+# 提交前的快检：只看这次暂存了什么，各跑几秒内跑得完的检查；完整的 make test 留到开 PR 前（CI 停用期间靠它）。
+# 跳过一次：git commit --no-verify
+set -e
+staged=$(git diff --cached --name-only --diff-filter=ACMR)
+[ -z "$staged" ] && exit 0
+
+if echo "$staged" | grep -qE '^(src/|locales/|scripts/lint-ui\.mjs|tests/).*'; then
+  echo "pre-commit: 界面规范、hook 规则、类型检查"
+  node scripts/lint-ui.mjs
+  npx --no-install eslint --max-warnings 0 src
+  npx --no-install tsc --noEmit -p .
+fi
+
+if echo "$staged" | grep -qE '\.rs$'; then
+  echo "pre-commit: rustfmt"
+  cargo fmt --all -- --check
+fi

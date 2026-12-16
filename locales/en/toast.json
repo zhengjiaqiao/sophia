@@ -34,6 +34,7 @@
   "toast.line.partial.autoLink": "Auto-added {names} to {agents}",
   "toast.line.partial.autoWrite": "Auto-added {names} to {agents}",
   "toast.line.deleteOriginal.success": "Deleted {names}",
+  "toast.line.deleteOriginal.successFrom": "Deleted {names} from {agents}",
   "toast.line.deleteOriginal.cannot": "Couldn't delete {names}",
   "toast.line.deleteOriginal.partial": "Deleted {names}",
   "toast.line.restore.success": "Restored {names}",
@@ -49,9 +50,6 @@
   "toast.keepThisConfirm.keptLabel": "Keep",
   "toast.keepThisConfirm.trashLabel": "Move to Trash",
   "toast.deleteOriginal.title": "Delete {skill}?",
-  "toast.deleteOriginal.lost": "After deletion, {names} can no longer use it.",
-  "toast.deleteOriginal.relinked": "After deletion, {agents} will use the same-name {skill} in {source}.",
-  "toast.deleteOriginal.relinkedLost": "After deletion, {agents} will use the same-name {skill} in {source}, and {names} can no longer use it.",
   "toast.deleted.inTrash": "In the Trash",
   "toast.restored.linksFailed": {
     "one": "Couldn't restore it for {count} agent · {reason}",
@@ -81,7 +79,7 @@
     "other": "{names}. After deletion, {agents} can no longer use them; {count} of them will be removed from the list; same-name definitions in {others} aren't affected"
   },
   "toast.split.title": "Split the skills folder in {agent}?",
-  "toast.split.body": "The link is replaced with a real folder, and its contents are copied over as they are",
+  "toast.split.body": "The symlink is replaced with a real folder, and its contents are copied over as they are",
   "toast.busy.link": "Adding to {agent}",
   "toast.busy.unlink": "Removing from {agent}",
   "toast.busy.write": "Adding to {agent}",

@@ -8,10 +8,13 @@ import { api } from "./api";
 import { installGlobalErrorLogging } from "./diagnostics";
 import { FaultBomb, PageGuard, useFaultPage } from "./PageGuard";
 import { isLang, locale, setLocale, subscribeLocale, useLocale } from "./i18n";
-import { ToastHost } from "./ui";
+import { setHoldActionToasts, ToastHost } from "./ui";
 
 // 未捕获的错误与未处理的拒绝写进日志（两个窗口各装各的）；越早装越好，只记、不改界面
 installGlobalErrorLogging();
+
+// 调试版 `SOPHIA_TOAST_HOLD=1`：带撤销的提示条常驻（真机验收用）。提示条都在用户操作之后才出，不必等它再画第一帧
+void api.debugToastHold().then(setHoldActionToasts, () => undefined);
 
 // 主窗口关了系统的文件拖放（tauri.conf.json `dragDropEnabled: false`），反馈小窗才收得到拖进来的截图（HTML5 拖放）。
 // 代价是拖到别处的文件会被网页当成要打开的东西、把整个窗口换成那个文件：在根上拦下，只有反馈小窗自己接
@@ -65,7 +68,7 @@ function Root() {
   useLocale();
   return (
     <React.StrictMode>
-      {/* 右下那一叠提示小窗挂在哪（壳上的 ToastStack），各页经 CornerToast 挂进去 */}
+      {/* 底部居中那一叠提示小窗挂在哪（壳上的 ToastStack），各页经 CornerToast 挂进去 */}
       <ToastHost>{isTray ? <GuardedTray /> : <GuardedApp />}</ToastHost>
     </React.StrictMode>
   );

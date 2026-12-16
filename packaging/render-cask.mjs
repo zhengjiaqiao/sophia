@@ -16,6 +16,7 @@ import { readFileSync, writeFileSync, mkdtempSync, readFileSync as read } from "
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { LATEST_DMG } from "./cos-manifest.mjs";
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const REPO = "zhengjiaqiao/sophia";
@@ -39,7 +40,9 @@ try {
   die(`读不到 ${REPO} 的 Release ${tag}。先确认 tag 发布过，且 gh auth status 是登录状态。`);
 }
 
-const dmgs = assets.filter((a) => a.name.endsWith(".dmg"));
+// 固定文件名的最新版（Sophia_<arch>.dmg，官网境外那份的下载跳转用，#548）是同一个包的副本，cask 按版本号认，不算它们
+const FIXED = new Set(Object.values(LATEST_DMG).map((k) => k.slice(k.lastIndexOf("/") + 1)));
+const dmgs = assets.filter((a) => a.name.endsWith(".dmg") && !FIXED.has(a.name));
 const pick = (re) => dmgs.filter((a) => re.test(a.name));
 const arm = pick(/aarch64|arm64/i);
 const intel = pick(/x64|x86_64|intel/i);

@@ -1,65 +1,67 @@
-/* 一个 agent 的各窗口（spec 2026-09-26-menubar-usage R10）：托盘面板与用量页「当前用量」共用同一种画法。
-   一个窗口一行、三列一张格子：窗口名 12 ink-mute ｜ 条（track 槽、ink 填充，撑满中间）｜
-   「剩 72%」12 ink 等宽 +「 · 5 天后重置」ink-mute。行高 28；同一块里的条左右沿对齐 */
+/* 一项的各窗口（spec 2026-09-26-menubar-usage R10；#352 改版；#578 画板 K′，DESIGN「用量 › 用量条」）：托盘面板与
+   用量页读数卡同一种版式。一个窗口两行：上一行靠左「窗口名 + 8 + 重置」，下一行用量条 + 末尾「状态小脸 + 百分比」。
+   用量页（--card）：窗口名 14 ink、重置（与次数）13 ink-faint、百分比 14 等宽 ink；窗口间 10。
+   托盘（--stacked）：系统字号，名与百分比 13、重置 11（托盘的字号与颜色由 TrayPanel.css 经 token 换成系统的） */
 @import "../tokens.css";
 
 .usage-wins {
-  display: grid;
-  /* 窗口名那一列能收窄（放不下截断），条至少 48，读数不收窄 */
-  grid-template-columns: minmax(0, max-content) minmax(48px, 1fr) max-content;
-  column-gap: var(--space-sm);
+  display: flex;
+  flex-direction: column;
+}
+
+.usage-wins--card {
+  gap: 10px;
+  font-size: var(--size-caption);
+  line-height: var(--leading-caption);
+}
+
+.usage-wins--stacked {
+  gap: 2px;
   font-size: var(--size-label);
   line-height: var(--leading-label);
 }
 
-/* 一个窗口一行：三格直接落进上面的格子 */
 .usage-win {
-  display: contents;
-}
-
-.usage-win > * {
   display: flex;
-  align-items: center;
-  height: 28px;
+  flex-direction: column;
+  min-width: 0;
 }
 
-/* 窗口名放不下截断（提示框出全名，TruncTip）；读数不收窄 */
+.usage-wins--stacked .usage-win {
+  padding: 2px 0 var(--space-xxs);
+}
+
+/* 托盘：窗口名那一行行高 18，同托盘的状态句（#618） */
+.usage-wins--stacked .usage-win__line {
+  line-height: 18px;
+}
+
+/* 上一行：窗口名 + 8 + 重置，都靠左（余额行仍是「余额 ……… 金额」）；窗口名放不下截断，重置不收窄。
+   窗口名是这一行的主语（墨色），重置是附注（降一档，同卡头的更新时间） */
+.usage-win__line {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-xs);
+  min-width: 0;
+}
+
 .usage-win__label {
   display: block;
   min-width: 0;
   overflow: hidden;
-  color: var(--ink-mute);
+  color: var(--ink);
   white-space: nowrap;
   text-overflow: ellipsis;
 }
 
-.usage-win__bar {
-  position: relative;
-}
-
-.usage-win__bar::before,
-.usage-win__bar > i {
-  content: "";
-  position: absolute;
-  left: 0;
-  top: 50%;
-  height: 4px;
-  margin-top: -2px;
-  border-radius: 999px;
-}
-
-.usage-win__bar::before {
-  right: 0;
-  background: var(--track);
-}
-
-.usage-win__bar > i {
-  background: var(--gauge-fill, var(--ink));
+.usage-wins--stacked .usage-win__label {
+  color: var(--ink);
+  font-size: var(--size-caption);
 }
 
 .usage-win__text {
-  flex-shrink: 0;
-  justify-content: flex-end;
+  flex: none;
+  margin-left: auto;
   white-space: nowrap;
 }
 
@@ -68,25 +70,111 @@
   font-variant-numeric: tabular-nums;
 }
 
-.usage-win__sep,
 .usage-win__reset {
-  color: var(--ink-mute);
-  white-space: pre;
+  flex: none;
+  font-size: var(--size-count);
+  color: var(--ink-faint);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
-/* 紧张（服务端判为 warning 及以上）：窗口名与百分比加粗，不用红、不用橙（R10） */
-.usage-win.is-tight .usage-win__label,
-.usage-win.is-tight .usage-win__pct {
+.usage-wins--stacked .usage-win__reset {
+  font-size: var(--size-label);
+  color: var(--ink-mute);
+}
+
+/* 余额的明细（#351，DESIGN「余额卡」）：金额下一行 13 ink-faint「赠送 ¥10.00 · 充值 ¥13.50」 */
+.usage-win__detail {
+  margin-top: 2px;
+  color: var(--ink-faint);
+  font-size: var(--size-count);
+  font-variant-numeric: tabular-nums;
+}
+
+.usage-wins--stacked .usage-win__detail {
+  color: var(--ink-mute);
+}
+
+/* 紧张与用尽：窗口名与百分比加粗（条不按档上色，几档由状态小脸说，#370） */
+.usage-win.is-bold .usage-win__label,
+.usage-win.is-bold .usage-win__pct {
   color: var(--ink);
   font-weight: 600;
 }
 
-/* 取不到新数、被限流、没有订阅额度、还没有读数：一行灰字说原因（R7） */
+/* 下一行：用量条 + 8 + 状态小脸（用量页 20、托盘 16）+ 6 + 百分比（#578 画板 K′）。用量页离上一行 8（画板第 17 版），托盘 5 */
+.usage-win__gauge {
+  display: flex;
+  align-items: center;
+  gap: var(--space-xs);
+  margin-top: var(--space-xs);
+}
+
+.usage-wins--stacked .usage-win__gauge {
+  margin-top: var(--space-xxs);
+}
+
+/* 托盘的百分比 13（系统菜单的正文字号，#618；托盘的小字是 11，读数不该比窗口名小） */
+.usage-wins--stacked .usage-win__gauge > .usage-win__pct {
+  font-size: var(--size-caption);
+}
+
+/* 百分比列定宽、靠右（#649）：宽按这一处最宽的读数定——加粗的「剩 100%」「用 100%」（已用 99.5% 起四舍五入、
+   或低用量被标紧张时会出现）、英文加粗的「100% used」；「已用尽」「已重置」更窄。于是同一块里各行的小脸对成一列、
+   条一样长，「%」落在内容右沿（托盘与块头的更新时间、开关列同一条沿）。字族不同、宽也不同：用量页是 Barlow，
+   托盘是系统字体（宽一截），各量各的（实测 Barlow 中 3.65em、英 4.78em，系统字体中 4.21em、英 5.58em，
+   各留一点余量）。写成最小宽：换了更宽的回退字体（Windows）只是撑开这一行，不会压到小脸上。
+   -2px 抵掉一点间距，最宽的读数离小脸 6 */
+.usage-win__gauge > .usage-win__pct {
+  flex: none;
+  min-width: 3.75em;
+  margin-left: -2px;
+  text-align: right;
+  white-space: nowrap;
+}
+
+:root:lang(en) .usage-win__gauge > .usage-win__pct {
+  min-width: 4.9em;
+}
+
+.usage-wins--stacked .usage-win__gauge > .usage-win__pct {
+  min-width: 4.35em;
+}
+
+:root:lang(en) .usage-wins--stacked .usage-win__gauge > .usage-win__pct {
+  min-width: 5.75em;
+}
+
+/* 用量条：一律中性灰细条，高 4、圆角 2（DESIGN「用量 › 用量条」，2026-10-09）；用尽不染槽。托盘经 --gauge-h 设成 3（#618） */
+.usage-win__bar {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+  height: var(--gauge-h, 4px);
+  border-radius: var(--radius-gauge);
+  background: var(--gauge-groove);
+  overflow: hidden;
+}
+
+.usage-win__bar > i {
+  position: absolute;
+  inset: 0 auto 0 0;
+  border-radius: var(--radius-gauge);
+  background: var(--gauge-fill);
+}
+
+/* 取不到新数、被限流、没有订阅额度、还没有读数：一行灰字说原因（R7）；14 ink-faint，同说明字（DESIGN「用量」，2026-10-09） */
 .usage-note {
   margin: var(--space-xxs) 0 0;
-  font-size: var(--size-label);
-  line-height: var(--leading-label);
-  color: var(--ink-mute);
+  font-size: var(--size-caption);
+  line-height: var(--leading-caption);
+  color: var(--ink-faint);
+}
+
+/* 刚登上、和上次登录的不是同一个账号（票 687）：这一句加重，同额度紧张时的窗口名（墨色 600） */
+.usage-note--switched {
+  color: var(--ink);
+  font-weight: 600;
 }
 
 /* 能再试的原因：右端一颗紧凑键「再试一次」（跑着时原位换成刻度 +「正在读取」）。原因放不下就折行，键不收窄 */
@@ -101,63 +189,28 @@
   min-width: 0;
 }
 
-.usage-note--retry > :not(.usage-note__text) {
+.usage-note--retry > :not(.usage-note__text),
+.usage-note--retry > [data-busyslot] > * {
   flex: none;
   white-space: nowrap;
 }
 
-/* 「连接 Claude 用量」等授权（票 #208）：句首 14 宽刻度 + 去哪做什么，刻度与字间距同忙碌（6） */
+/* 「登录 Claude Code」等授权：句首 14 宽刻度 + 去哪做什么，刻度与字间距同忙碌（6）。托盘里它自成一行 */
 .usage-note__wait {
   display: inline-flex;
   align-items: center;
   gap: 6px;
 }
 
-/* 失败原文的入口「!」（Details，网关行同款 14）：跟在句首、不撑高这一行 */
+p.usage-note__wait {
+  display: flex;
+}
+
+/* 原文的入口「!」（Details，网关行同款 14）：跟在句首、不撑高这一行 */
 .usage-note__mark {
   display: inline-flex;
-  vertical-align: middle;
+  /* 「!」夹在文字里，middle 会让盒心比大写字母中心低约 1.3px；改成盒心对齐大写字母与汉字中心再上提 0.5px，
+     与全应用 flex 居中的图标一致（13px、14px 实测偏差都是 −0.5px） */
+  vertical-align: calc(0.35em - 6.5px);
   margin: -3px var(--space-xxs) -3px 0;
-}
-
-/* 两行版式（托盘，系统菜单风格）：每个窗口上一行「窗口名 ……… 读数」（名 13、读数 12），下一行满宽进度条（高 5）。
-   一个窗口一块，块间 3 */
-.usage-wins--stacked {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-}
-
-.usage-wins--stacked .usage-win {
-  display: flex;
-  flex-direction: column;
-  padding: 3px 0 5px;
-}
-
-.usage-wins--stacked .usage-win > * {
-  height: auto;
-}
-
-.usage-win__line {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: var(--space-sm);
-}
-
-.usage-wins--stacked .usage-win__label {
-  color: var(--ink);
-  font-size: var(--size-caption);
-}
-
-.usage-wins--stacked .usage-win__bar {
-  height: 5px;
-  margin-top: 5px;
-}
-
-.usage-wins--stacked .usage-win__bar::before,
-.usage-wins--stacked .usage-win__bar > i {
-  top: 0;
-  height: 5px;
-  margin-top: 0;
 }

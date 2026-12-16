@@ -108,7 +108,7 @@ pub(crate) fn io_fail(what: &str, path: &Path, e: &io::Error) -> IoFail {
 fn io_fail_as(what: &str, path: &Path, e: &io::Error, kind: Option<FailKind>) -> IoFail {
     let detail = crate::redact::redact(&e.to_string());
     log::warn!(
-        "{what} {} 失败：{detail}",
+        "{what} {} failed: {detail}",
         crate::redact::redact(&path.display().to_string())
     );
     let reason = match kind {
@@ -222,7 +222,7 @@ fn outcome_for(
             match (kind, copies) {
                 (Some(FailKind::LinkUnsupported), Some(store)) => {
                     log::info!(
-                        "这里建不了链接（{}），改放副本：{}",
+                        "cannot create a link here ({}), placing a copy instead: {}",
                         crate::redact::redact(&e.to_string()),
                         crate::redact::redact(&action.target_path.display().to_string())
                     );
@@ -297,6 +297,10 @@ fn outcome_for(
             if !matches!(entry_kind(&action.target_path), EntryKind::Symlink(_)) {
                 return Outcome::Failed(crate::t!("skills.sync.notLink"));
             }
+            // 也可能又解析得到了（外接盘重新挂上）：不再是失效链接，不动
+            if real_path(&action.target_path).is_some() {
+                return Outcome::Skipped;
+            }
             match remove_link(&action.target_path) {
                 Ok(()) => Outcome::Removed,
                 Err(e) => io_failed(
@@ -320,10 +324,24 @@ pub fn trash(path: &Path) -> io::Result<()> {
     if entry_kind(path) != EntryKind::Dir {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            crate::t!("skills.sync.trashNotDir"),
+            // 只进日志与内部错误上报的诊断原文，用英文，不随界面语言变；给人看的一句由调用处按错误类别取
+            "refusing to trash: not a real directory",
         ));
     }
     trash_context().delete(path).map_err(io::Error::other)
+}
+
+/// 暂存处里的一件移进废纸篓：真实目录，或普通文件（#633：修改生效范围替换掉的同名文件也会暂存）；软链与不存在的仍拒绝。
+/// 只给暂存处收尾用（`release_held` / `release_items`：东西是 Sophia 自己挪进暂存格的）；别处一律走 `trash`（AC14：只有真实目录）
+pub(crate) fn trash_held(path: &Path) -> io::Result<()> {
+    match entry_kind(path) {
+        EntryKind::Dir => trash(path),
+        EntryKind::File => trash_context().delete(path).map_err(io::Error::other),
+        _ => Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "refusing to trash: not a real directory or file",
+        )),
+    }
 }
 
 /// macOS 上不让访达代删：`trash` 库默认用 osascript 指挥访达，系统会弹「Sophia 想控制访达」的
@@ -352,23 +370,126 @@ pub fn delete_source(plan: &DeleteSourcePlan) -> SyncReport {
 /// 每条链接原来指向哪里、它的副本怎么处理的。只记真的动成了的。撤销机会过去后由调用方 `release_held` 收尾
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeleteUndo {
+    /// 撤销时从这里放回原处：暂存处；挪进通用仓库（`moved`，同一个卷上的改名）时就是挪去的地方
     held: PathBuf,
     body: PathBuf,
     links: Vec<LinkUndo>,
     copies: Vec<CopyStep>,
+    adopted: Option<Adopted>,
+    /// 「只从某个 agent 删除」把原件挪了地方（`DeleteSourcePlan.move_to`，ADR 0005）
+    moved: Option<Moved>,
+}
+
+/// 「只从某个 agent 删除」时原件挪去了哪（ADR 0005）。那里原来那条指向原件的链接记在 `DeleteUndo.links` 里（清掉的那种），
+/// 撤销时原件放回原处之后重建
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Moved {
+    to: PathBuf,
+    /// 跨卷：是复制过去的，原件暂存在 `held`。撤销时原件放回原处，复制过去的那一份移进废纸篓
+    copied: bool,
+    /// 各 agent 的 skill 目录：撤销前在这里找挪动之后新指向 `to` 的链接（`DeleteSourcePlan.scan_dirs`）
+    scan_dirs: Vec<PathBuf>,
+    /// 挪进的存放位置开着「以后新出现的自动添加」时，这一次记进规则 baseline 的几处（撤销时拿掉）
+    baselined: Vec<Baselined>,
+}
+
+/// 记进一条自动添加规则 baseline 的一处：规则的存放位置、整条的 baseline（None）或某个目标的（Some(id)）、名字
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Baselined {
+    source: PathBuf,
+    target: Option<String>,
+    name: String,
+}
+
+/// 删完在原处补上的那一条（`DeleteSourcePlan.adopt`，issue #422）：撤销时先拿掉它，原件才放得回去
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Adopted {
+    path: PathBuf,
+    /// 指向（或副本取自）留下的那一份
+    to: PathBuf,
+    /// 建不了链接，改放了副本
+    copy: bool,
 }
 
 impl DeleteUndo {
+    /// 这次暂存的全部（撤销作废时 `release_items` 收）：暂存处里的原件（挪进通用仓库、没复制的那种不算，原件就在那里）
+    /// 与副本旁边暂存的那几份
+    pub fn held_items(&self) -> Vec<PathBuf> {
+        let mut items = self.held_copies();
+        if self.moved.as_ref().is_none_or(|m| m.copied) {
+            items.push(self.held.clone());
+        }
+        items
+    }
+
     /// 撤销要用的、暂存在各副本旁边的那几份（`copies::sweep_held` 的 `keep`：撤销机会没过去之前不收）
     pub fn held_copies(&self) -> Vec<PathBuf> {
         self.copies
             .iter()
             .filter_map(|step| match step {
                 CopyStep::Removed(u) | CopyStep::Repointed(u) => Some(u.held.clone()),
-                CopyStep::Released(_) => None,
+                CopyStep::Released(_) | CopyStep::Moved(_) => None,
             })
             .collect()
     }
+
+    /// 原件的原处（撤销放回到这里）
+    pub(crate) fn body(&self) -> &Path {
+        &self.body
+    }
+
+    /// 撤销它时会拿掉或指回的几处（删完在原处补上的那一条、改指过 / 清掉的链接）。
+    /// 在它之后撤销的删原件预检时，这几处不算占着原处、不算新用上挪去的那份（#553）
+    /// 「只从某个 agent 删除」/ 修改生效范围把原件挪去的地方：撤销时原件从这里挪走，这一处随之空出（#633 的预检用）
+    pub(crate) fn moved_to(&self) -> Option<&Path> {
+        self.moved.as_ref().map(|m| m.to.as_path())
+    }
+
+    pub(crate) fn freed(&self) -> Vec<PathBuf> {
+        self.adopted
+            .iter()
+            .map(|a| a.path.clone())
+            .chain(self.links.iter().map(|l| l.path.clone()))
+            .collect()
+    }
+}
+
+/// 撤销删原件放不回原件的原因（`undo_delete_blocker`）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum UndoBlock {
+    /// 挪去的那份又被 agent 用上了
+    InUse,
+    /// 原处已有别的
+    Occupied,
+    /// 要放回的那份不在了
+    Gone,
+}
+
+/// 撤销删原件之前的预检（#553）：按 `undo_delete_with` 的顺序看原件放不放得回原处，不动任何东西。
+/// `freed` 是在它之前撤销会拿掉或指回的几处（不算占着原处、不算新用上挪去的那份）；自己补在原处的那一条同样不算
+pub(crate) fn undo_delete_blocker(
+    undo: &DeleteUndo,
+    copies: Option<&crate::store::Store>,
+    freed: &[PathBuf],
+) -> Option<UndoBlock> {
+    if let Some(moved) = &undo.moved {
+        if moved_in_use(undo, moved, copies, freed) {
+            return Some(UndoBlock::InUse);
+        }
+    }
+    let body = spot(&undo.body);
+    let frees = body.is_some()
+        && freed
+            .iter()
+            .chain(undo.adopted.as_ref().map(|a| &a.path))
+            .any(|f| spot(f) == body);
+    if entry_kind(&undo.body) != EntryKind::Missing && !frees {
+        return Some(UndoBlock::Occupied);
+    }
+    if entry_kind(&undo.held) != EntryKind::Dir {
+        return Some(UndoBlock::Gone);
+    }
+    None
 }
 
 /// 删原件时对它的一份副本做了什么（`copies`）
@@ -380,16 +501,24 @@ enum CopyStep {
     Repointed(crate::copies::CopyUndo),
     /// 不在计划的清单里：记录删了，副本留给 agent。撤销时副本没动过就把记录放回
     Released(crate::copies::CopyRecord),
+    /// 原件挪进了通用仓库（ADR 0005）：这份副本的记录改为对应挪去的那一份，内容没动。撤销时改回原件的原处
+    Moved(PathBuf),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct LinkUndo {
     path: PathBuf,
+    /// 删之前它原样写着什么（`readlink` 的原文）：撤销 / 回滚照它建回。按 `dest` 重算相对路径不行——
+    /// 链接所在目录的上层是软链接时，字面位置与真实位置深浅不同，算出来多 / 少一级（#550）
+    raw: PathBuf,
     /// 删之前它指向的地方（绝对路径，可能在原件内部）
     dest: PathBuf,
     style: LinkStyle,
     /// 改指到了哪里；None 表示是清掉的
     relinked_to: Option<PathBuf>,
+    /// 改指后它写着的目标（`entry_kind` 读出的绝对路径）。撤销时原件已挪回原处、改指的那一份不在了
+    /// （ADR 0005 挪进通用仓库），解析不到也认得出它没被动过
+    wrote: Option<PathBuf>,
 }
 
 /// 同 `delete_source`，但给了 `hold_root` 时原件不直接进废纸篓，先挪进 `hold_root` 下
@@ -403,15 +532,54 @@ pub fn delete_source_holding(
     hold_root: Option<&Path>,
     copies: Option<&crate::store::Store>,
 ) -> (SyncReport, Option<DeleteUndo>) {
-    delete_source_holding_with(plan, hold_root, copies, &trash)
+    delete_source_as(plan, hold_root, copies, false)
+}
+
+/// 同 `delete_source_holding`；`confirmed` 是用户已在确认框里看过这份计划要问的事（`needs_confirm`：
+/// 点原件格时别的 agent 会失去它、或是「只从某个 agent 删除」；只留这份时原件在 git 仓库里）并确认了。要问而没确认时什么都不动，
+/// 只回一条失败——这道闸在这里，不靠调用方改计划（ADR 0005）
+pub fn delete_source_as(
+    plan: &DeleteSourcePlan,
+    hold_root: Option<&Path>,
+    copies: Option<&crate::store::Store>,
+    confirmed: bool,
+) -> (SyncReport, Option<DeleteUndo>) {
+    delete_source_holding_by(
+        plan,
+        hold_root,
+        copies,
+        confirmed,
+        &trash,
+        &create_link,
+        &rename,
+    )
 }
 
 /// 同 `delete_source_holding`，移进废纸篓这一步可替换（测试不碰系统废纸篓）
+#[cfg(test)]
 pub(crate) fn delete_source_holding_with(
     plan: &DeleteSourcePlan,
     hold_root: Option<&Path>,
     copies: Option<&crate::store::Store>,
     trash: &dyn Fn(&Path) -> io::Result<()>,
+) -> (SyncReport, Option<DeleteUndo>) {
+    delete_source_holding_by(plan, hold_root, copies, false, trash, &create_link, &rename)
+}
+
+fn rename(from: &Path, to: &Path) -> io::Result<()> {
+    std::fs::rename(from, to)
+}
+
+/// 同 `delete_source_as`，在原处补链接（`plan.adopt`）这一步的建链、挪原件（`plan.move_to`）这一步的改名
+/// 也可替换（测试模拟文件系统回「不支持」看它改放副本，回「跨卷」看它退回复制）
+pub(crate) fn delete_source_holding_by(
+    plan: &DeleteSourcePlan,
+    hold_root: Option<&Path>,
+    copies: Option<&crate::store::Store>,
+    confirmed: bool,
+    trash: &dyn Fn(&Path) -> io::Result<()>,
+    link: &dyn Fn(&Path, &Path, LinkStyle) -> io::Result<()>,
+    rename: &dyn Fn(&Path, &Path) -> io::Result<()>,
 ) -> (SyncReport, Option<DeleteUndo>) {
     let delete = PlannedAction {
         kind: ActionKind::DeleteSource,
@@ -431,11 +599,11 @@ pub(crate) fn delete_source_holding_with(
         };
         (report, None)
     };
-    if let Some(repo) = &plan.in_git {
-        return one(Outcome::Failed(crate::t!(
-            "skills.sync.inGit",
-            path = repo.display()
-        )));
+    if plan.needs_confirm() && !confirmed {
+        return one(Outcome::Failed(match (plan.ask, &plan.in_git) {
+            (None, Some(repo)) => crate::t!("skills.sync.inGit", path = repo.display()),
+            _ => crate::t!("skills.sync.notConfirmed"),
+        }));
     }
     // 原件在某个应用包（`xxx.app`）里：那是应用自己带的文件，删了会破坏它的签名，放回去 macOS 也不让
     // （2026-09-30 真机：删掉了 ego lite.app 里旧版本的 ego-browser，撤销 Operation not permitted）
@@ -457,6 +625,13 @@ pub(crate) fn delete_source_holding_with(
             _ => None,
         })
         .collect();
+    // 每条链接原样写着什么（`readlink` 的原文）：撤销时照原文建回，不按改指时的写法（项目里相对的那条改指到用户级时写成绝对，
+    // 撤销后应回到相对），也不按 `dests` 重算（上层是软链接时会多 / 少一级，#550）
+    let raws: Vec<Option<PathBuf>> = plan
+        .affected
+        .iter()
+        .map(|link| std::fs::read_link(&link.path).ok())
+        .collect();
     // 原件进了废纸篓之后就无从判断链接指不指进它：删之前先记下每条链接此刻指向哪里、是否指进原件
     let before: Vec<Option<PathBuf>> = match (&plan.relink_to, real_path(&plan.path)) {
         (None, Some(body)) => plan
@@ -466,12 +641,24 @@ pub(crate) fn delete_source_holding_with(
             .collect(),
         _ => Vec::new(),
     };
+    // 指进原件内部的链接（指着它的某个子目录、某个文件）改指时要指向挪去那一份里的同一处：挪之前记下相对路径
+    let subs: Vec<Option<PathBuf>> = match real_path(&plan.path) {
+        Some(body) => plan
+            .affected
+            .iter()
+            .map(|link| {
+                real_path(&link.path)
+                    .and_then(|d| d.strip_prefix(&body).ok().map(Path::to_path_buf))
+            })
+            .collect(),
+        None => vec![None; plan.affected.len()],
+    };
     // 原件挪走后就认不出哪些副本是它的：删之前先从记录里挑出来
     let book: Vec<crate::copies::CopyRecord> = match copies {
         Some(store) => store
             .load_copies()
             .unwrap_or_else(|e| {
-                log::warn!("读不了副本记录：{e}");
+                log::warn!("copy records unreadable: {e}");
                 Vec::new()
             })
             .into_iter()
@@ -479,17 +666,48 @@ pub(crate) fn delete_source_holding_with(
             .collect(),
         None => Vec::new(),
     };
-    let held = match hold_root.map(|root| hold(&plan.path, root)) {
-        Some(Ok(held)) => Some(held),
-        // 挪不进暂存处（跨磁盘等）或没给暂存处：直接进废纸篓，不给撤销
-        _ => {
-            if let Err(e) = trash(&plan.path) {
-                return one(Outcome::Failed(
-                    io_fail("trash", &plan.path, &e)
-                        .reason_or(|| crate::t!("skills.sync.trashFailed")),
-                ));
+    let mut links = Vec::new();
+    let mut moved = None;
+    let held = if let Some(to) = &plan.move_to {
+        // 只从被点的 agent 删除、别的 agent 照旧用：原件挪进通用仓库（ADR 0005）。
+        // 挪进的存放位置开着「以后新出现的自动添加」：对那条规则它不是新出现的，**挪之前**记进 baseline——
+        // 挪动（跨卷时整份复制、进废纸篓）期间文件监视触发的扫描与自动添加不会把它补回被点的这一格、给别的 agent 多加；
+        // 挪动没成就拿掉（撤销时也拿掉）
+        let baselined = copies.map_or_else(Vec::new, |store| mark_baseline(store, to));
+        match move_body(plan, to, hold_root, trash, rename) {
+            Ok((held, copied, replaced)) => {
+                links.extend(replaced);
+                moved = Some(Moved {
+                    to: to.clone(),
+                    copied,
+                    scan_dirs: plan.scan_dirs.clone(),
+                    baselined,
+                });
+                held
             }
-            None
+            Err(fail) => {
+                let (outcome, lost) = *fail;
+                if let Some(store) = copies {
+                    unmark_baseline(store, &baselined);
+                }
+                let (mut report, undo) = one(outcome);
+                report.entries.extend(lost);
+                return (report, undo);
+            }
+        }
+    } else {
+        match hold_root.map(|root| hold(&plan.path, root)) {
+            Some(Ok(held)) => Some(held),
+            // 挪不进暂存处（跨磁盘等）或没给暂存处：直接进废纸篓，不给撤销
+            _ => {
+                if let Err(e) = trash(&plan.path) {
+                    return one(Outcome::Failed(
+                        io_fail("trash", &plan.path, &e)
+                            .reason_or(|| crate::t!("skills.sync.trashFailed")),
+                    ));
+                }
+                None
+            }
         }
     };
     let mut entries = vec![ReportEntry {
@@ -498,26 +716,79 @@ pub(crate) fn delete_source_holding_with(
         fail_kind: None,
         detail: None,
     }];
-    let mut links = Vec::new();
+    let link_with = link;
     for (i, link) in plan.affected.iter().enumerate() {
+        // 原件挪去的地方原来就是一条指向它的链接：已由原件本身顶替（撤销记录在 `move_body` 里记了）
+        if plan.move_to.as_ref() == Some(&link.path) {
+            continue;
+        }
         let entry = match plan.relink_to.as_deref() {
-            Some(to) => relink(link, to),
+            Some(to) => {
+                let at = match subs.get(i).cloned().flatten() {
+                    Some(sub) if !sub.as_os_str().is_empty() => to.join(sub),
+                    _ => to.to_path_buf(),
+                };
+                relink(link, &at, plan.link_dests.get(&link.path), link_with)
+            }
             None => clear(&link.path, before.get(i).cloned().flatten()),
         };
         let done = matches!(entry.outcome, Outcome::Created | Outcome::Removed);
-        if let (true, Some(dest)) = (done, dests[i].clone()) {
+        // 改指时旧链接删了、新的没建成、旧的也没放回（报告里已写）：这一处空了，按清掉的记下，撤销照原文建回
+        let lost = !done
+            && plan.relink_to.is_some()
+            && dests[i].is_some()
+            && entry_kind(&link.path) == EntryKind::Missing;
+        if let (true, Some(dest), Some(raw)) = (done || lost, dests[i].clone(), raws[i].clone()) {
+            let wrote = match (&plan.relink_to, entry_kind(&link.path)) {
+                (Some(_), EntryKind::Symlink(now)) => Some(now),
+                _ => None,
+            };
             links.push(LinkUndo {
                 path: link.path.clone(),
+                style: style_of(&raw),
+                raw,
                 dest,
-                style: link.style,
-                relinked_to: plan.relink_to.clone(),
+                relinked_to: if lost { None } else { plan.relink_to.clone() },
+                wrote,
             });
         }
         entries.push(entry);
     }
+    // 原件所在目录是某个 agent 自己的目录：原处补一条指向留下那份的链接，走点格子的同一条通道
+    // （建不了链接时改放副本），这个 agent 接着能用（issue #422）
+    let mut adopted = None;
+    if let (Some(adopt), Some(to)) = (&plan.adopt, plan.relink_to.as_deref()) {
+        let create = PlannedAction {
+            kind: ActionKind::Create,
+            item_name: file_name(&adopt.path),
+            source_path: to.to_path_buf(),
+            target_path: adopt.path.clone(),
+            target: parent_of(&adopt.path),
+        };
+        let mut done = execute_with(&[create], false, adopt.style, copies, link).entries;
+        if let Some(entry) = done.pop() {
+            if entry.outcome == Outcome::Created {
+                adopted = Some(Adopted {
+                    path: adopt.path.clone(),
+                    to: to.to_path_buf(),
+                    copy: entry.action.kind == ActionKind::PlaceCopy,
+                });
+            }
+            entries.push(entry);
+        }
+    }
     let mut copy_steps = Vec::new();
     if let Some(store) = copies {
         for record in book {
+            // 原件挪了地方：副本内容一样，只把记录改为对应挪去的那一份
+            if let Some(to) = &plan.move_to {
+                match crate::copies::move_source(store, &record.path, to) {
+                    Ok(true) => copy_steps.push(CopyStep::Moved(record.path)),
+                    Ok(false) => {}
+                    Err(e) => log::warn!("copy record not moved: {e}"),
+                }
+                continue;
+            }
             let (entry, step) = settle_copy(plan, record, store);
             entries.extend(entry);
             copy_steps.extend(step);
@@ -528,8 +799,102 @@ pub(crate) fn delete_source_holding_with(
         body: plan.path.clone(),
         links,
         copies: copy_steps,
+        adopted,
+        moved,
     });
     (SyncReport { entries }, undo)
+}
+
+/// `move_body` 没成：那一步的失败，与拿掉的链接没能放回时报告里的那一条
+type MoveFailed = Box<(Outcome, Option<ReportEntry>)>;
+
+/// 「只从某个 agent 删除」时把原件挪到 `to`（ADR 0005）。`to` 须空着，或是一条指向原件的链接（先拿掉，由原件顶替；
+/// 它的撤销记录随结果返回）；上一级目录不在就建出来（通用仓库可能还没有）。同一个卷上一次改名；
+/// 改名报跨卷时整份复制过去、核对一样（`copies::copy_whole`），原件再挪进暂存（给撤销）、挪不进就进废纸篓。
+/// 任一步没成都把拿掉的链接放回、复制了一半的删掉，原件不动，返回那一步的失败。
+/// 成了返回：撤销时从哪放回原处（暂存处或 `to`；跨卷又进了废纸篓时为 None，不给撤销）、是不是复制的、
+/// 顶替掉的那条链接。没成时另带一条：拿掉的链接没能放回（原因写在里面，不吞）
+fn move_body(
+    plan: &DeleteSourcePlan,
+    to: &Path,
+    hold_root: Option<&Path>,
+    trash: &dyn Fn(&Path) -> io::Result<()>,
+    rename: &dyn Fn(&Path, &Path) -> io::Result<()>,
+) -> Result<(Option<PathBuf>, bool, Option<LinkUndo>), MoveFailed> {
+    let failed = |what: &str, path: &Path, e: &io::Error| {
+        Outcome::Failed(io_fail(what, path, e).reason_or(|| crate::t!("skills.sync.moveFailed")))
+    };
+    if entry_kind(&plan.path) != EntryKind::Dir {
+        return Err(Box::new((
+            Outcome::Failed(crate::t!("skills.sync.gone")),
+            None,
+        )));
+    }
+    let replaced = match entry_kind(to) {
+        EntryKind::Missing => None,
+        // 一条指向原件的链接：删前重校验仍是软链、仍指着原件；删前记下原文（撤销 / 放回照它建）
+        EntryKind::Symlink(dest) if same_real(to, &plan.path) => {
+            let raw = match std::fs::read_link(to) {
+                Ok(raw) => raw,
+                Err(e) => return Err(Box::new((failed("read-link", to, &e), None))),
+            };
+            if let Err(e) = remove_link(to) {
+                return Err(Box::new((failed("remove-link", to, &e), None)));
+            }
+            Some(LinkUndo {
+                path: to.to_path_buf(),
+                style: style_of(&raw),
+                raw,
+                dest,
+                relinked_to: None,
+                wrote: None,
+            })
+        }
+        _ => {
+            return Err(Box::new((
+                Outcome::Failed(taken_reason(to, TakenWhere::Store)),
+                None,
+            )))
+        }
+    };
+    let put_back = |why: Outcome| {
+        let lost = replaced.as_ref().and_then(|link| {
+            if entry_kind(&link.path) != EntryKind::Missing {
+                return None;
+            }
+            let e = restore_raw(&link.raw, &link.dest, &link.path, link.style).err()?;
+            Some(restore_failed(&link.path, &link.dest, &e))
+        });
+        Box::new((why, lost))
+    };
+    if let Some(parent) = to.parent() {
+        if let Err(e) = std::fs::create_dir_all(parent) {
+            return Err(put_back(failed("create-dir", parent, &e)));
+        }
+    }
+    match rename(&plan.path, to) {
+        Ok(()) => Ok((Some(to.to_path_buf()), false, replaced)),
+        Err(e) if crate::fs::crosses_volume(&e) => {
+            if let Err(e) = crate::copies::copy_whole(&plan.path, to) {
+                return Err(put_back(failed("copy-across", to, &e)));
+            }
+            let held = match hold_root.map(|root| hold(&plan.path, root)) {
+                Some(Ok(held)) => Some(held),
+                _ => match trash(&plan.path) {
+                    Ok(()) => None,
+                    Err(e) => {
+                        // 原件挪不走：复制过去的那一份不留（刚建的），原样回到挪之前
+                        if entry_kind(to) == EntryKind::Dir {
+                            let _ = std::fs::remove_dir_all(to);
+                        }
+                        return Err(put_back(failed("trash", &plan.path, &e)));
+                    }
+                },
+            };
+            Ok((held, true, replaced))
+        }
+        Err(e) => Err(put_back(failed("move", to, &e))),
+    }
 }
 
 /// 原件已经挪走之后处理它的一份副本：在清单里的移除或改成别处同名那一份的副本，不在的删记录。
@@ -544,7 +909,7 @@ fn settle_copy(
         return match crate::copies::forget(store, &path) {
             Ok(()) => (None, Some(CopyStep::Released(record))),
             Err(e) => {
-                log::warn!("副本记录没删掉：{e}");
+                log::warn!("copy record not removed: {e}");
                 (None, None)
             }
         };
@@ -615,13 +980,13 @@ const HOLD_ORIGIN: &str = ".sophia-origin";
 const FINDER_METADATA: &str = ".DS_Store";
 
 /// 把原件挪进 `root/<时间戳>/<名字>`，同一格里记下原处（`HOLD_ORIGIN`）。
-/// 先重校验仍是真实目录（软链不能顺着挪到本体里）。
+/// 先重校验仍是真实目录或普通文件（软链不能顺着挪到本体里；文件是修改生效范围替换掉的同名文件，#633）。
 /// 装 skill 的撤销与更新（`market::install`）也用它，`release_held` 一并收尾
 pub(crate) fn hold(body: &Path, root: &Path) -> io::Result<PathBuf> {
-    if entry_kind(body) != EntryKind::Dir {
+    if !matches!(entry_kind(body), EntryKind::Dir | EntryKind::File) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            crate::t!("skills.sync.holdNotDir"),
+            "refusing to hold: not a real directory or file",
         ));
     }
     let stamp = std::time::SystemTime::now()
@@ -657,10 +1022,349 @@ pub(crate) fn drop_slot(slot: &Path) {
     }
 }
 
+/// 点 ● 移除（#487 拍板 B）删掉的一条链接：删之前它原样写着什么（`readlink` 的原文，相对的就是相对的）、
+/// 解析后指向哪、什么写法。撤销按原样建回，不重算写法（项目里的相对链接不会被改成绝对、弄脏 git）
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct RemovedLink {
+    path: PathBuf,
+    raw: PathBuf,
+    dest: PathBuf,
+    style: LinkStyle,
+}
+
+/// 点 ● 移除的撤销记录：删掉的链接原样、挪进暂存的副本。用过一次即弃
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct UnlinkUndo {
+    links: Vec<RemovedLink>,
+    copies: Vec<crate::copies::CopyUndo>,
+}
+
+impl UnlinkUndo {
+    /// 撤销能建回几条（删掉的链接与副本）
+    pub fn len(&self) -> usize {
+        self.links.len() + self.copies.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// 撤销要用的、暂存在各副本旁边的那几份（`copies::sweep_held` 的 `keep`：撤销机会没过去之前不收）
+    pub fn held_copies(&self) -> Vec<PathBuf> {
+        self.copies.iter().map(|u| u.held.clone()).collect()
+    }
+}
+
+/// 点 ● 移除：逐条删前重校验（仍是指向这份原件的软链、仍是记录在案没改过的副本），删之前记下原样。
+/// 任一条没删成就把这次已删的按原样建回去（不留半完成的状态），报告里没删成的那条写原因、其余记为没动，
+/// 不给撤销。全删成了给撤销记录（`undo_unlinks` 按原样建回）
+pub fn unlink_holding(
+    actions: &[PlannedAction],
+    copies: Option<&crate::store::Store>,
+) -> (SyncReport, Option<UnlinkUndo>) {
+    let mut undo = UnlinkUndo::default();
+    let mut entries: Vec<ReportEntry> = Vec::new();
+    for action in actions {
+        let mut fail_kind = None;
+        let mut detail = None;
+        let outcome = unlink_one(action, copies, &mut undo, &mut fail_kind, &mut detail);
+        let failed = matches!(outcome, Outcome::Failed(_));
+        entries.push(ReportEntry {
+            action: action.clone(),
+            outcome,
+            fail_kind,
+            detail,
+        });
+        if failed {
+            // 回滚：已删的按原样建回，记为没动
+            let back = undo_unlinks(&undo, copies);
+            for e in entries.iter_mut() {
+                if e.outcome == Outcome::Removed {
+                    e.outcome = Outcome::Skipped;
+                }
+            }
+            entries.extend(
+                back.entries
+                    .into_iter()
+                    .filter(|e| matches!(e.outcome, Outcome::Failed(_))),
+            );
+            return (SyncReport { entries }, None);
+        }
+    }
+    (SyncReport { entries }, Some(undo))
+}
+
+/// 照计划时的样子拿掉一条软链接（#633 修改生效范围替换掉的占用者：指向别处的、已失效的都算）：
+/// 仍是写着同一个目标（`dest`，`EntryKind::Symlink` 里那个，不解析）的软链接才删，记下原文给撤销按原样建回。
+/// 不认它指向哪份原件（`unlink_holding` 要它指向原件；被替换的那条可能已经指向刚挪进暂存的文件夹、断了）
+pub(crate) fn unlink_as_is(path: &Path, dest: &Path) -> (Outcome, Option<UnlinkUndo>) {
+    if entry_kind(path) != EntryKind::Symlink(dest.to_path_buf()) {
+        return (Outcome::Failed(crate::t!("skills.scope.stale")), None);
+    }
+    let raw = match std::fs::read_link(path) {
+        Ok(raw) => raw,
+        Err(e) => {
+            let why = io_fail("read-link", path, &e)
+                .reason_or(|| crate::t!("skills.sync.removeLinkFailed"));
+            return (Outcome::Failed(why), None);
+        }
+    };
+    let style = if raw.is_absolute() {
+        LinkStyle::Absolute
+    } else {
+        LinkStyle::Relative
+    };
+    match remove_link(path) {
+        Ok(()) => (
+            Outcome::Removed,
+            Some(UnlinkUndo {
+                links: vec![RemovedLink {
+                    path: path.to_path_buf(),
+                    raw,
+                    dest: dest.to_path_buf(),
+                    style,
+                }],
+                copies: Vec::new(),
+            }),
+        ),
+        Err(e) => {
+            let why = io_fail("remove-link", path, &e)
+                .reason_or(|| crate::t!("skills.sync.removeLinkFailed"));
+            (Outcome::Failed(why), None)
+        }
+    }
+}
+
+/// 写不进去时那里是什么（#633：原因句说出占着的是什么，不再泛说「这里已经有同名的文件或文件夹」）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Taken {
+    /// 别的 skill（里面有 `SKILL.md`，或指向这样的文件夹的软链接）
+    Skill,
+    /// 不是 skill 的文件夹
+    Folder,
+    File,
+    /// 指向别处的软链接
+    Link,
+    /// 失效的软链接
+    Broken,
+}
+
+pub(crate) fn taken_at(path: &Path) -> Taken {
+    match entry_kind(path) {
+        EntryKind::Symlink(_) => match real_path(path) {
+            None => Taken::Broken,
+            Some(r) if r.join("SKILL.md").is_file() => Taken::Skill,
+            Some(_) => Taken::Link,
+        },
+        EntryKind::File => Taken::File,
+        EntryKind::Dir if path.join("SKILL.md").is_file() => Taken::Skill,
+        EntryKind::Dir | EntryKind::Missing => Taken::Folder,
+    }
+}
+
+/// 原因句在哪种情形下说
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TakenWhere {
+    /// 要放进去的地方（建链、放副本）：在谁那里由提示条主句说
+    Here,
+    /// 「只从这个 agent 删除」把原件挪进通用仓库时
+    Store,
+    /// 撤销时把软链接建回原处
+    Restore,
+}
+
+/// 那里被占着、没动的原因句（#633）
+pub(crate) fn taken_reason(path: &Path, at: TakenWhere) -> String {
+    use Taken::*;
+    use TakenWhere::*;
+    match (at, taken_at(path)) {
+        (Here, Skill) => crate::t!("skills.sync.taken.skill"),
+        (Here, Folder) => crate::t!("skills.sync.taken.folder"),
+        (Here, File) => crate::t!("skills.sync.taken.file"),
+        (Here, Link) => crate::t!("skills.sync.taken.link"),
+        (Here, Broken) => crate::t!("skills.sync.taken.broken"),
+        (Store, Skill) => crate::t!("skills.sync.takenStore.skill"),
+        (Store, Folder) => crate::t!("skills.sync.takenStore.folder"),
+        (Store, File) => crate::t!("skills.sync.takenStore.file"),
+        (Store, Link) => crate::t!("skills.sync.takenStore.link"),
+        (Store, Broken) => crate::t!("skills.sync.takenStore.broken"),
+        (Restore, Skill) => crate::t!("skills.sync.takenRestore.skill"),
+        (Restore, Folder) => crate::t!("skills.sync.takenRestore.folder"),
+        (Restore, File) => crate::t!("skills.sync.takenRestore.file"),
+        (Restore, Link) => crate::t!("skills.sync.takenRestore.link"),
+        (Restore, Broken) => crate::t!("skills.sync.takenRestore.broken"),
+    }
+}
+
+fn unlink_one(
+    action: &PlannedAction,
+    copies: Option<&crate::store::Store>,
+    undo: &mut UnlinkUndo,
+    fail_kind: &mut Option<FailKind>,
+    detail: &mut Option<String>,
+) -> Outcome {
+    let path = &action.target_path;
+    if let Some(store) = copies {
+        let copy = crate::copies::Copies::load(store)
+            .ok()
+            .is_some_and(|c| c.at(path).is_some());
+        if copy {
+            return match crate::copies::remove(path, Some(&action.source_path), store) {
+                Ok(crate::copies::Removed::Held(u)) => {
+                    undo.copies.push(u);
+                    Outcome::Removed
+                }
+                // 被改过：交还给 agent 了，不是失败
+                Ok(crate::copies::Removed::Released) => Outcome::Skipped,
+                Err(fail) => fail.into_outcome(fail_kind, detail),
+            };
+        }
+    }
+    if !matches!(entry_kind(path), EntryKind::Symlink(_)) || !same_real(path, &action.source_path) {
+        return Outcome::Failed(crate::t!("skills.sync.notBodyLink"));
+    }
+    // 链接里原样写着的（相对的就是相对的）
+    let raw = match std::fs::read_link(path) {
+        Ok(raw) => raw,
+        Err(e) => return io_failed("read-link", path, &e, fail_kind, detail),
+    };
+    let parent = parent_of(path);
+    let style = if raw.is_absolute() {
+        LinkStyle::Absolute
+    } else {
+        LinkStyle::Relative
+    };
+    let dest = if raw.is_absolute() {
+        raw.clone()
+    } else {
+        crate::fs::normalize(&parent.join(&raw))
+    };
+    match remove_link(path) {
+        Ok(()) => {
+            undo.links.push(RemovedLink {
+                path: path.clone(),
+                raw,
+                dest,
+                style,
+            });
+            Outcome::Removed
+        }
+        Err(e) => io_failed("remove-link", path, &e, fail_kind, detail),
+    }
+}
+
+/// 撤销点 ● 移除：删掉的链接按原样建回（那里仍空着才建）、副本放回。每一条如实上报
+pub fn undo_unlinks(undo: &UnlinkUndo, copies: Option<&crate::store::Store>) -> SyncReport {
+    let mut entries = Vec::new();
+    for link in &undo.links {
+        let action = PlannedAction {
+            kind: ActionKind::Create,
+            item_name: file_name(&link.path),
+            source_path: link.dest.clone(),
+            target_path: link.path.clone(),
+            target: parent_of(&link.path),
+        };
+        let outcome = if entry_kind(&link.path) != EntryKind::Missing {
+            Outcome::Failed(taken_reason(&link.path, TakenWhere::Restore))
+        } else {
+            match restore_raw(&link.raw, &link.dest, &link.path, link.style) {
+                Ok(()) => Outcome::Created,
+                Err(e) => Outcome::Failed(
+                    io_fail("create-link", &link.path, &e)
+                        .reason_or(|| crate::t!("skills.sync.linkRestoreFailed")),
+                ),
+            }
+        };
+        entries.push(ReportEntry {
+            action,
+            outcome,
+            fail_kind: None,
+            detail: None,
+        });
+    }
+    for u in &undo.copies {
+        let action = PlannedAction {
+            kind: ActionKind::PlaceCopy,
+            item_name: file_name(u.path()),
+            source_path: u.before.source.clone(),
+            target_path: u.path().to_path_buf(),
+            target: parent_of(u.path()),
+        };
+        let mut fail_kind = None;
+        let mut detail = None;
+        let outcome = match copies {
+            Some(store) => match crate::copies::restore(u, store) {
+                Ok(()) => Outcome::Created,
+                Err(fail) => fail.into_outcome(&mut fail_kind, &mut detail),
+            },
+            None => Outcome::Skipped,
+        };
+        entries.push(ReportEntry {
+            action,
+            outcome,
+            fail_kind,
+            detail,
+        });
+    }
+    SyncReport { entries }
+}
+
+/// 按删之前的原文建回：Unix 原样写 `readlink` 的内容（`raw`）；Windows 的 junction 只认绝对路径
+fn restore_raw(raw: &Path, dest: &Path, path: &Path, style: LinkStyle) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        let _ = (dest, style);
+        std::os::unix::fs::symlink(raw, path)
+    }
+    #[cfg(windows)]
+    {
+        let _ = raw;
+        create_link(dest, path, style)
+    }
+}
+
+/// 原文的写法（相对 / 绝对）
+fn style_of(raw: &Path) -> LinkStyle {
+    if raw.is_relative() {
+        LinkStyle::Relative
+    } else {
+        LinkStyle::Absolute
+    }
+}
+
+/// 拿掉的链接没能放回：报告里的一条（主句「恢复软链接失败」，原文进详情）
+fn restore_failed(path: &Path, dest: &Path, e: &io::Error) -> ReportEntry {
+    let fail = io_fail("restore-link", path, e);
+    ReportEntry {
+        action: PlannedAction {
+            kind: ActionKind::Create,
+            item_name: file_name(path),
+            source_path: dest.to_path_buf(),
+            target_path: path.to_path_buf(),
+            target: parent_of(path),
+        },
+        outcome: Outcome::Failed(crate::t!("skills.sync.linkRestoreFailed")),
+        fail_kind: fail.kind,
+        detail: Some(fail.detail),
+    }
+}
+
 /// 撤销删原件：原件放回原处，清掉的链接重建，改指过的链接指回去，副本放回 / 换回、记录复原
 /// （`copies` 是副本记录所在的数据目录）。每一步先看现场：原处已经被占、链接又被改过，
 /// 就不动它、如实上报哪一步没回来。原件没放回时链接与副本一律不动（指回去也是断链）
+///
+/// 「只从某个 agent 删除」挪进通用仓库的（ADR 0005）：原件挪回原处，改指过的链接指回来，顶替掉的那条链接重建，
+/// 副本记录改回对应原处；跨卷复制过去的那一份移进废纸篓
 pub fn undo_delete(undo: &DeleteUndo, copies: Option<&crate::store::Store>) -> SyncReport {
+    undo_delete_with(undo, copies, &trash)
+}
+
+/// 同 `undo_delete`，移进废纸篓这一步可替换（测试不碰系统废纸篓）
+pub(crate) fn undo_delete_with(
+    undo: &DeleteUndo,
+    copies: Option<&crate::store::Store>,
+    trash: &dyn Fn(&Path) -> io::Result<()>,
+) -> SyncReport {
     let restore = PlannedAction {
         kind: ActionKind::Create,
         item_name: file_name(&undo.body),
@@ -668,10 +1372,31 @@ pub fn undo_delete(undo: &DeleteUndo, copies: Option<&crate::store::Store>) -> S
         target_path: undo.body.clone(),
         target: parent_of(&undo.body),
     };
+    // 挪动之后又有 agent 用上了挪去的那一份（新链接、新副本）：挪回去会让它们用不了，不撤、说原因
+    if let Some(moved) = &undo.moved {
+        if moved_in_use(undo, moved, copies, &[]) {
+            return SyncReport {
+                entries: vec![ReportEntry {
+                    action: restore,
+                    outcome: Outcome::Failed(crate::t!("skills.sync.movedInUse")),
+                    fail_kind: None,
+                    detail: None,
+                }],
+            };
+        }
+    }
+    // 删完在原处补上的那一条先拿掉，原件才放得回去；被改过就不动，原件也放不回（原处被占）
+    let unadopted = undo
+        .adopted
+        .as_ref()
+        .map(|adopted| unadopt(adopted, copies));
     let body = if entry_kind(&undo.body) != EntryKind::Missing {
         Outcome::Failed(crate::t!("skills.sync.origOccupied"))
     } else if entry_kind(&undo.held) != EntryKind::Dir {
-        Outcome::Failed(crate::t!("skills.sync.heldGone"))
+        Outcome::Failed(match &undo.moved {
+            Some(moved) if !moved.copied => crate::t!("skills.sync.movedGone"),
+            _ => crate::t!("skills.sync.heldGone"),
+        })
     } else {
         match std::fs::rename(&undo.held, &undo.body) {
             Ok(()) => Outcome::Created,
@@ -682,17 +1407,31 @@ pub fn undo_delete(undo: &DeleteUndo, copies: Option<&crate::store::Store>) -> S
         }
     };
     let back = matches!(body, Outcome::Created);
-    if back {
+    // 暂存格收干净；挪进通用仓库的（同卷改名）放回时 `held` 是通用仓库里那一处，它的上一级是通用仓库，不收
+    let slotted = undo.moved.as_ref().is_none_or(|m| m.copied);
+    if back && slotted {
         if let Some(slot) = undo.held.parent() {
             drop_slot(slot);
         }
     }
+    // 第一条总是原件那一步（前端按这个顺序读）
     let mut entries = vec![ReportEntry {
         action: restore,
         outcome: body,
         fail_kind: None,
         detail: None,
     }];
+    entries.extend(unadopted);
+    // 跨卷复制过去的那一份：原件已放回，它移进废纸篓（链接改指回去、顶替掉的那条重建之前，那里要先空出来）
+    if let (
+        true,
+        Some(Moved {
+            to, copied: true, ..
+        }),
+    ) = (back, &undo.moved)
+    {
+        entries.push(drop_moved_copy(to, trash));
+    }
     entries.extend(undo.links.iter().map(|link| {
         let action = PlannedAction {
             kind: ActionKind::Create,
@@ -714,9 +1453,59 @@ pub fn undo_delete(undo: &DeleteUndo, copies: Option<&crate::store::Store>) -> S
         }
     }));
     for step in &undo.copies {
-        entries.extend(restore_copy(step, back, copies));
+        entries.extend(restore_copy(step, back, copies, &undo.body));
+    }
+    if let (true, Some(moved), Some(store)) = (back, &undo.moved, copies) {
+        unmark_baseline(store, &moved.baselined);
     }
     SyncReport { entries }
+}
+
+/// 撤销时拿掉删完补上的那一条：链接仍是软链、仍指着留下的那份才删；副本走移除副本的通道
+/// （重校验内容没改过才挪走、删记录；改过的交还给 agent，原处被占，原件不放回）
+fn unadopt(adopted: &Adopted, copies: Option<&crate::store::Store>) -> ReportEntry {
+    let action = PlannedAction {
+        kind: ActionKind::Unlink,
+        item_name: file_name(&adopted.path),
+        source_path: adopted.to.clone(),
+        target_path: adopted.path.clone(),
+        target: parent_of(&adopted.path),
+    };
+    let mut fail_kind = None;
+    let mut detail = None;
+    let outcome = if adopted.copy {
+        match copies {
+            None => Outcome::Failed(crate::t!("skills.sync.copyNoBook")),
+            Some(store) => match crate::copies::remove(&adopted.path, Some(&adopted.to), store) {
+                Ok(crate::copies::Removed::Held(_)) => Outcome::Removed,
+                Ok(crate::copies::Removed::Released) => {
+                    Outcome::Failed(crate::t!("skills.sync.changedSince"))
+                }
+                Err(fail) => fail.into_outcome(&mut fail_kind, &mut detail),
+            },
+        }
+    } else if !matches!(entry_kind(&adopted.path), EntryKind::Symlink(_))
+        || !same_real(&adopted.path, &adopted.to)
+    {
+        Outcome::Failed(crate::t!("skills.sync.linkChanged"))
+    } else {
+        match remove_link(&adopted.path) {
+            Ok(()) => Outcome::Removed,
+            Err(e) => io_failed(
+                "remove-adopted-link",
+                &adopted.path,
+                &e,
+                &mut fail_kind,
+                &mut detail,
+            ),
+        }
+    };
+    ReportEntry {
+        action,
+        outcome,
+        fail_kind,
+        detail,
+    }
 }
 
 /// 撤销删原件时复原一份副本；删记录那一步不出报告（删的时候也没出）
@@ -724,10 +1513,20 @@ fn restore_copy(
     step: &CopyStep,
     back: bool,
     copies: Option<&crate::store::Store>,
+    body: &Path,
 ) -> Option<ReportEntry> {
     let (CopyStep::Removed(u) | CopyStep::Repointed(u)) = step else {
-        if let (CopyStep::Released(record), true, Some(store)) = (step, back, copies) {
-            crate::copies::readopt(record, store);
+        match (step, back, copies) {
+            (CopyStep::Released(record), true, Some(store)) => {
+                crate::copies::readopt(record, store)
+            }
+            // 原件挪回了原处：副本记录改回对应原处
+            (CopyStep::Moved(path), true, Some(store)) => {
+                if let Err(e) = crate::copies::move_source(store, path, body) {
+                    log::warn!("copy record not moved back: {e}");
+                }
+            }
+            _ => {}
         }
         return None;
     };
@@ -770,15 +1569,49 @@ fn restore_copy(
     })
 }
 
+/// 撤销跨卷挪原件时，复制过去的那一份移进废纸篓（原件已放回原处）。先重校验仍是真实文件夹
+fn drop_moved_copy(to: &Path, trash: &dyn Fn(&Path) -> io::Result<()>) -> ReportEntry {
+    let action = PlannedAction {
+        kind: ActionKind::DeleteSource,
+        item_name: file_name(to),
+        source_path: to.to_path_buf(),
+        target_path: to.to_path_buf(),
+        target: parent_of(to),
+    };
+    let mut fail_kind = None;
+    let mut detail = None;
+    let outcome = if entry_kind(to) != EntryKind::Dir {
+        Outcome::Failed(crate::t!("skills.sync.movedGone"))
+    } else {
+        match trash(to) {
+            Ok(()) => Outcome::Removed,
+            Err(e) => io_failed("trash-moved-copy", to, &e, &mut fail_kind, &mut detail),
+        }
+    };
+    ReportEntry {
+        action,
+        outcome,
+        fail_kind,
+        detail,
+    }
+}
+
 fn restore_link(link: &LinkUndo) -> Outcome {
     let kind = entry_kind(&link.path);
     match &link.relinked_to {
         // 清掉的：那里仍空着才重建
         None if kind == EntryKind::Missing => {}
-        None => return Outcome::Failed(crate::t!("skills.sync.linkSpotTaken")),
-        // 改指过的：仍指着改指的那一份才指回去
+        None => return Outcome::Failed(taken_reason(&link.path, TakenWhere::Restore)),
+        // 改指过的：仍指着改指的那一份才指回去。那一份已挪回原处（ADR 0005）、解析不到时，
+        // 认它此刻写着的目标仍是改指时写下的
         Some(to) => {
-            if !matches!(kind, EntryKind::Symlink(_)) || !same_real(&link.path, to) {
+            let untouched = match &kind {
+                EntryKind::Symlink(now) => {
+                    link.wrote.as_ref() == Some(now) || same_real(&link.path, to)
+                }
+                _ => false,
+            };
+            if !untouched {
                 return Outcome::Failed(crate::t!("skills.sync.linkChanged"));
             }
             if let Err(e) = remove_link(&link.path) {
@@ -789,7 +1622,7 @@ fn restore_link(link: &LinkUndo) -> Outcome {
             }
         }
     }
-    match create_link(&link.dest, &link.path, link.style) {
+    match restore_raw(&link.raw, &link.dest, &link.path, link.style) {
         Ok(()) => Outcome::Created,
         Err(e) => Outcome::Failed(
             io_fail("create-link", &link.path, &e)
@@ -801,7 +1634,7 @@ fn restore_link(link: &LinkUndo) -> Outcome {
 /// 撤销机会过去：`hold_root` 下暂存的原件逐个移进废纸篓（访达里照样找得回），空了的暂存格删掉。
 /// 返回没收成的（逐个如实上报，不偷偷留下）
 pub fn release_held(hold_root: &Path) -> Vec<(PathBuf, String)> {
-    release_held_with(hold_root, &trash)
+    release_held_with(hold_root, &trash_held)
 }
 
 /// 同 `release_held`，移进废纸篓这一步可替换（测试不碰系统废纸篓）
@@ -814,28 +1647,70 @@ pub(crate) fn release_held_with(
         return failed;
     };
     for slot in slots.flatten().map(|e| e.path()) {
-        let origin = std::fs::read_to_string(slot.join(HOLD_ORIGIN))
-            .ok()
-            .map(PathBuf::from);
         if let Ok(items) = std::fs::read_dir(&slot) {
             for item in items.flatten().map(|e| e.path()) {
                 if is_slot_litter(&item) {
                     continue;
                 }
-                // 原处记录只认同名的那一件（旧版本留下的暂存格没有记录）
-                let orig = origin
-                    .as_deref()
-                    .filter(|o| o.file_name() == item.file_name());
-                if let Err(e) = release_one(&item, orig, trash) {
-                    let reason = io_fail("release-held", &item, &e)
-                        .reason_or(|| crate::t!("skills.sync.releaseHeldFailed"));
-                    failed.push((item, reason));
+                if let Err(e) = release_one(&item, slot_origin(&slot, &item).as_deref(), trash) {
+                    failed.push(release_failed(item, &e));
                 }
             }
         }
         drop_slot(&slot);
     }
     failed
+}
+
+/// 一次撤销作废（它那一窗提示条消失，DESIGN「撤销随提示条走」）：只收这一次暂存的那几份——暂存格里的
+/// （`hold` 给的路径，格在 `hold_root` 下）与副本旁边暂存的（`.sophia-held-*`），同 `release_held` 先放回原处再移进废纸篓。
+/// 别的路径（挪进通用仓库的原件）、已经不在的不碰；别的撤销暂存的不动（它们那一窗可能还在）。返回没收成的
+pub fn release_items(hold_root: &Path, items: &[PathBuf]) -> Vec<(PathBuf, String)> {
+    release_items_with(hold_root, items, &trash_held)
+}
+
+/// 同 `release_items`，移进废纸篓这一步可替换（测试不碰系统废纸篓）
+pub(crate) fn release_items_with(
+    hold_root: &Path,
+    items: &[PathBuf],
+    trash: &dyn Fn(&Path) -> io::Result<()>,
+) -> Vec<(PathBuf, String)> {
+    let mut failed = Vec::new();
+    for item in items {
+        if !matches!(entry_kind(item), EntryKind::Dir | EntryKind::File) {
+            continue;
+        }
+        let slot = item
+            .parent()
+            .filter(|slot| slot.parent() == Some(hold_root));
+        let result = match (slot, crate::copies::held_parts(item)) {
+            (Some(slot), _) => {
+                let result = release_one(item, slot_origin(slot, item).as_deref(), trash);
+                drop_slot(slot);
+                result
+            }
+            (None, Some((_, orig))) => release_one(item, Some(&orig), trash),
+            (None, None) => continue,
+        };
+        if let Err(e) = result {
+            failed.push(release_failed(item.clone(), &e));
+        }
+    }
+    failed
+}
+
+/// 暂存格里记下的原处；只认同名的那一件（旧版本留下的暂存格没有记录）
+fn slot_origin(slot: &Path, item: &Path) -> Option<PathBuf> {
+    std::fs::read_to_string(slot.join(HOLD_ORIGIN))
+        .ok()
+        .map(PathBuf::from)
+        .filter(|o| o.file_name() == item.file_name())
+}
+
+fn release_failed(item: PathBuf, e: &io::Error) -> (PathBuf, String) {
+    let reason =
+        io_fail("release-held", &item, e).reason_or(|| crate::t!("skills.sync.releaseHeldFailed"));
+    (item, reason)
 }
 
 /// 暂存格里的杂物：原处记录、访达留下的 `.DS_Store`。只认普通文件，暂存的原件是真实目录
@@ -857,7 +1732,7 @@ pub(crate) fn release_one(
 ) -> io::Result<()> {
     let returnable = |orig: &Path| {
         orig.is_absolute()
-            && entry_kind(item) == EntryKind::Dir
+            && matches!(entry_kind(item), EntryKind::Dir | EntryKind::File)
             && entry_kind(orig) == EntryKind::Missing
             // 上一级目录是否还在要跟随软链（`~/.claude/skills` 本身可能是软链）
             && orig.parent().is_some_and(Path::is_dir)
@@ -870,7 +1745,9 @@ pub(crate) fn release_one(
         return trash(item);
     }
     trash(orig).inspect_err(|_| {
-        if entry_kind(orig) == EntryKind::Dir && entry_kind(item) == EntryKind::Missing {
+        if matches!(entry_kind(orig), EntryKind::Dir | EntryKind::File)
+            && entry_kind(item) == EntryKind::Missing
+        {
             let _ = std::fs::rename(orig, item);
         }
     })
@@ -922,9 +1799,16 @@ fn clear(link: &Path, before: Option<PathBuf>) -> ReportEntry {
     }
 }
 
-/// 一条受影响的链接：改指到别处的同名本体。
-/// 写法用体检时记下的 `link.style`，项目内的相对链接改指后仍是相对的，不因改指丢掉可移植性
-fn relink(affected: &AffectedLink, to: &Path) -> ReportEntry {
+/// 一条受影响的链接：改指到 `to`（别处的同名本体，或挪去那一份里的同一处）。
+/// 写法用体检时记下的 `link.style`，项目内的相对链接改指后仍是相对的，不因改指丢掉可移植性。
+/// 改指前核对它仍是体检时那一条（`was`：体检时写着的目标；没记下的只要求仍是软链），变了就不动；
+/// 删掉旧的、建新的没建成时把旧的原样放回，不让这一处变成空的
+fn relink(
+    affected: &AffectedLink,
+    to: &Path,
+    was: Option<&PathBuf>,
+    link_with: &dyn Fn(&Path, &Path, LinkStyle) -> io::Result<()>,
+) -> ReportEntry {
     let link = affected.path.as_path();
     let kind = entry_kind(link);
     let create = PlannedAction {
@@ -934,22 +1818,55 @@ fn relink(affected: &AffectedLink, to: &Path) -> ReportEntry {
         target_path: link.to_path_buf(),
         target: parent_of(link),
     };
-    // 体检到执行之间可能已被换掉：必须仍是软链才动它
-    if !matches!(kind, EntryKind::Symlink(_)) {
-        return ReportEntry {
-            action: create,
-            outcome: Outcome::Failed(crate::t!("skills.sync.notLink")),
-            fail_kind: None,
-            detail: None,
-        };
+    let failed = |why: String| ReportEntry {
+        action: create.clone(),
+        outcome: Outcome::Failed(why),
+        fail_kind: None,
+        detail: None,
+    };
+    // 体检到执行之间可能已被换掉：必须仍是软链、仍是体检时那一条才动它
+    let EntryKind::Symlink(now) = kind else {
+        return failed(crate::t!("skills.sync.notLink"));
+    };
+    if was.is_some_and(|was| *was != now) {
+        return failed(crate::t!("skills.sync.linkMoved"));
     }
     let mut fail_kind = None;
     let mut detail = None;
+    // 删前记下原文：建新的没成时照它放回（#550）
+    let raw = match std::fs::read_link(link) {
+        Ok(raw) => raw,
+        Err(e) => {
+            let outcome = io_failed("read-link", link, &e, &mut fail_kind, &mut detail);
+            return ReportEntry {
+                action: create,
+                outcome,
+                fail_kind,
+                detail,
+            };
+        }
+    };
     let outcome = match remove_link(link) {
         Err(e) => io_failed("remove-link", link, &e, &mut fail_kind, &mut detail),
-        Ok(()) => match create_link(to, link, affected.style) {
+        Ok(()) => match link_with(to, link, affected.style) {
             Ok(()) => Outcome::Created,
-            Err(e) => io_failed("create-link", link, &e, &mut fail_kind, &mut detail),
+            Err(e) => {
+                let failed = io_failed("create-link", link, &e, &mut fail_kind, &mut detail);
+                let back = match entry_kind(link) {
+                    EntryKind::Missing => restore_raw(&raw, &now, link, style_of(&raw)).err(),
+                    _ => None,
+                };
+                match back {
+                    // 旧的也没放回：说放回失败，不吞（调用方按清掉的记进撤销）
+                    Some(e) => {
+                        let lost = restore_failed(link, &now, &e);
+                        fail_kind = lost.fail_kind;
+                        detail = lost.detail;
+                        lost.outcome
+                    }
+                    None => failed,
+                }
+            }
         },
     };
     ReportEntry {
@@ -958,6 +1875,143 @@ fn relink(affected: &AffectedLink, to: &Path) -> ReportEntry {
         fail_kind,
         detail,
     }
+}
+
+/// 原件挪进 `to` 所在的存放位置后，那里开着「以后新出现的自动添加」的规则把这个名字记进 baseline
+/// （整条的、各目标各自的都记）：它对那条规则不是新出现的（ADR 0005）。只记原来没有的，返回记下的几处供撤销；
+/// 读写设置失败只记日志（最坏是规则把它补加到别的 agent，再点一下就能去掉）
+fn mark_baseline(store: &crate::store::Store, to: &Path) -> Vec<Baselined> {
+    let (Some(dir), Some(name)) = (to.parent(), to.file_name()) else {
+        return Vec::new();
+    };
+    let name = name.to_string_lossy().into_owned();
+    let _guard = store.lock_settings();
+    let mut settings = match store.load_settings() {
+        Ok(s) => s,
+        Err(e) => {
+            log::warn!("settings unreadable, auto-link baseline not marked: {e}");
+            return Vec::new();
+        }
+    };
+    let mut marked = Vec::new();
+    for rule in settings
+        .auto_links
+        .iter_mut()
+        .filter(|r| same_place(&r.source, dir))
+    {
+        if let Some(base) = rule.baseline.as_mut() {
+            if base.insert(name.clone()) {
+                marked.push(Baselined {
+                    source: rule.source.clone(),
+                    target: None,
+                    name: name.clone(),
+                });
+            }
+        }
+        for (target, base) in rule.target_baselines.iter_mut() {
+            if base.insert(name.clone()) {
+                marked.push(Baselined {
+                    source: rule.source.clone(),
+                    target: Some(target.clone()),
+                    name: name.clone(),
+                });
+            }
+        }
+    }
+    if !marked.is_empty() {
+        if let Err(e) = store.save_settings(&settings) {
+            log::warn!("auto-link baseline not saved: {e}");
+            return Vec::new();
+        }
+    }
+    marked
+}
+
+/// 撤销时拿掉 `mark_baseline` 记下的几处
+fn unmark_baseline(store: &crate::store::Store, marked: &[Baselined]) {
+    if marked.is_empty() {
+        return;
+    }
+    let _guard = store.lock_settings();
+    let Ok(mut settings) = store.load_settings() else {
+        log::warn!("settings unreadable, auto-link baseline not restored");
+        return;
+    };
+    for m in marked {
+        for rule in settings
+            .auto_links
+            .iter_mut()
+            .filter(|r| r.source == m.source)
+        {
+            let base = match &m.target {
+                None => rule.baseline.as_mut(),
+                Some(id) => rule.target_baselines.get_mut(id),
+            };
+            if let Some(base) = base {
+                base.remove(&m.name);
+            }
+        }
+    }
+    if let Err(e) = store.save_settings(&settings) {
+        log::warn!("auto-link baseline not restored: {e}");
+    }
+}
+
+/// 撤销挪动之前：各 agent 的目录里有没有挪动之后新指向挪去那一份的链接（这一次改指的不算），
+/// 或新放的、对应那一份的副本。有的话撤销会让它们用不了。`freed` 里的几处（预检时：在它之前撤销会拿掉或指回的）不算
+fn moved_in_use(
+    undo: &DeleteUndo,
+    moved: &Moved,
+    copies: Option<&crate::store::Store>,
+    freed: &[PathBuf],
+) -> bool {
+    let Some(to) = real_path(&moved.to) else {
+        return false;
+    };
+    let ours: Vec<PathBuf> = undo
+        .links
+        .iter()
+        .map(|l| l.path.as_path())
+        .chain(freed.iter().map(PathBuf::as_path))
+        .filter_map(spot)
+        .collect();
+    let linked = moved.scan_dirs.iter().any(|dir| {
+        std::fs::read_dir(dir).is_ok_and(|rd| {
+            rd.flatten()
+                .map(|e| e.path())
+                .any(|p| match entry_kind(&p) {
+                    EntryKind::Symlink(hop) => {
+                        real_path(&p).is_some_and(|d| d.starts_with(&to))
+                        && !spot(&p).is_some_and(|s| ours.contains(&s))
+                        // 经由撤销会先拿掉的那一条才指到这里的不算（#633：Codex 里一条指向 Claude Code 那一处的软链接，
+                        // 那一处此刻是指向挪去那份的软链接；撤销后它跟着那一处放回的东西走）
+                        && !spot(&hop).is_some_and(|s| ours.contains(&s))
+                    }
+                    _ => false,
+                })
+        })
+    });
+    let copied = copies.is_some_and(|store| {
+        store.load_copies().is_ok_and(|records| {
+            records.iter().any(|r| {
+                same_real(&r.source, &to)
+                    && !undo
+                        .copies
+                        .iter()
+                        .any(|s| matches!(s, CopyStep::Moved(p) if same_place(p, &r.path)))
+                    && !spot(&r.path).is_some_and(|s| ours.contains(&s))
+            })
+        })
+    });
+    linked || copied
+}
+
+/// 链接本身在哪（上一级解析、名字不解析）：同一条链接经由整个目录链接的路径也认得出
+fn spot(p: &Path) -> Option<PathBuf> {
+    p.parent()
+        .and_then(real_path)
+        .zip(p.file_name())
+        .map(|(dir, name)| dir.join(name))
 }
 
 fn file_name(path: &Path) -> String {
@@ -969,6 +2023,9 @@ fn file_name(path: &Path) -> String {
 fn parent_of(path: &Path) -> PathBuf {
     path.parent().map(Path::to_path_buf).unwrap_or_default()
 }
+
+#[cfg(test)]
+mod delete_cell_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1005,7 +2062,6 @@ mod tests {
             scope: TargetScope::Project {
                 project: project.to_path_buf(),
                 harness_id: id.into(),
-                project_label: None,
             },
             ..target_at(id, path)
         }
@@ -1020,6 +2076,7 @@ mod tests {
 
     fn target_at(id: &str, path: &Path) -> Target {
         Target {
+            reads: Vec::new(),
             id: id.into(),
             label: id.into(),
             path: path.to_path_buf(),
@@ -1029,6 +2086,7 @@ mod tests {
             exists: true,
             linked_whole_to: None,
             readers: Vec::new(),
+            user_columns: Vec::new(),
         }
     }
 
@@ -1448,10 +2506,65 @@ mod tests {
         for p in [&link, &f, &t.root().join("gone")] {
             let e = trash(p).expect_err("只有真实目录才允许移入废纸篓");
             assert_eq!(e.kind(), std::io::ErrorKind::InvalidInput);
-            assert!(e.to_string().contains("不是真实目录"), "{e}");
+            assert_eq!(e.to_string(), "refusing to trash: not a real directory");
         }
         assert!(matches!(entry_kind(&link), EntryKind::Symlink(_)));
         assert_eq!(entry_kind(&real), EntryKind::Dir);
+        assert_eq!(entry_kind(&f), EntryKind::File);
+    }
+
+    /// #336：`hold` / `trash` 拒绝非真实目录时，错误原文是英文诊断，不随界面语言变；
+    /// 经 `io_fail` 后进 `detail`（日志与内部错误上报同源）的也是它，给人看的原因为空、
+    /// 界面只写调用处的失败句（与改前一致）
+    #[test]
+    fn refusal_text_is_english_and_ui_sentence_is_the_caller_s() {
+        let t = TempTree::new();
+        let f = t.file(&t.root(), "f");
+        let link = t.root().join("link");
+        t.link(&link, &f);
+        let hold_root = t.root().join("held");
+
+        // 普通文件能暂存（#633），软链不行
+        let held = hold(&link, &hold_root).expect_err("软链不能暂存");
+        let trashed = trash(&f).expect_err("文件不能进废纸篓");
+        assert_eq!(
+            held.to_string(),
+            "refusing to hold: not a real directory or file"
+        );
+        assert_eq!(
+            trashed.to_string(),
+            "refusing to trash: not a real directory"
+        );
+
+        for (what, e) in [("hold-old-version", &held), ("trash", &trashed)] {
+            let fail = io_fail(what, &f, e);
+            assert!(fail.detail.is_ascii(), "{}", fail.detail);
+            assert!(
+                fail.detail.contains("not a real directory"),
+                "{}",
+                fail.detail
+            );
+            assert_eq!(fail.reason, "");
+            assert_eq!(
+                fail.reason_or(|| crate::t!("skills.sync.trashFailed")),
+                crate::t!("skills.sync.trashFailed")
+            );
+        }
+        assert!(!hold_root.exists(), "拒绝时不建暂存处");
+    }
+
+    /// 暂存处收尾（#633）：暂存格里的普通文件也移进废纸篓，软链与不存在的照样拒绝（不真进本机废纸篓，只测拒绝）
+    #[test]
+    fn trash_held_still_refuses_links_and_missing_paths() {
+        let t = TempTree::new();
+        let f = t.file(&t.root(), "f");
+        let link = t.root().join("link");
+        t.link(&link, &f);
+        for p in [&link, &t.root().join("gone")] {
+            let e = trash_held(p).expect_err("软链、不存在的不进废纸篓");
+            assert_eq!(e.kind(), std::io::ErrorKind::InvalidInput);
+        }
+        assert!(matches!(entry_kind(&link), EntryKind::Symlink(_)));
         assert_eq!(entry_kind(&f), EntryKind::File);
     }
 
@@ -1474,14 +2587,22 @@ mod tests {
         let body = t.dir("Applications/ego lite.app/Contents/Resources/ego-skills/ego-browser");
         t.file(&body, "SKILL.md");
         let plan = DeleteSourcePlan {
+            lost: Vec::new(),
+            gained: Vec::new(),
+            moved: Vec::new(),
             path: body.clone(),
             entries: 1,
             bytes: 0,
             affected: Vec::new(),
             in_git: None,
             relink_to: None,
+            adopt: None,
             copies: Vec::new(),
             modified: None,
+            move_to: None,
+            ask: None,
+            link_dests: Default::default(),
+            scan_dirs: Vec::new(),
         };
         let hold = t.dir("app/held");
         let (report, undo) = delete_source_holding(&plan, Some(&hold), None);
@@ -1505,14 +2626,22 @@ mod tests {
         let link = dst.join("a");
         t.link(&link, &body);
         let plan = DeleteSourcePlan {
+            lost: Vec::new(),
+            gained: Vec::new(),
+            moved: Vec::new(),
             path: body.clone(),
             entries: 0,
             bytes: 0,
             affected: vec![absolute(&link)],
             in_git: Some(repo.clone()),
             relink_to: Some(t.dir("other/a")),
+            adopt: None,
             copies: Vec::new(),
             modified: None,
+            move_to: None,
+            ask: None,
+            link_dests: Default::default(),
+            scan_dirs: Vec::new(),
         };
         let r = delete_source(&plan);
         assert_eq!(r.entries.len(), 1);
@@ -1780,7 +2909,7 @@ mod tests {
         assert_eq!(entry_kind(&body), EntryKind::Dir);
         assert!(same_real(&link, &body), "撤销后链接指回原来那份");
 
-        // 留通用仓库那份：Claude Code 自己的那一份挪走，那一格空出来
+        // 留通用仓库那份：Claude Code 自己的那一份挪走，原处补一条指向留下那份的链接（issue #422）
         let drop = Skill {
             name: "canvas".into(),
             path: own.clone(),
@@ -1789,14 +2918,100 @@ mod tests {
         let plan =
             crate::skills::plan_keep(&drop, &body, &targets, &crate::copies::Copies::default());
         let (r, undo) = delete_source_holding(&plan, Some(&hold_root), None);
-        assert_eq!(outcomes(&r), vec![Outcome::Removed]);
-        assert_eq!(entry_kind(&own), EntryKind::Missing);
+        assert_eq!(outcomes(&r), vec![Outcome::Removed, Outcome::Created]);
+        assert!(matches!(entry_kind(&own), EntryKind::Symlink(_)));
+        assert!(same_real(&own, &body), "Claude Code 改用通用仓库那份");
         assert!(same_real(&link, &body), "指向通用仓库的链接不动");
         let back = undo_delete(&undo.expect("挪进了暂存，给撤销"), None);
-        assert_eq!(outcomes(&back), vec![Outcome::Created]);
+        assert_eq!(outcomes(&back), vec![Outcome::Created, Outcome::Removed]);
         assert_eq!(entry_kind(&own), EntryKind::Dir);
         assert!(own.join("SKILL.md").is_file());
         assert_eq!(std::fs::read_dir(&hold_root).unwrap().count(), 0);
+    }
+
+    /// issue #422：在 Claude Code 自己那份上「删除原件」，`~/.agents` 里还有同名的一份：
+    /// 原处补一条指向 `~/.agents` 那份的链接；撤销拿掉这条链接、原件逐字节放回
+    #[test]
+    fn deleting_an_agent_own_copy_adopts_the_same_name_elsewhere_and_undo_puts_it_back() {
+        let t = TempTree::new();
+        let agents = t.dir("home/.agents/skills");
+        let kept = t.dir("home/.agents/skills/defuddle");
+        std::fs::write(kept.join("SKILL.md"), "kept\n").unwrap();
+        let claude = t.dir("home/.claude/skills");
+        let own = t.dir("home/.claude/skills/defuddle");
+        std::fs::write(own.join("SKILL.md"), "mine\n").unwrap();
+        t.dir("home/.claude/skills/defuddle/scripts");
+        std::fs::write(own.join("scripts/run.sh"), "echo mine\n").unwrap();
+        let hold_root = t.dir("app/held");
+        let sources = vec![
+            source_at(&agents, &["defuddle"]),
+            source_at(&claude, &["defuddle"]),
+        ];
+        let targets = vec![target_at("claude-code", &claude)];
+        let plan = crate::skills::plan_delete_source(
+            &sources[1].skills[0].clone(),
+            &sources,
+            &targets,
+            &crate::copies::Copies::default(),
+        );
+
+        let (r, undo) = delete_source_holding(&plan, Some(&hold_root), None);
+        assert_eq!(outcomes(&r), vec![Outcome::Removed, Outcome::Created]);
+        assert!(matches!(entry_kind(&own), EntryKind::Symlink(_)));
+        assert!(same_real(&own, &kept), "Claude Code 改用 ~/.agents 那份");
+        assert_eq!(
+            std::fs::read_to_string(kept.join("SKILL.md")).unwrap(),
+            "kept\n"
+        );
+
+        let back = undo_delete(&undo.expect("挪进了暂存，给撤销"), None);
+        assert_eq!(outcomes(&back), vec![Outcome::Created, Outcome::Removed]);
+        assert_eq!(entry_kind(&own), EntryKind::Dir, "补的链接拿掉、原件放回");
+        assert_eq!(
+            std::fs::read_to_string(own.join("SKILL.md")).unwrap(),
+            "mine\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(own.join("scripts/run.sh")).unwrap(),
+            "echo mine\n"
+        );
+        assert_eq!(entry_kind(&kept), EntryKind::Dir, "留下的那份不动");
+        assert_eq!(std::fs::read_dir(&hold_root).unwrap().count(), 0);
+    }
+
+    /// issue #422：补的链接被用户换掉了，撤销不动它、原件也不放回（原处被占），如实上报
+    #[test]
+    fn undo_leaves_an_adopted_link_the_user_changed() {
+        let t = TempTree::new();
+        let agents = t.dir("home/.agents/skills");
+        let kept = t.skill("home/.agents/skills/defuddle");
+        let claude = t.dir("home/.claude/skills");
+        let own = t.skill("home/.claude/skills/defuddle");
+        let elsewhere = t.skill("elsewhere/defuddle");
+        let hold_root = t.dir("app/held");
+        let sources = [
+            source_at(&agents, &["defuddle"]),
+            source_at(&claude, &["defuddle"]),
+        ];
+        let targets = vec![target_at("claude-code", &claude)];
+        let plan = crate::skills::plan_keep(
+            &sources[1].skills[0],
+            &kept,
+            &targets,
+            &crate::copies::Copies::default(),
+        );
+        let (_, undo) = delete_source_holding(&plan, Some(&hold_root), None);
+        let undo = undo.expect("有撤销");
+        std::fs::remove_file(&own).unwrap();
+        t.link(&own, &elsewhere);
+
+        let back = undo_delete(&undo, None);
+        assert!(back
+            .entries
+            .iter()
+            .all(|e| matches!(e.outcome, Outcome::Failed(_))));
+        assert!(same_real(&own, &elsewhere), "用户换上的链接不动");
+        assert_eq!(entry_kind(&undo.held), EntryKind::Dir, "暂存的原件留着");
     }
 
     /// 改指过的链接撤销时指回原来那一份；之后又被改过的不动、如实上报
@@ -1986,6 +3201,97 @@ mod tests {
         assert_eq!(entry_kind(&claude.join("gone")), EntryKind::Missing);
     }
 
+    /// 删一个原件、照原样删出暂存：给 `release_items` 的测试用
+    fn held_delete(t: &TempTree, hold_root: &Path, name: &str) -> (PathBuf, DeleteUndo) {
+        let store = t.dir("home/.agents/skills");
+        let body = t.dir(&format!("home/.agents/skills/{name}"));
+        t.file(&body, "SKILL.md");
+        let sources = vec![source_at(&store, &[name])];
+        let plan = crate::skills::plan_delete_source(
+            &sources[0].skills[0].clone(),
+            &sources,
+            &[],
+            &crate::copies::Copies::default(),
+        );
+        let (_, undo) = delete_source_holding(&plan, Some(hold_root), None);
+        (body, undo.expect("挪进了暂存，给撤销"))
+    }
+
+    /// 提示条消失（#509）：只收这一次撤销暂存的那份，先放回原处再移进废纸篓；
+    /// 另一次撤销（它那一窗可能还在）暂存的原样留着、照旧撤得回来
+    #[test]
+    fn release_items_takes_only_this_undo_and_trashes_from_the_original_spot() {
+        let t = TempTree::new();
+        let hold_root = t.dir("app/held");
+        let (gone, first) = held_delete(&t, &hold_root, "gone");
+        let (kept, second) = held_delete(&t, &hold_root, "kept");
+        let bin = FakeBin::new(&t);
+        let items = first.held_items();
+        assert_eq!(items, vec![first.held.clone()]);
+        assert!(release_items_with(&hold_root, &items, &|p| bin.trash(p)).is_empty());
+        assert_eq!(bin.from(), vec![gone.clone()], "从原处移进废纸篓");
+        assert!(bin.bin.join("1/SKILL.md").is_file());
+        assert_eq!(entry_kind(&gone), EntryKind::Missing, "原处没留下东西");
+        assert_eq!(entry_kind(&first.held), EntryKind::Missing);
+        assert_eq!(
+            std::fs::read_dir(&hold_root).unwrap().count(),
+            1,
+            "这一次的暂存格删掉，另一次的留着"
+        );
+        assert_eq!(entry_kind(&second.held), EntryKind::Dir);
+        let back = undo_delete(&second, None);
+        assert_eq!(outcomes(&back), vec![Outcome::Created]);
+        assert!(kept.join("SKILL.md").is_file(), "另一次照旧撤得回来");
+        // 收过的再收一次：已经不在，什么都不做
+        assert!(release_items_with(&hold_root, &items, &|p| bin.trash(p)).is_empty());
+        assert_eq!(bin.from().len(), 1);
+    }
+
+    /// 副本旁边暂存的那份（`.sophia-held-<时间戳>-<名字>`）同样先放回原处再移；
+    /// 不在暂存处、也不是暂存名的路径（挪进通用仓库的原件）不碰
+    #[test]
+    fn release_items_takes_copies_held_beside_and_leaves_other_paths() {
+        let t = TempTree::new();
+        let hold_root = t.dir("app/held");
+        let held_copy = t.dir("home/.codex/skills/.sophia-held-17-pdf");
+        t.file(&held_copy, "SKILL.md");
+        let moved = t.dir("home/.agents/skills/docx");
+        let bin = FakeBin::new(&t);
+        let items = vec![held_copy.clone(), moved.clone()];
+        assert!(release_items_with(&hold_root, &items, &|p| bin.trash(p)).is_empty());
+        assert_eq!(bin.from(), vec![t.root().join("home/.codex/skills/pdf")]);
+        assert_eq!(entry_kind(&held_copy), EntryKind::Missing);
+        assert_eq!(
+            entry_kind(&moved),
+            EntryKind::Dir,
+            "挪去的那份是用户的，不收"
+        );
+    }
+
+    /// 退出 Sophia（#509）：撤销机会全部结束，暂存处整个收尾——删原件的、更新换下的旧版都移进废纸篓，
+    /// 原处空着的先放回原处
+    #[test]
+    fn release_held_on_exit_takes_every_live_undo() {
+        let t = TempTree::new();
+        let hold_root = t.dir("app/held");
+        let (gone, deleted) = held_delete(&t, &hold_root, "gone");
+        let old = t.dir("home/.agents/skills/pdf");
+        t.file(&old, "v1");
+        let held_old = hold(&old, &hold_root).unwrap();
+        t.file(&t.dir("home/.agents/skills/pdf"), "v2");
+        let bin = FakeBin::new(&t);
+        assert!(release_held_with(&hold_root, &|p| bin.trash(p)).is_empty());
+        let from = bin.from();
+        assert_eq!(from.len(), 2);
+        assert!(from.contains(&gone), "删原件的从原处移 {from:?}");
+        assert!(
+            from.contains(&held_old),
+            "旧版原处被新版占着，从暂存格移 {from:?}"
+        );
+        assert_eq!(entry_kind(&deleted.held), EntryKind::Missing);
+        assert_eq!(std::fs::read_dir(&hold_root).unwrap().count(), 0);
+    }
+
     /// 装 skill 撤销与更新走同一个 `hold`：旧版的原处已被新版占着时不覆盖，从暂存格直接移；
     /// 原处空着的（撤销掉的新装）照样先放回原处
     #[test]
@@ -2138,5 +3444,265 @@ mod tests {
         let cleaned = execute(&[broken()], true, LinkStyle::Absolute, None);
         assert_eq!(outcomes(&cleaned), vec![Outcome::Removed]);
         assert_eq!(entry_kind(&gone), EntryKind::Missing);
+    }
+
+    // ===== #550：撤销 / 回滚按 `read_link` 原文建回 =====
+
+    /// `home/.claude` 是指向更深一层目录（`dotfiles/sub/claude`）的软链接：链接所在目录的真实位置比字面位置深一级，
+    /// 按真实位置算出的相对链接（`create_link` 的 Relative）字面拼回去会多爬一级。返回字面的 `home/.claude/skills`
+    #[cfg(unix)]
+    fn deeper_claude(t: &TempTree) -> PathBuf {
+        t.dir("dotfiles/sub/claude/skills");
+        t.link(
+            &t.root().join("home/.claude"),
+            &t.root().join("dotfiles/sub/claude"),
+        );
+        t.root().join("home/.claude/skills")
+    }
+
+    #[cfg(unix)]
+    fn plan_for(store: &Path, others: &[&Path], name: &str, claude: &Path) -> DeleteSourcePlan {
+        let mut sources = vec![source_at(store, &[name])];
+        sources.extend(others.iter().map(|o| source_at(o, &[name])));
+        crate::skills::plan_delete_source(
+            &sources[0].skills[0].clone(),
+            &sources,
+            &[target_at("claude-code", claude)],
+            &crate::copies::Copies::default(),
+        )
+    }
+
+    /// 清掉的相对链接：撤销后 `read_link` 与删之前一字不差，仍指着原件
+    #[cfg(unix)]
+    #[test]
+    fn undo_rebuilds_a_cleared_link_from_its_raw_text_under_a_deeper_symlinked_dir() {
+        let t = TempTree::new();
+        let store = t.dir("home/.agents/skills");
+        let body = t.dir("home/.agents/skills/foo");
+        t.file(&body, "SKILL.md");
+        let hold_root = t.dir("app/held");
+        let claude = deeper_claude(&t);
+        let link = claude.join("foo");
+        create_link(&body, &link, LinkStyle::Relative).unwrap();
+        let raw = std::fs::read_link(&link).unwrap();
+        assert_eq!(raw, Path::new("../../../../home/.agents/skills/foo"));
+        let plan = plan_for(&store, &[], "foo", &claude);
+
+        let (r, undo) = delete_source_holding(&plan, Some(&hold_root), None);
+        assert_eq!(outcomes(&r), vec![Outcome::Removed; 2]);
+        let back = undo_delete(&undo.expect("有撤销"), None);
+        assert_eq!(outcomes(&back), vec![Outcome::Created; 2]);
+        assert_eq!(std::fs::read_link(&link).unwrap(), raw);
+        assert!(same_real(&link, &body));
+    }
+
+    /// 改指过的相对链接（改指时按全局写成绝对）：撤销后回到删之前的原文
+    #[cfg(unix)]
+    #[test]
+    fn undo_points_a_relinked_link_back_with_its_raw_text_under_a_deeper_symlinked_dir() {
+        let t = TempTree::new();
+        let store = t.dir("home/.agents/skills");
+        let body = t.dir("home/.agents/skills/foo");
+        t.file(&body, "SKILL.md");
+        let other = t.dir("other");
+        let kept = t.dir("other/foo");
+        let hold_root = t.dir("app/held");
+        let claude = deeper_claude(&t);
+        let link = claude.join("foo");
+        create_link(&body, &link, LinkStyle::Relative).unwrap();
+        let raw = std::fs::read_link(&link).unwrap();
+        let plan = plan_for(&store, &[&other], "foo", &claude);
+
+        let (_, undo) = delete_source_holding(&plan, Some(&hold_root), None);
+        assert!(same_real(&link, &kept), "删的时候改指到留下的那份");
+        let back = undo_delete(&undo.expect("有撤销"), None);
+        assert_eq!(outcomes(&back), vec![Outcome::Created; 2]);
+        assert_eq!(std::fs::read_link(&link).unwrap(), raw);
+        assert!(same_real(&link, &body));
+    }
+
+    /// 改指时建新的没成：旧链接按原文放回
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_relink_puts_the_old_link_back_with_its_raw_text() {
+        let t = TempTree::new();
+        let store = t.dir("home/.agents/skills");
+        let body = t.dir("home/.agents/skills/foo");
+        t.file(&body, "SKILL.md");
+        let other = t.dir("other");
+        t.dir("other/foo");
+        let claude = deeper_claude(&t);
+        let link = claude.join("foo");
+        create_link(&body, &link, LinkStyle::Relative).unwrap();
+        let raw = std::fs::read_link(&link).unwrap();
+        let plan = plan_for(&store, &[&other], "foo", &claude);
+        let bin = FakeBin::new(&t);
+
+        let (r, _) = delete_source_holding_by(
+            &plan,
+            None,
+            None,
+            false,
+            &|p| bin.trash(p),
+            &|_, _, _| Err(io::Error::other("no link")),
+            &rename,
+        );
+        assert!(matches!(outcomes(&r)[1], Outcome::Failed(_)), "{r:?}");
+        assert_eq!(std::fs::read_link(&link).unwrap(), raw);
+    }
+
+    /// 改指时建新的没成、放回旧的也没成：报告写放回失败，撤销记录照样记下它，撤销按原文建回
+    #[cfg(unix)]
+    #[test]
+    fn a_relinked_link_that_could_not_be_put_back_is_still_restored_on_undo() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = TempTree::new();
+        let store = t.dir("home/.agents/skills");
+        let body = t.dir("home/.agents/skills/foo");
+        t.file(&body, "SKILL.md");
+        let other = t.dir("other");
+        t.dir("other/foo");
+        let hold_root = t.dir("app/held");
+        let claude = deeper_claude(&t);
+        let real_claude = t.root().join("dotfiles/sub/claude/skills");
+        let link = claude.join("foo");
+        create_link(&body, &link, LinkStyle::Relative).unwrap();
+        let raw = std::fs::read_link(&link).unwrap();
+        let plan = plan_for(&store, &[&other], "foo", &claude);
+        let lock = |mode| {
+            std::fs::set_permissions(&real_claude, std::fs::Permissions::from_mode(mode)).unwrap()
+        };
+
+        let (r, undo) = delete_source_holding_by(
+            &plan,
+            Some(&hold_root),
+            None,
+            false,
+            &|_| Err(io::Error::other("no trash")),
+            &|_, _, _| {
+                // 旧链接已删：这一级改成只读，放回也建不成
+                lock(0o555);
+                Err(io::Error::other("no link"))
+            },
+            &rename,
+        );
+        lock(0o755);
+        assert_eq!(entry_kind(&link), EntryKind::Missing);
+        assert!(
+            r.entries.iter().any(|e| e.action.target_path == link
+                && matches!(&e.outcome, Outcome::Failed(why) if why == &crate::t!("skills.sync.linkRestoreFailed"))),
+            "{r:?}"
+        );
+        let back = undo_delete(&undo.expect("有撤销"), None);
+        assert_eq!(outcomes(&back), vec![Outcome::Created; 2], "{back:?}");
+        assert_eq!(std::fs::read_link(&link).unwrap(), raw);
+        assert!(same_real(&link, &body));
+    }
+
+    /// 「只从某个 agent 删除」：挪去的那一处原来是用户手写的相对链接 `../../.claude/skills/foo`（被原件顶替）。
+    /// 返回计划与那条链接的位置
+    #[cfg(unix)]
+    fn moving_over_a_handwritten_link(t: &TempTree) -> (DeleteSourcePlan, PathBuf) {
+        let body = t.dir("home/.claude/skills/foo");
+        t.file(&body, "SKILL.md");
+        t.dir("home/.agents/skills");
+        let to = t.root().join("home/.agents/skills/foo");
+        std::os::unix::fs::symlink("../../.claude/skills/foo", &to).unwrap();
+        assert!(same_real(&to, &body));
+        let plan = DeleteSourcePlan {
+            lost: Vec::new(),
+            gained: Vec::new(),
+            moved: Vec::new(),
+            path: body,
+            entries: 1,
+            bytes: 0,
+            affected: vec![absolute(&to)],
+            in_git: None,
+            relink_to: Some(to.clone()),
+            adopt: None,
+            copies: Vec::new(),
+            modified: None,
+            move_to: Some(to.clone()),
+            ask: Some(false),
+            link_dests: Default::default(),
+            scan_dirs: Vec::new(),
+        };
+        (plan, to)
+    }
+
+    /// 被顶替的那条链接：撤销按原文建回（不按 `affected` 的写法重算成绝对）
+    #[cfg(unix)]
+    #[test]
+    fn undoing_a_move_rebuilds_the_replaced_link_from_its_raw_text() {
+        let t = TempTree::new();
+        let hold_root = t.dir("app/held");
+        let (plan, to) = moving_over_a_handwritten_link(&t);
+        let (r, undo) = delete_source_holding(&plan, Some(&hold_root), None);
+        assert_eq!(outcomes(&r), vec![Outcome::Removed]);
+        assert_eq!(entry_kind(&to), EntryKind::Dir);
+        let back = undo_delete(&undo.expect("有撤销"), None);
+        assert_eq!(outcomes(&back), vec![Outcome::Created; 2], "{back:?}");
+        assert_eq!(
+            std::fs::read_link(&to).unwrap(),
+            Path::new("../../.claude/skills/foo")
+        );
+        assert!(same_real(&to, &plan.path));
+    }
+
+    /// 挪动没成：被顶替的那条按原文放回
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_move_puts_the_replaced_link_back_with_its_raw_text() {
+        let t = TempTree::new();
+        let (plan, to) = moving_over_a_handwritten_link(&t);
+        let (r, undo) = delete_source_holding_by(
+            &plan,
+            None,
+            None,
+            false,
+            &|_| Err(io::Error::other("no trash")),
+            &create_link,
+            &|_, _| Err(io::Error::other("no move")),
+        );
+        assert!(undo.is_none());
+        assert_eq!(r.entries.len(), 1, "{r:?}");
+        assert!(matches!(outcomes(&r)[0], Outcome::Failed(_)));
+        assert_eq!(
+            std::fs::read_link(&to).unwrap(),
+            Path::new("../../.claude/skills/foo")
+        );
+        assert_eq!(entry_kind(&plan.path), EntryKind::Dir);
+    }
+
+    /// 挪动没成、被顶替的那条也放不回：报告里另写一条放回失败，不吞
+    #[cfg(unix)]
+    #[test]
+    fn a_replaced_link_that_could_not_be_put_back_is_reported() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = TempTree::new();
+        let (plan, to) = moving_over_a_handwritten_link(&t);
+        let store = t.root().join("home/.agents/skills");
+        let lock =
+            |mode| std::fs::set_permissions(&store, std::fs::Permissions::from_mode(mode)).unwrap();
+        let (r, _) = delete_source_holding_by(
+            &plan,
+            None,
+            None,
+            false,
+            &|_| Err(io::Error::other("no trash")),
+            &create_link,
+            &|_, _| {
+                lock(0o555);
+                Err(io::Error::other("no move"))
+            },
+        );
+        lock(0o755);
+        assert_eq!(entry_kind(&to), EntryKind::Missing);
+        assert_eq!(r.entries.len(), 2, "{r:?}");
+        assert_eq!(r.entries[1].action.target_path, to);
+        assert_eq!(
+            r.entries[1].outcome,
+            Outcome::Failed(crate::t!("skills.sync.linkRestoreFailed"))
+        );
     }
 }

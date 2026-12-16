@@ -4,14 +4,25 @@
 /// 时刻一律是 unix 秒（与 core 一致）。
 
 import { listText, t, tn, type MessageKey } from "../i18n.ts";
-import type { InstallOutcome, LocationKey, MarketFallback, UpdateInfo } from "../types.ts";
+import type {
+  InstallOutcome,
+  LocationKey,
+  MarketFallback,
+  UpdateFailure,
+  UpdateInfo,
+  UpdateProgress,
+  UpdateTarget,
+} from "../types.ts";
 import { shortDate } from "../dateText.ts";
+import type { ContextMenuItem } from "../contextMenu.ts";
+
+/// 行右键菜单里的 `更新`（排在 `展开详情` 之后、其余项之前；后面跟一条分隔线）：别处正在更新时不放这一项
+export function updateMenuItems(run: () => void, busy: boolean): ContextMenuItem[] {
+  return busy ? [] : [{ label: t("market.update.action"), run }, "separator"];
+}
 
 /// GitHub 未登录每小时 60 次；被限流时在触发处说这一句，不弹窗、不自动重试（R16）
 export const rateLimited = () => t("market.rateLimited");
-
-/// 行上名字后的灰字（12 ink-mute，不是键）
-export const updateMark = () => t("market.update.mark");
 
 /// 一个 skill 在一个位置里的键：同名 skill 在不同位置各算各的
 export function updateKey(u: { location: LocationKey; name: string }): string {
@@ -26,9 +37,124 @@ export function scopeUpdates(
   return scope === null ? [...updates] : updates.filter((u) => u.location === scope);
 }
 
-/// 提示条的说明句
+/// 提示条的说明句（只有数量；名字不在手边时用，如设置页）
 export function stripSentence(count: number): string {
   return tn("market.update.strip", count);
+}
+
+/// 句子的一段：文字，或一个名字（名字由组件画，放不下自己截「…」）
+export type SentencePiece = string | { name: string };
+
+/// 带名字的一句拆成段：名字换成占位，格式化（中西文空格按名字首尾字符算，与真名字一样）后再拆开
+function piecesOf(format: (names: string[]) => string, names: string[]): SentencePiece[] {
+  const mark = (n: string, i: number) => `${n.charAt(0)}\u0000${i}\u0000${n.charAt(n.length - 1)}`;
+  const text = format(names.map(mark));
+  const out: SentencePiece[] = [];
+  let rest = text;
+  names.forEach((n, i) => {
+    const at = rest.indexOf(mark(n, i));
+    if (at < 0) return;
+    if (at > 0) out.push(rest.slice(0, at));
+    out.push({ name: n });
+    rest = rest.slice(at + mark(n, i).length);
+  });
+  if (rest) out.push(rest);
+  return out;
+}
+
+/// 提示条的说明句（#605 产品负责人：「只有一个 skill 有更新的时候，为啥不直接展示 skill 名字」）：
+/// 1 个 `web-access 有新版本`；2 个两个名字都写 `grilling 和 tdd 有新版本`；3 个及以上
+/// `ask-matt 等 18 个 skill 有新版本`。`names` 按表格里的先后给（写出来的是排在最前的那个）
+export function stripPieces(names: readonly string[]): SentencePiece[] {
+  if (names.length === 0) return [stripSentence(0)];
+  if (names.length === 1)
+    return piecesOf(([name]) => t("market.update.stripOne", { name }), [names[0]]);
+  if (names.length === 2)
+    return piecesOf(([a, b]) => t("market.update.stripTwo", { a, b }), [names[0], names[1]]);
+  return piecesOf(([name]) => tn("market.update.stripMany", names.length, { name }), [names[0]]);
+}
+
+/// 停在提示条那一句上出的提示框：3 个及以上列出全部名字；名字长（可能被截）时也列
+export function stripTip(names: readonly string[]): string | undefined {
+  const long = names.slice(0, 2).some((n) => n.length > NAME_SHOWN);
+  return names.length >= 3 || long ? listText(names, "enum") : undefined;
+}
+
+/// 提示条里的名字最宽 200（`update-strip__name`）；超过约这么多个字符时可能被截，提示框里写全
+const NAME_SHOWN = 24;
+
+/// 提示条两颗键：只有 1 个时是单数 `只看这个` · `更新`（`更新` 与行上那颗键同名），否则 `只看这些` · `全部更新`
+export function stripKeys(count: number, onlyThese: boolean): { only: string; update: string } {
+  return {
+    only: onlyThese
+      ? t("market.update.showAll")
+      : count === 1
+        ? t("market.update.onlyThis")
+        : t("market.update.onlyThese"),
+    update: count === 1 ? t("market.update.action") : t("market.update.updateAll"),
+  };
+}
+
+/// `全部更新` 在等时原位的读数：`正在更新 3 / 18`；还没收到进度时只写 `正在更新`
+export function progressLabel(progress: UpdateProgress | null): string {
+  return progress && progress.total > 1
+    ? t("market.busy.updatingCount", { done: progress.done, total: progress.total })
+    : t("market.busy.updating");
+}
+
+/// 没更新成的按原因归并（先后按第一次出现）：同一个原因的几个名字写在一起
+function groupFailures(failures: readonly UpdateFailure[]): { names: string[]; reason: string }[] {
+  const groups: { names: string[]; reason: string }[] = [];
+  for (const f of failures) {
+    const g = groups.find((x) => x.reason === f.reason);
+    if (g) g.names.push(f.name);
+    else groups.push({ names: [f.name], reason: f.reason });
+  }
+  return groups;
+}
+
+/// 批量更新之后提示条换成的一句（#605 画板 2A）：`1 个 skill 没更新：web-access 压缩包里…`；
+/// 几种原因用「；」接：`3 个 skill 没更新：grilling、tdd 无法连接 GitHub…；web-access …`
+export function failureSentence(failures: readonly UpdateFailure[]): string {
+  const list = listText(
+    groupFailures(failures).map((g) =>
+      t("market.update.failedGroup", { names: listText(g.names, "enum"), reason: g.reason }),
+    ),
+    "semicolon",
+  );
+  return tn("market.update.failedStrip", failures.length, { list });
+}
+
+/// 停在那一句上出的提示框：一个原因一行 `grilling、tdd：原因`
+export function failureTip(failures: readonly UpdateFailure[]): string[] {
+  return groupFailures(failures).map((g) =>
+    t("market.toast.failedReason", { name: listText(g.names, "enum"), reason: g.reason }),
+  );
+}
+
+/// 抽屉末尾那一句：`上次没更新成：原因`
+export function lastFailedLine(reason: string): string {
+  return t("market.update.lastFailed", { reason });
+}
+
+/// 这一次的结果按位置 + 名字：成了的、没成的（老的 core 只给名字时按名字认，位置取自这次的目标）
+export function resultsOf(
+  outcome: InstallOutcome,
+  targets: readonly UpdateTarget[],
+): { updated: UpdateTarget[]; failures: UpdateFailure[] } {
+  if (outcome.updated !== undefined || outcome.failures !== undefined) {
+    return { updated: outcome.updated ?? [], failures: outcome.failures ?? [] };
+  }
+  const where = (name: string) => targets.find((tg) => tg.name === name)?.location ?? "";
+  return {
+    updated: outcome.installed.map((name) => ({ location: where(name), name })),
+    failures: Object.entries(outcome.failed).map(([name, reason]) => ({
+      location: where(name),
+      name,
+      reason,
+      retryable: false,
+    })),
+  };
 }
 
 /// 提示条出不出：core 说这一批没关掉（`stripVisible`），且当前位置里真有新版本
@@ -67,11 +193,10 @@ export function commitsUrl(repo: string, branch: string, path: string): string {
   return ["https://github.com", ...seg(repo), "commits", ...seg(branch), ...seg(path)].join("/");
 }
 
-/// 抽屉末行：`来自 anthropics/skills · 有新版本` + `更新` + `看改动 ↗`
-export function drawerLine(u: UpdateInfo): { from: string; text: string; url: string } {
+/// 抽屉末行：`有新版本` + `看改动 ↗`（来自哪个仓库在上一行 `来自 owner/repo ↗`，#692：来自只说一次）
+export function drawerLine(u: UpdateInfo): { text: string; url: string } {
   return {
-    from: t("market.update.from", { repo: u.repo }),
-    text: t("market.update.fromNew", { repo: u.repo }),
+    text: t("market.update.hasNew"),
     url: commitsUrl(u.repo, u.branch, u.path),
   };
 }
@@ -142,7 +267,7 @@ export function confirmModel(targets: readonly UpdateInfo[]): UpdateConfirmModel
   };
 }
 
-/// 更新之后右下那一窗（`Toast` 的参数）
+/// 更新之后底部居中那一窗（`Toast` 的参数）
 export interface UpdateToastModel {
   kind: "success" | "cannot" | "partial";
   /// 整句（目录键）：`{names}` 是名字，不止一个时是 `count` 的数量读数
@@ -157,10 +282,15 @@ export interface UpdateToastModel {
   undoable: boolean;
 }
 
-/// `✓ 已更新 2 个 skill` + `撤销`；单个 `✓ 已更新 pdf`；都没成 `⊘ pdf 更新失败 · 原因`；部分成 `! 已更新 1 ✓ · 1 ⊘ · docx：原因`
-export function updatedToast(outcome: InstallOutcome): UpdateToastModel {
-  const done = outcome.installed;
-  const failed = Object.entries(outcome.failed);
+/// `✓ 已更新 2 个 skill` + `撤销`；单个 `✓ 已更新 pdf`；都没成 `⊘ pdf 更新失败 · 原因`；部分成 `! 已更新 1 ✓ · 1 ⊘ · docx：原因`。
+/// `quiet`：原因另由提示条说（`全部更新` 之后，#605 画板 2A），纸窗只报数
+export function updatedToast(
+  outcome: InstallOutcome,
+  { quiet = false, targets = [] }: { quiet?: boolean; targets?: readonly UpdateTarget[] } = {},
+): UpdateToastModel {
+  const results = resultsOf(outcome, targets);
+  const done = results.updated.map((u) => u.name);
+  const failed = results.failures.map((f): [string, string] => [f.name, f.reason]);
   const who = (names: string[]) => (names.length === 1 ? { names } : { count: names.length });
   if (failed.length === 0) {
     return {
@@ -176,7 +306,7 @@ export function updatedToast(outcome: InstallOutcome): UpdateToastModel {
       kind: "cannot",
       sentence: "market.toast.updateCannot",
       ...who(failed.map(([n]) => n)),
-      reason: firstReason,
+      reason: quiet ? undefined : firstReason,
       undoable: false,
     };
   }
@@ -184,18 +314,19 @@ export function updatedToast(outcome: InstallOutcome): UpdateToastModel {
     kind: "partial",
     sentence: "market.toast.updatePartial",
     tally: { done: done.length, failed: failed.length },
-    reason: t("market.toast.failedReason", { name: firstName, reason: firstReason }),
+    reason: quiet
+      ? undefined
+      : t("market.toast.failedReason", { name: firstName, reason: firstReason }),
     undoable: outcome.undoId !== null,
   };
 }
 
-/// 更新成了的从列表里拿掉（按位置 + 名字，只拿这一次涉及的）；返回剩下的与拿掉的（撤销时放回）
+/// 更新成了的从列表里拿掉（按位置 + 名字）；返回剩下的与拿掉的（撤销时放回）
 export function afterUpdate(
   updates: readonly UpdateInfo[],
-  targets: readonly UpdateInfo[],
-  installed: readonly string[],
+  updated: readonly UpdateTarget[],
 ): { rest: UpdateInfo[]; removed: UpdateInfo[] } {
-  const done = new Set(targets.filter((tg) => installed.includes(tg.name)).map(updateKey));
+  const done = new Set(updated.map(updateKey));
   return {
     rest: updates.filter((u) => !done.has(updateKey(u))),
     removed: updates.filter((u) => done.has(updateKey(u))),
@@ -233,21 +364,18 @@ export function clockText(at: number, now: Date = new Date()): string {
   return t("market.clock.date", { date: shortDate(d.getTime(), now), time });
 }
 
-/// 设置 `Skills 和 MCP` 一节 `自动检查 skill 更新` 那一行的灰字（2026-10-06 并成一行）：
-/// `打开 Skills 页时检查，每 6 小时最多一次 · 上次：今天 12:21`。这一程查过且没有更新时接 `，没有更新`；
-/// 有更新不写数量（数量写在右端的 `看 N 个更新` 上）；`count` 为 null＝这一程还没拿到结果（只写时刻）；
-/// 从没查过写 `还没有检查过`
+/// 设置 `Skills 和 MCP` 一节 `自动检查 skill 更新` 那一行的灰字（2026-10-06 并成一行；#388 R18 两句短句，不用「 · 」串）：
+/// `打开 Skills 页时检查，每 6 小时最多一次。上次：今天 12:21`。这一程查过且没有更新时接 `，没有更新`；
+/// 有更新不写数量（数量写在右端的 `查看 N 个更新` 上）；`count` 为 null＝这一程还没拿到结果（只写时刻）；
+/// 从没查过写 `还没有检查过`。三种各是一个整句键（英文语序、句号与中文不同，不在代码里拼）
 export function autoCheckNote(
   checkedAt: number | null,
   count: number | null,
   now: Date = new Date(),
 ): string {
-  const when = t("settings.skillUpdates.autoNote");
-  if (checkedAt === null) return `${when} · ${t("market.update.neverChecked")}`;
+  if (checkedAt === null) return t("settings.skillUpdates.noteNever");
   const time = clockText(checkedAt, now);
-  const last =
-    count === 0
-      ? t("settings.skillUpdates.lastNone", { time })
-      : t("settings.skillUpdates.last", { time });
-  return `${when} · ${last}`;
+  return count === 0
+    ? t("settings.skillUpdates.noteNone", { time })
+    : t("settings.skillUpdates.note", { time });
 }

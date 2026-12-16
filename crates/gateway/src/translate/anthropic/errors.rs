@@ -164,11 +164,22 @@ pub fn map_upstream_error(
             format!("prompt is too long: {message}"),
         ),
         // 不回 401：免得 Claude Code 当成自己的登录失效
-        401 | 403 => AnthropicError::new(
+        401 => AnthropicError::new(
             403,
             "permission_error",
             sophia_core::t!(
                 "models.router.keyRejected",
+                gateway = gateway,
+                message = message
+            ),
+        )
+        .no_retry(),
+        // 403 多半是套餐不含这个模型或账号无权限：只说这个模型用不了，不说密钥被拒（#446）
+        403 => AnthropicError::new(
+            403,
+            "permission_error",
+            sophia_core::t!(
+                "models.router.modelForbidden",
                 gateway = gateway,
                 message = message
             ),

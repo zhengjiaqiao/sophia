@@ -1,4 +1,4 @@
-//! 从一个 agent 的配置里删掉 MCP 定义（DESIGN「MCP 格子只有两种：⦿ 有、○ 没有」「删除原件」）。
+//! 从一个 agent 的配置里删掉 MCP 定义（DESIGN「MCP 格子只有两种：● 有、○ 没有」「删除原件」）。
 //!
 //! MCP 没有链接：每一处都是一份独立的定义，删哪一份都只是从那个位置的配置里拿掉一段，
 //! 别的位置不受影响，所以不分原件副本，单格与批量都走 `prepare_original_removal`
@@ -23,9 +23,6 @@ use std::path::{Path, PathBuf};
 
 fn cannot_cut() -> String {
     crate::t!("mcp.report.cannotCut")
-}
-pub(super) fn weibo_message() -> String {
-    crate::t!("mcp.cell.weiboRemove", agent = "WeiboAP")
 }
 
 /// 要删的一项：从 `location_id` 这个位置的配置里删掉 `name`
@@ -103,7 +100,7 @@ fn cuttable(target: &McpLocation, here: &Parsed, name: &str) -> Result<(), Strin
     Ok(())
 }
 
-/// 只读：逐项判定能不能从那个位置删掉那一项（点 ⦿ 或选择行全有时按下、确认之后）。
+/// 只读：逐项判定能不能从那个位置删掉那一项（点 ● 或选择行全有时按下、确认之后）。
 /// 只删 `location_id` 那个位置里 `name` 的定义，别的位置里的同名定义不动；不需要来源可比。
 /// 同一作用域的同名项选了几次只删一次。计划交给 `execute_removal` 执行，撤销走 `undo_write`
 pub fn prepare_original_removal(
@@ -127,10 +124,6 @@ pub fn prepare_original_removal(
             refuse(crate::t!("mcp.source.locationGone"));
             continue;
         };
-        if location.harness_id == "weiboap" {
-            refuse(weibo_message());
-            continue;
-        }
         if !seen.insert((scope_key(location), item.name.clone())) {
             continue;
         }

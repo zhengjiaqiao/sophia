@@ -6,37 +6,43 @@
 ///
 /// 规则（DESIGN 表下那一段）：
 /// - 一次只出一条：整个应用同一时刻最多一条可见，几条同时有资格时按登记表顺序取第一条
-/// - `×` 关掉＝记看过；首次扫描两条互斥，关掉其中一条＝两条都记看过（用户不要引导）
-/// - 学会（做了它教的事）＝只记它自己，并收起；空库那条（加来源）例外，两条首次扫描都记
+/// - `×` 关掉＝记看过；学会（做了它教的事）＝也记看过，并收起
+/// - 表里一个 skill 都没有时不出首次扫描的提示：空表自己带 `前往发现`（#612）
 /// - 页面上已有灰面板 / 确认时让位（调用方传 `blocked`）：这次到访不再出，下次再出
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { api } from "./api.ts";
 import { listText, t, tn } from "./i18n.ts";
 
-export type HintId = "first-scan-skills" | "first-scan-empty" | "first-models" | "mcp-opencode";
+export type HintId = "first-scan-skills" | "first-models" | "mcp-opencode";
 
 /// 登记表顺序＝优先级：同时有资格时前面的先出
-export const HINT_ORDER: readonly HintId[] = [
-  "first-scan-skills",
-  "first-scan-empty",
-  "first-models",
-  "mcp-opencode",
-];
+export const HINT_ORDER: readonly HintId[] = ["first-scan-skills", "first-models", "mcp-opencode"];
+
+/// 退役的老 id（`seenHints` 里可能还存着）→ 读到它就当哪几条也看过。
+/// `first-scan-empty`（空库那条，#612 删）：那时关掉或学会一条，两条首次扫描一起记
+const RETIRED: Record<string, readonly HintId[]> = { "first-scan-empty": ["first-scan-skills"] };
+
+/// 看过表里读到的 id，换算成现役的：老 id 原样留着（不改 core 里存的），另补上它代表的那几条
+export function seenFromStored(ids: readonly string[]): Set<string> {
+  const seen = new Set(ids.filter((id) => id !== ""));
+  for (const id of ids) for (const now of RETIRED[id] ?? []) seen.add(now);
+  return seen;
+}
 
 /// 句子要用到的现场数据：这一轮读了哪些 agent 的目录、找到几个 skill
 export interface HintContext {
   /// 有目录、这一轮读过的 agent 名（`Claude Code`、`Codex`）
   agents: readonly string[];
-  /// 表里的 skill 数（＝列头 `名称 N`）
+  /// 表里的 skill 数：与列头 `名称 N`（没有筛选时）同一个 `skillCount`，孤链行（失效链接）不算（#421）
   skills: number;
   /// 这一轮查找过的文件夹（完整路径，主目录写 `~`）：首次扫描那条的悬停里列出
   folders?: readonly string[];
 }
 
-/// 句子里的 agent 名单：没有有目录的 agent 时句子改写「本机」，见 hints.firstScan.*Local
+/// 句子里的 agent 名单：没有有目录的 agent 时句子改写「本机」，见 hints.firstScan.skillsLocal
 const agentList = (agents: readonly string[]) => listText(agents, "enum");
 
-/// 今天的四条（DESIGN「新手提示条：今天的四条」）。**一行、只说结果**（2026-09-25 评审第二轮）：
+/// 今天的三条（DESIGN「新手提示条：今天的三条」）。**一行、只说结果**（2026-09-25 评审第二轮）：
 /// 首次扫描只说找到了什么（`在 Claude Code、Codex 中找到 12 个 skill`），不讲「读了 skill 目录」这种机制，
 /// 也不写「没有改动任何文件」这种用户没担心过的话（DESIGN「文案表达 › 说多少」，#274）；
 /// 查找过的文件夹留给要核对的人去悬停看（`firstScanHint`）。以后加新的，同一个组件、同一套规则，
@@ -46,55 +52,24 @@ export const HINTS: Record<HintId, (ctx: HintContext) => string> = {
     agents.length > 0
       ? tn("hints.firstScan.skillsWithAgents", skills, { agents: agentList(agents) })
       : tn("hints.firstScan.skillsLocal", skills),
-  "first-scan-empty": ({ agents }) =>
-    agents.length > 0
-      ? t("hints.firstScan.emptyWithAgents", { agents: agentList(agents) })
-      : t("hints.firstScan.emptyLocal"),
   "first-models": () => t("hints.firstModels"),
   "mcp-opencode": () => t("hints.mcpOpenCode"),
 };
 
-export type FirstScanId = "first-scan-skills" | "first-scan-empty";
-
 /// 首次扫描那一条提示条上的全部内容（DESIGN「新手提示条」，#274）
 export interface FirstScanHint {
-  id: FirstScanId;
-  /// 说明句：只说结果
+  /// 说明句：只说结果（`在 Claude Code、Codex 中找到 12 个 skill`）
   message: string;
   /// 悬停：小标 `已查找的文件夹` + 完整路径（第二层，给要核对的人）
   tip: { title: string; folders: readonly string[] };
-  /// 空库那条带一颗 `前往发现`（键上的字；切到「发现」页签）。有 skill 时没有键
-  discover: string | null;
 }
 
-/// 首次扫描该出哪一条、写什么：表里有 skill 时说找到几个，一个都没有时只说还没有，并给 `前往发现`——
-/// 下一步由键说，句子不再说「可以到发现里装一个」（DESIGN「文案表达 › 键已经说清的，句子不再说」）。
-/// 不给 `id` 时按 `skills` 选
-export function firstScanHint(
-  ctx: HintContext,
-  id: FirstScanId = ctx.skills > 0 ? "first-scan-skills" : "first-scan-empty",
-): FirstScanHint {
+/// 首次扫描那一条写什么。只在表里有 skill 时出；一个都没有时由空表说、空表带 `前往发现`（#612）
+export function firstScanHint(ctx: HintContext): FirstScanHint {
   return {
-    id,
-    message: HINTS[id](ctx),
+    message: HINTS["first-scan-skills"](ctx),
     tip: { title: t("hints.firstScan.searched"), folders: ctx.folders ?? [] },
-    discover: id === "first-scan-empty" ? t("skills.empty.goDiscover") : null,
   };
-}
-
-/// 首次扫描那两条互斥：关掉其中一条，两条都记看过
-const FIRST_SCAN: readonly HintId[] = ["first-scan-skills", "first-scan-empty"];
-
-/// 点 × 关掉这一条要记哪些 id
-export function dismissIds(id: HintId): HintId[] {
-  return FIRST_SCAN.includes(id) ? [...FIRST_SCAN] : [id];
-}
-
-/// 学会这一条要记哪些 id：只记它自己。例外是空库那条：它教的是加来源，加过来源两条首次扫描都记看过——
-/// `first-scan-skills` 说扫描找到了几个，刚加完来源再出就重复了角上的 `✓ 已添加`
-/// （2026-09-30 产品负责人真机；原来「教点格子那条还会出一次」）
-export function learnIds(id: HintId): HintId[] {
-  return id === "first-scan-empty" ? [...FIRST_SCAN] : [id];
 }
 
 /// 此刻该出哪一条：还没读到看过表时一条都不出；否则在「有资格」里按登记表顺序取第一条没看过的
@@ -185,7 +160,7 @@ export function createHintStore(persist: HintPersist): HintStore {
       if (!loading) {
         loading = persist.list().then(
           (ids) => {
-            loaded = new Set(ids.filter((id) => id !== ""));
+            loaded = seenFromStored(ids);
             emit();
           },
           (err) => {
@@ -204,8 +179,8 @@ export function createHintStore(persist: HintPersist): HintStore {
         if (claims.delete(token)) emit();
       };
     },
-    dismiss: (id) => mark(dismissIds(id)),
-    learn: (id) => mark(learnIds(id)),
+    dismiss: (id) => mark([id]),
+    learn: (id) => mark([id]),
   };
   return store;
 }

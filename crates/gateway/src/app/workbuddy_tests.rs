@@ -22,7 +22,7 @@ impl Fixture {
         }
         serde_json::from_str::<Vec<serde_json::Value>>(&text).unwrap()
     }
-    /// 装了 WorkBuddy、WorkBuddy 里已有一个用户模型；加一家 Kimi，启用两个模型，选进 WorkBuddy
+    /// 装了 WorkBuddy、WorkBuddy 里已有一个用户模型；加一家 Kimi，两个模型都选进 WorkBuddy
     fn workbuddy_ready(&self) -> (String, Vec<ModelRef>) {
         {
             let mut w = self.world.lock().unwrap();
@@ -105,8 +105,45 @@ fn enabling_writes_entries_pointing_at_the_router_after_the_users_own() {
     let view = f.workbuddy_view();
     assert!(view.installed && view.enabled);
     assert!(view.workbuddy.as_ref().unwrap().written);
-    assert_eq!(view.models.picked.len(), 2);
+    // 自带的 4 个固定在「已选」最前、算进去（spec 2026-10-08-models-rework R7），之后是选的 2 个
+    assert_eq!(view.models.picked.len(), 6);
+    assert!(view.models.picked[..4].iter().all(|p| p.fixed));
     assert!(f.app.quit_preview().workbuddy);
+}
+
+/// 列表写明支持思考强度的模型（`Model::reasoning`），新写的条目带 `supportsReasoning: true`；没写明的不多写这个字段。
+/// 用户在 WorkBuddy 里改过的勾（取消、新勾）之后再写也不动
+#[test]
+fn reasoning_models_get_the_checkbox_on_new_entries_and_the_users_edits_stay() {
+    let f = fixture();
+    f.workbuddy_ready();
+    // 列表（获取模型时）说了 kimi-k2.6 支持思考强度
+    f.world.lock().unwrap().models.providers[0].models[0]
+        .model
+        .reasoning = true;
+    f.app.enable_workbuddy().unwrap();
+    let entries = f.models_entries();
+    assert_eq!(entries[1]["supportsReasoning"], true);
+    assert!(entries[2].get("supportsReasoning").is_none());
+
+    // 用户在 WorkBuddy 里把 kimi-k2.6 的勾去掉、给 kimi-for-coding 勾上
+    let edited = f
+        .read_models_json()
+        .replace(
+            "\"supportsReasoning\": true",
+            "\"supportsReasoning\": false",
+        )
+        .replacen(
+            "\"supportsImages\": true\n  }",
+            "\"supportsImages\": true,\n    \"supportsReasoning\": true\n  }",
+            1,
+        );
+    assert_ne!(edited, f.read_models_json());
+    std::fs::write(f.models_json(), &edited).unwrap();
+    f.app.enable_workbuddy().unwrap();
+    let entries = f.models_entries();
+    assert_eq!(entries[1]["supportsReasoning"], false);
+    assert_eq!(entries[2]["supportsReasoning"], true);
 }
 
 /// 菜单里只出模型名（走查 2026-10-07 第 9 条）：WorkBuddy 把名字与 id 不同的自定义模型显示成「名字:id」，
@@ -185,7 +222,7 @@ fn picks_follow_while_on_and_the_last_unpick_turns_it_off() {
         ids(&f.models_entries()),
         ["my-glm", "kimi-for-coding", "kimi-k2.6"]
     );
-    // 恢复默认顺序（按启用先后）、排序（#265）：Sophia 的条目当场按新顺序重写
+    // 恢复默认顺序（按提供商名单与列表顺序）、排序（#265）：Sophia 的条目当场按新顺序重写
     f.app.restore_order(Agent::WorkBuddy).unwrap();
     assert_eq!(
         ids(&f.models_entries()),
@@ -243,8 +280,8 @@ fn the_users_changes_survive_rewrites_and_turning_off_leaves_their_entries() {
     f.app.restore_workbuddy().unwrap();
     assert_eq!(ids(&f.models_entries()), ["my-glm"]);
     assert!(!f.workbuddy_view().enabled);
-    // 「已选」留着，再打开就回来
-    assert_eq!(f.workbuddy_view().models.picked.len(), 3);
+    // 「已选」留着，再打开就回来（自带的 4 个也算在内）
+    assert_eq!(f.workbuddy_view().models.picked.len(), 3 + 4);
     let _ = refs;
 }
 
@@ -272,6 +309,45 @@ fn quitting_takes_the_entries_out_and_opening_puts_them_back() {
 
     f.app.exit_sync();
     assert_eq!(f.read_models_json(), USER_FILE);
+}
+
+/// 用户自己写着空的 `"models": []`（#448，验收 U08-06）：打开再关掉、退出再打开 Sophia，都逐字节回到原样，
+/// 这个成员不是 Sophia 补的，不切
+#[test]
+fn the_users_own_empty_models_member_survives_turning_off_and_quitting() {
+    let f = fixture();
+    f.workbuddy_ready();
+    let before = "{\"models\": []}";
+    std::fs::write(f.models_json(), before).unwrap();
+
+    f.app.enable_workbuddy().unwrap();
+    assert!(f.workbuddy_view().workbuddy.as_ref().unwrap().written);
+    f.app.restore_workbuddy().unwrap();
+    assert_eq!(f.read_models_json(), before);
+
+    f.app.enable_workbuddy().unwrap();
+    let failures = f.app.detach_for_quit(|| (), |_| {});
+    assert!(failures.is_empty(), "{failures:?}");
+    assert_eq!(f.read_models_json(), before);
+    let report = f.app.attach();
+    assert!(report.errors.is_empty(), "{report:?}");
+    assert!(f.workbuddy_view().workbuddy.as_ref().unwrap().written);
+    f.app.exit_sync();
+    assert_eq!(f.read_models_json(), before);
+}
+
+/// 原来没有 `models` 的对象：Sophia 补上的成员，关掉时一并拿掉
+#[test]
+fn a_models_member_sophia_added_goes_away_when_turned_off() {
+    let f = fixture();
+    f.workbuddy_ready();
+    let before = "{\n  \"qaSentinel\": {\"keep\": true}\n}\n";
+    std::fs::write(f.models_json(), before).unwrap();
+
+    f.app.enable_workbuddy().unwrap();
+    assert!(f.read_models_json().contains("\"models\""));
+    f.app.restore_workbuddy().unwrap();
+    assert_eq!(f.read_models_json(), before);
 }
 
 /// 上次崩溃留下了条目、之后又关掉了：打开 Sophia 时把留下的拿掉，不起路由
@@ -365,4 +441,42 @@ fn the_view_tells_when_the_users_allow_list_hides_sophias_models() {
         .contains("\"availableModels\": [\"my-glm\"]"));
     std::fs::write(f.models_json(), "[]\n").unwrap();
     assert!(!hidden(&f));
+}
+
+/// #447 U08-05：models.json 读不懂时分两层——主句说哪份文件（家目录写成 `~`）、未改动，读不懂在哪一处进详情；
+/// 状态里同样分开：`file_issue` 是那一句，`file_issue_detail` 是原文
+#[test]
+fn an_unreadable_models_file_keeps_the_json_error_out_of_the_sentence() {
+    let f = fixture();
+    f.workbuddy_ready();
+    std::fs::write(f.models_json(), "{\"models\": [\n").unwrap();
+    let syntax = sophia_core::t!("models.jsonEdit.syntax");
+    let shown = sophia_core::redact::redact(&f.models_json().display().to_string());
+
+    let error = f.app.enable_workbuddy().unwrap_err();
+    assert_eq!(
+        error.message,
+        sophia_core::t!("models.workbuddy.fileInvalid", path = &shown)
+    );
+    assert!(!error.message.contains(&syntax), "{}", error.message);
+    assert_eq!(error.detail, Some(format!("{shown}: {syntax}")));
+
+    let view = f.workbuddy_view();
+    let extra = view.workbuddy.as_ref().unwrap();
+    assert_eq!(extra.file_issue, error.message);
+    assert_eq!(extra.file_issue_detail, format!("{shown}: {syntax}"));
+    assert_eq!(view.conflict, error.message);
+}
+
+/// #447 U07-10：路由清单所在的文件夹建不出来：主句「写入 <清单> 失败」，系统原文不进主句
+#[test]
+fn a_routing_folder_that_cannot_be_made_keeps_the_raw_text_in_the_detail() {
+    let f = fixture();
+    f.workbuddy_ready();
+    let data = f.root.join("data");
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(data.join("gateway"), "not a folder").unwrap();
+    let error = f.app.enable_workbuddy().unwrap_err();
+    assert!(!error.message.contains("os error"), "{error:?}");
+    assert!(!error.message.contains("File exists"), "{error:?}");
 }

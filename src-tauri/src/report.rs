@@ -2,10 +2,11 @@
 //! 每日上报、把 Sophia 自身的错误与崩溃事件逐条上传（R8）、设置页那个开关的命令。计数、事件与「该不该发」的规则在
 //! `sophia_core::report`，这里只接线和发请求。
 //!
-//! 整个模块只编进公开版（`lib.rs` 里 `#[cfg(not(feature = "weiboap"))]`）：内部版没有上报代码，也没有地址。
 //! 接收服务的地址：正式版只认编译期注入的 `SOPHIA_REPORT_URL`（发版流水线给，`build.rs` 盯着它重编）；
-//! 调试版不认编译期的、只认运行时的同名环境变量（本机对 `wrangler dev` 验证用）。都没有、或 `DO_NOT_TRACK=1`，
-//! 这个模块什么都不做（R9：开发版、自己编译的版本天然不发）。发不出去只记一条日志，不打扰用户。
+//! 调试版先认运行时的同名环境变量（本机对 `wrangler dev` 验证用），没有再认编译期的 `SOPHIA_TEST_REPORT_URL`
+//! （测试用的接收服务，与线上分库；只有 Makefile 在维护者本机读到 `~/.config/sophia/test-report-url` 时才注入，
+//! 公开仓库自己编译的拿不到）。都没有、或 `DO_NOT_TRACK=1`，这个模块什么都不做（R9：自己编译的版本天然不发）。
+//! 发不出去只记一条日志，不打扰用户。
 use crate::AppState;
 use serde::Serialize;
 use sophia_core::report::{
@@ -30,11 +31,16 @@ static VERSION: OnceLock<String> = OnceLock::new();
 /// 开关一动就叫醒正在等响应的那一次发送，放弃它（Codex 复审 3）
 static CANCEL: Notify = Notify::const_new();
 
-/// 接收服务的基址：正式版只认编译期注入的，调试版只认运行时的环境变量（开发者自己指向测试服务）。反馈（`feedback.rs`）同用
+/// 接收服务的基址：正式版只认编译期注入的线上地址；调试版先认运行时的环境变量，再认编译期注入的测试地址
+/// （线上一个、测试一个，测试数据不进线上统计）。反馈（`feedback.rs`）同用
 pub(crate) fn base_url() -> Option<String> {
     #[cfg(debug_assertions)]
     {
-        std::env::var("SOPHIA_REPORT_URL").ok()
+        std::env::var("SOPHIA_REPORT_URL").ok().or_else(|| {
+            option_env!("SOPHIA_TEST_REPORT_URL")
+                .filter(|url| !url.is_empty())
+                .map(str::to_owned)
+        })
     }
     #[cfg(not(debug_assertions))]
     {
@@ -446,11 +452,12 @@ mod tests {
         assert!(report::day_number(&today()).is_some(), "{}", today());
     }
 
-    /// 调试版只认运行时的环境变量：测试进程里没设，就不上报
+    /// 调试版：运行时与编译期的地址都没有（公开仓库自己编译的），就不上报
     #[cfg(debug_assertions)]
     #[test]
-    fn debug_build_without_runtime_url_is_inert() {
-        if std::env::var_os("SOPHIA_REPORT_URL").is_none() {
+    fn debug_build_without_any_url_is_inert() {
+        let compiled = option_env!("SOPHIA_TEST_REPORT_URL").filter(|url| !url.is_empty());
+        if std::env::var_os("SOPHIA_REPORT_URL").is_none() && compiled.is_none() {
             assert_eq!(endpoint(), None);
         }
     }

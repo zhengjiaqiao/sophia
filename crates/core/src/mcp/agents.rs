@@ -297,7 +297,7 @@ pub(super) fn same_writing(a: &str, b: &str) -> bool {
     a == b || matches!((agent(a), agent(b)), (Some(x), Some(y)) if x.dialect == y.dialect)
 }
 
-/// 这家认得的传输；表外的（WeiboAP、测试里的位置）按升级前的 stdio / http
+/// 这家认得的传输；表外的（测试里的位置）按升级前的 stdio / http
 fn transports(harness_id: &str) -> &'static [&'static str] {
     agent(harness_id).map_or(STDIO_HTTP, |agent| agent.transports)
 }

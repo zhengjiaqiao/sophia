@@ -11,75 +11,59 @@
   line-height: var(--leading-caption);
 }
 
-.mcp-confirm-more,
-.mcp-confirm-note {
+.mcp-confirm-more {
   color: var(--ink-mute);
 }
 
+/* 确认框里的说明一句：14 ink-faint（说明，#313 R1） */
 .mcp-confirm-note {
   margin-top: var(--space-xs);
+  color: var(--ink-faint);
   font-size: var(--size-caption);
   line-height: var(--leading-caption);
 }
 
-/* 修改生效范围的确认框（McpScopeDialog）：几块之间 16（确认框比安装页紧），后果灰字一句一行 */
-.mcp-scope .install-block {
-  margin-top: var(--space-md);
-}
-
-/* 第一块紧跟标题（标题与正文的间距由确认框给） */
-.mcp-scope > .install-block:first-child {
-  margin-top: 0;
-}
-
-/* 写进哪些 agent：行首一句 + 目标框（同自动同步页），框里是会写过去的 agent 的图标 */
-.mcp-scope__agents {
-  display: flex;
+/* 修改生效范围确认框里 MCP 独有的（两页共用的在 ScopeDialog.css）*/
+/* 钥匙键（#495、#577）：git 仓库项目里含像 API Key 的值的行名称后一枚，14 图标、ink-mute，20 见方的键，悬停与浮层开着时
+   surface 底、ink。名称格「不放键」的例外（DESIGN「名称列」）；放在常显键的位置（Matrix `alwaysAction`） */
+.mcp-commitkey {
+  display: inline-flex;
   align-items: center;
-  gap: var(--space-sm);
-  margin-top: var(--space-md);
-  font-size: var(--size-caption);
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-mark);
+  background: transparent;
+  color: var(--ink-mute);
+  cursor: default;
+  transition:
+    background-color var(--motion-fast) var(--ease-mech),
+    color var(--motion-fast) var(--ease-mech);
+}
+
+.mcp-commitkey:hover,
+.mcp-commitkey[aria-expanded="true"] {
+  background: var(--surface);
+  color: var(--ink);
+}
+
+.mcp-commitkey:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* 浮层里单选项的图标（对齐名字那一行由 MenuItem `iconTop` 给）：没选的 ink-mute、选中的 ink、禁用的 ink-faint */
+.mcp-commit__icon {
+  display: inline-flex;
   color: var(--ink-mute);
 }
 
-.mcp-scope__cons {
-  margin-top: var(--space-md);
-  font-size: var(--size-caption);
-  line-height: var(--leading-caption);
-  color: var(--ink-mute);
+[aria-checked="true"] .mcp-commit__icon {
+  color: var(--ink);
 }
 
-.mcp-scope__cons p {
-  margin: 0;
-}
-
-/* 密钥提醒（S19）：后果那几句（13）下面的附加选项 `同时加进 .gitignore`，勾选行小档、行宽随内容
-   （「保留这份」确认框里紧挨 15 号正文，用默认档）；底比文字左沿外扩 8，往左让出，框与上面的文字同一左沿（同安装页 `.install-keyhint`） */
-.mcp-scope__keyhint {
-  margin-top: var(--space-sm);
-  margin-left: calc(-1 * var(--space-xs));
-}
-
-/* 目标文件已被跟踪：勾选的位置换成一句灰字（Note 13 ink-mute），与上面的后果那几句同一左沿 */
-.mcp-scope__keynote {
-  margin-top: var(--space-sm);
-}
-
-/* 只在这些项目：项目勾选行两列，缩进到单选行的名字下（单选圈 14 + 10）；选「所有项目」时变淡、不可勾 */
-.mcp-scope__projects {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  column-gap: var(--space-sm);
-  margin-left: var(--space-xl);
-}
-
-.mcp-scope__projects.is-off {
-  opacity: 0.45;
-  pointer-events: none;
-}
-
-.mcp-scope__more {
-  display: flex;
-  align-items: center;
-  padding-left: var(--space-xs);
+:disabled .mcp-commit__icon {
+  color: var(--ink-faint);
 }

@@ -35,7 +35,7 @@ test("深色块存在，重定义了浅色的每一个颜色 token 与每一档�
   assert.ok(darkStart > 0, "tokens.css 里要有 @media (prefers-color-scheme: dark)");
   const l = colors(light);
   const d = colors(dark);
-  assert.equal(l.size, 14);
+  assert.equal(l.size, 23); // V4 的 14 个 + 语义色 bad / new / ok + 状态小脸 mood-*（五档底色与五官，#628）
   assert.deepEqual([...d.keys()].sort(), [...l.keys()].sort());
   assert.deepEqual([...shadows(dark)].sort(), [...shadows(light)].sort());
 });
@@ -55,8 +55,18 @@ test("两套外观达到同一组对比度下限（正文 ≥ 7、次要与计�
       assert.ok(at("ink-faint", bg) >= 4.5, `${name} ink-faint / ${bg}`);
     assert.ok(at("face", "ink") >= 7, `${name} 提示框 face / ink`);
     assert.ok(at("accent", "face") >= 3, `${name} accent / face`);
+    // 语义色红只上记号（! 的环与字形）：非文字图形 ≥ 3
+    assert.ok(at("bad", "face") >= 3, `${name} bad / face`);
     // 勾选框的环是 ink-faint：非文字控件边 ≥ 3
     assert.ok(at("ink-faint", "paper") >= 3, `${name} 勾选框环`);
+    // 用量条：条 gauge-fill（ink-faint）对凹槽 gauge-groove（row-line）≥ 3（DESIGN「用量 › 用量条」，2026-10-09）
+    assert.ok(at("ink-faint", "row-line") >= 3, `${name} 用量条 / 凹槽`);
+    // 状态小脸：五官对五档底色 ≥ 4.5；深色里小脸都暗过 ink，不是页面上最亮的东西
+    for (const mood of ["mood-full", "mood-plenty", "mood-half", "mood-low", "mood-last"]) {
+      assert.ok(at("mood-ink", mood) >= 4.5, `${name} mood-ink / ${mood}`);
+      if (name === "深色")
+        assert.ok(lum(c.get(mood)!) < lum(c.get("ink")!), `深色 ${mood} 亮过 ink`);
+    }
   }
 });
 
@@ -64,13 +74,40 @@ test("根上声明 color-scheme: light dark：原生控件、滚动条、系统�
   assert.match(light, /:root \{[^}]*color-scheme: light dark;/);
 });
 
-test("空态插图在深色外观里描一圈轮廓光（--cat-rim），不反相", () => {
+test("空态插图在深色外观里换深色版：仍是黑猫、不反相，文件夹不是白块（#472）", async () => {
+  const { render } = await import("./ui-render.ts");
+  const { Empty } = await import("../src/ui/Empty.tsx");
+  for (const [art, file] of [
+    ["scanning", "empty-scanning"],
+    ["noDirs", "empty-no-dirs"],
+    ["emptyFolder", "empty-folder"],
+    ["noProviders", "empty-providers"],
+  ] as const) {
+    const html = render(Empty, { description: "x", art });
+    // 两张都画（不用 <picture>：WebKit 里切外观时 source 不一定重选），CSS 媒体查询切显隐
+    assert.match(
+      html,
+      new RegExp(
+        `<img class="ss-empty__art ss-empty__art--${art} ss-empty__art--light" src="${file}\\.png"[^>]*/><img class="ss-empty__art ss-empty__art--${art} ss-empty__art--dark" src="${file}-dark\\.png"`,
+      ),
+    );
+    assert.doesNotMatch(html, /<picture|<source/);
+  }
+  // 浅色时深色版藏着；深色外观（只认 prefers-color-scheme，同 tokens.css）换过来，切外观当场换
   const ui = readFileSync(new URL("../src/ui/ui.css", import.meta.url), "utf8");
-  const at = ui.indexOf("@media (prefers-color-scheme: dark) {\n  .ss-empty__art {");
-  assert.ok(at > 0, "ui.css 里要有深色外观下的空态插图规则");
-  const rule = ui.slice(at, ui.indexOf("}\n}", at));
-  assert.equal(rule.match(/drop-shadow\([^)]*var\(--cat-rim\)\)/g)?.length, 4);
-  assert.doesNotMatch(rule, /invert/);
+  assert.match(ui, /\n\.ss-empty__art--dark \{\s*display: none;\s*\}/);
+  assert.match(
+    ui,
+    /@media \(prefers-color-scheme: dark\) \{\s*\.ss-empty__art--light \{\s*display: none;\s*\}\s*\.ss-empty__art--dark \{\s*display: block;\s*\}\s*\}/,
+  );
+  // 轮廓光画在深色版的图里（只描猫），整张图不再描 drop-shadow，也不反相
+  assert.doesNotMatch(ui, /\.ss-empty__art \{[^}]*(filter|invert)/);
+  // 深色版由 scripts/empty-art-dark.py 从浅色版换色得到：四张都在、与浅色版不同
+  for (const file of ["empty-scanning", "empty-no-dirs", "empty-folder", "empty-providers"]) {
+    const light = readFileSync(new URL(`../src/assets/${file}.png`, import.meta.url));
+    const dark = readFileSync(new URL(`../src/assets/${file}-dark.png`, import.meta.url));
+    assert.notDeepEqual(dark, light, file);
+  }
 });
 
 /// 深色开关（2026-09-30 真机「开关很难看清」，设计稿第 8 组 A）：滑块提亮到 ctl-edge，槽外一圈 1px 亮环；

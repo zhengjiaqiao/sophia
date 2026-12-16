@@ -3,7 +3,10 @@
 /// - 目的地是侧栏选中的那一项（全栏只有一项）；
 /// - 位置是 SKILLS / MCP 筛选行 `位置` 胶囊的状态，**两页各记各的**（2026-09-27 产品负责人：「skill 和 mcp 的筛选项，现在是绑定的」——
 ///   两页关心的东西不同，在 SKILLS 看某个项目不该把 MCP 也带过去），到模型页、设置时也记着；
-/// - 面（`我的 ｜ 发现`）两页各记各的：切到别的页再回来，停在上次那一面。
+/// - 面（`我的 ｜ 发现`）只属于此刻这一页、这一趟（#684）：`我的` 是常驻的管理台，`发现` 是一趟出门——
+///   从外面（别的侧栏页、应用菜单与快捷键、托盘、应用打开时）进 SKILLS / MCP 一律落在 `我的`，
+///   停在 `发现` 时再点一次侧栏里已选中的那一项也回 `我的`；面不存盘；
+/// - 筛选行末位记住的项目（#671）两页各记各的，重开应用还在。
 /// 纯逻辑，不碰 api、不产 JSX，tests/shell-nav.test.ts 直接测。
 
 export type Destination = "skills" | "mcp" | "models" | "usage" | "settings";
@@ -23,8 +26,10 @@ export interface Nav {
   destination: Destination;
   /// 两页各停在哪个位置
   location: Record<ScopedDestination, Location>;
-  /// 两页各停在哪一面
-  face: Record<ScopedDestination, Face>;
+  /// 此刻这一页停在哪一面（#684：只有当前目的地是 SKILLS / MCP 时才可能是 `发现`，换目的地就回 `我的`；不存盘）
+  face: Face;
+  /// 两页筛选行的末位各记住哪个项目（#671）；null＝没记（写 `更多`）
+  slot: Record<ScopedDestination, ProjectKey | null>;
 }
 
 /// 用户级的域 key（界面上叫「用户级」，数据里仍是 `global`）
@@ -35,13 +40,13 @@ const PROJECT_PREFIX = "project:";
 export const DEFAULT_NAV: Nav = {
   destination: "skills",
   location: { skills: "all", mcp: "all" },
-  face: { skills: "mine", mcp: "mine" },
+  face: "mine",
+  slot: { skills: null, mcp: null },
 };
 
 const both = (l: Location): Record<ScopedDestination, Location> => ({ skills: l, mcp: l });
 
 const DESTINATIONS: ReadonlyArray<Destination> = ["skills", "mcp", "models", "usage", "settings"];
-const FACES: ReadonlyArray<Face> = ["mine", "discover"];
 
 export const isProjectKey = (v: unknown): v is ProjectKey =>
   typeof v === "string" && v.startsWith(PROJECT_PREFIX) && v.length > PROJECT_PREFIX.length;
@@ -76,7 +81,8 @@ export function migrateScope(scope: unknown): Location {
   return "all";
 }
 
-/// 存着的那一份认不认得：逐项取认得的，认不得的回到默认。旧形状（带 `scope`、没有 `location`）按 R3 换算
+/// 存着的那一份认不认得：逐项取认得的，认不得的回到默认。旧形状（带 `scope`、没有 `location`）按 R3 换算。
+/// 旧记录里的 `face`（#684 之前两页各记一面）不读：应用打开时一律落在 `我的`
 export function parseNav(raw: string | null): Nav {
   const o = parseObject(raw);
   if (!o) return DEFAULT_NAV;
@@ -95,13 +101,21 @@ export function parseNav(raw: string | null): Nav {
       : "scope" in o
         ? both(migrateScope(o.scope))
         : DEFAULT_NAV.location;
-  const f = asObject(o.face) ?? {};
-  const faceOfPage = (page: ScopedDestination): Face =>
-    FACES.includes(f[page] as Face) ? (f[page] as Face) : "mine";
-  return { destination, location, face: { skills: faceOfPage("skills"), mcp: faceOfPage("mcp") } };
+  // 末位记住的项目（#671）：升级前的记录没有这一项，两页都是没记
+  const so = asObject(o.slot) ?? {};
+  const slotOfPage = (page: ScopedDestination): ProjectKey | null =>
+    isProjectKey(so[page]) ? so[page] : null;
+  return {
+    destination,
+    location,
+    face: "mine",
+    slot: { skills: slotOfPage("skills"), mcp: slotOfPage("mcp") },
+  };
 }
 
-export const serializeNav = (n: Nav): string => JSON.stringify(n);
+/// 面不存盘（#684）：`发现` 不跨启动记住
+export const serializeNav = (n: Nav): string =>
+  JSON.stringify({ destination: n.destination, location: n.location, slot: n.slot });
 
 /// 升级前的落点（`sophia.shell.place`：`{view, locationKey, tab, agentId}`）换算成新的：
 /// 旧「全局」→ 用户级；旧某个项目 → 这个项目；旧 Codex 页 → 模型页；读不懂 → 默认。
@@ -123,7 +137,7 @@ export function migrateFromPlace(raw: string | null): Nav | null {
   return { ...DEFAULT_NAV, destination, location: both(location) };
 }
 
-/// 记着的东西还在不在：选中的项目没了 → `全部`；模型页、用量页不存在（非 macOS）→ SKILLS。
+/// 记着的东西还在不在：选中的项目没了 → `全部`；末位记住的项目没了（取消勾选、文件夹没了）→ 忘掉，末位回到 `更多`（#671）；模型页、用量页不存在（非 macOS）→ SKILLS。
 /// `projects` / `modelsAvailable` / `usageAvailable` 为 null 表示还没读回来——没读回来之前不改，
 /// 免得把还没扫到的项目当成不在了
 export function resolveNav(
@@ -144,12 +158,22 @@ export function resolveNav(
         },
       };
     }
+    const lost = (k: ProjectKey | null) => k !== null && !projects.includes(k);
+    if (lost(next.slot.skills) || lost(next.slot.mcp)) {
+      next = {
+        ...next,
+        slot: {
+          skills: lost(next.slot.skills) ? null : next.slot.skills,
+          mcp: lost(next.slot.mcp) ? null : next.slot.mcp,
+        },
+      };
+    }
   }
   if (modelsAvailable === false && next.destination === "models") {
-    next = { ...next, destination: "skills" };
+    next = goDestination(next, "skills");
   }
   if (usageAvailable === false && next.destination === "usage") {
-    next = { ...next, destination: "skills" };
+    next = goDestination(next, "skills");
   }
   return next;
 }
@@ -162,32 +186,52 @@ export function locationsOf(location: Location, projects: ReadonlyArray<string>)
 }
 
 /// 这一页此刻停在哪一面；模型页、设置没有面，算 `我的`
-export const faceOf = (n: Nav): Face =>
-  isScopedDestination(n.destination) ? n.face[n.destination] : "mine";
+export const faceOf = (n: Nav): Face => (isScopedDestination(n.destination) ? n.face : "mine");
 
-export const goDestination = (n: Nav, destination: Destination): Nav => ({ ...n, destination });
+/// 换目的地（侧栏、应用菜单与快捷键、托盘都走这里，#684）：到别的目的地一律落在 `我的`（`发现` 不跨页记住）；
+/// 再点一次此刻这一页：停在 `发现` 时回 `我的`（同 iOS 再点当前页签回到根），停在 `我的` 时原样返回同一个对象
+export function goDestination(n: Nav, destination: Destination): Nav {
+  if (destination !== n.destination) return { ...n, destination, face: "mine" };
+  return n.face === "mine" ? n : { ...n, face: "mine" };
+}
 
 /// 这一页此刻的位置；模型页、设置没有位置，取 SKILLS 的（不会用来出表）
 export const locationOf = (n: Nav): Location =>
   n.location[isScopedDestination(n.destination) ? n.destination : "skills"];
 
-/// 点 `位置` 胶囊（或「更多」列表里的一项）：只改当前这一页的位置；不在 SKILLS / MCP 原样返回
+/// 点 `生效范围` 胶囊（或末位、⌘P 单子里的一项）：只改当前这一页的位置；不在 SKILLS / MCP 原样返回
 export function goLocation(n: Nav, location: Location): Nav {
   if (!isScopedDestination(n.destination) || n.location[n.destination] === location) return n;
   return { ...n, location: { ...n.location, [n.destination]: location } };
 }
 
-/// 切 `我的 ｜ 发现`：只改当前这一页的那一面；已经在那一面（或不在 SKILLS / MCP）原样返回同一个对象
-export function goFace(n: Nav, face: Face): Nav {
-  if (!isScopedDestination(n.destination) || n.face[n.destination] === face) return n;
-  return { ...n, face: { ...n.face, [n.destination]: face } };
+/// 这一页筛选行的末位记住的项目（#671）；模型页、设置取 SKILLS 的（不会用来出表）
+export const slotOf = (n: Nav): ProjectKey | null =>
+  n.slot[isScopedDestination(n.destination) ? n.destination : "skills"];
+
+/// 记下这一页末位的项目（筛选行发现选中的项目收在末位时报上来）：只改当前这一页；没变或不在 SKILLS / MCP 原样返回同一个对象
+export function goSlot(n: Nav, slot: ProjectKey | null): Nav {
+  if (!isScopedDestination(n.destination) || n.slot[n.destination] === slot) return n;
+  return { ...n, slot: { ...n.slot, [n.destination]: slot } };
 }
 
-/// 装完提示里的「去处理」（issue #111）：到 SKILLS 的 `我的`，位置换成看得见那一行的——当前位置已经包含它
+/// 切 `我的 ｜ 发现`：只改当前这一页的那一面；已经在那一面（或不在 SKILLS / MCP）原样返回同一个对象
+export function goFace(n: Nav, face: Face): Nav {
+  if (!isScopedDestination(n.destination) || n.face === face) return n;
+  return { ...n, face };
+}
+
+/// 装完提示里的「去处理」（issue #111）、`我的` 推入的「从链接 / 配置安装」装完跳到那一行（#624）：
+/// 到这一页（默认 SKILLS）的 `我的`，位置换成看得见那一行的——当前位置已经包含它
 /// （`全部` 里的这个项目、用户级本身）就不动，不然换到那一行自己的位置（用户级 → `用户级`，项目 → 这个项目）。
-/// MCP 页的位置与面不动
-export function goRow(n: Nav, domainKey: string, projects: ReadonlyArray<string>): Nav {
-  const current = n.location.skills;
+/// 另一页的位置不动
+export function goRow(
+  n: Nav,
+  domainKey: string,
+  projects: ReadonlyArray<string>,
+  destination: "skills" | "mcp" = "skills",
+): Nav {
+  const current = n.location[destination];
   const location: Location = locationsOf(current, projects).includes(domainKey)
     ? current
     : domainKey === GLOBAL_KEY
@@ -197,9 +241,9 @@ export function goRow(n: Nav, domainKey: string, projects: ReadonlyArray<string>
         : current;
   return {
     ...n,
-    destination: "skills",
-    location: { ...n.location, skills: location },
-    face: { ...n.face, skills: "mine" },
+    destination,
+    location: { ...n.location, [destination]: location },
+    face: "mine",
   };
 }
 

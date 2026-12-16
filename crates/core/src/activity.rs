@@ -1,11 +1,11 @@
-//! 侧栏排序用的项目时间：最近活跃、最近创建。只读文件元数据，每个目录只看一层，不递归
+//! 项目筛选片与「更多」浮层排序用的项目时间：最近活跃。只读文件元数据，每个目录只看一层，不递归
 use crate::fs::{normalize, real_path};
 use crate::models::Harness;
 use serde::Serialize;
 use std::path::{Component, Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// 一个项目的两种时间，毫秒时间戳；取不到时为 None
+/// 一个项目的时间，毫秒时间戳；取不到时为 None（#665 起只排最近活跃：创建也算活跃，不再给「最近创建」）
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectTimes {
@@ -13,8 +13,6 @@ pub struct ProjectTimes {
     /// 最近一次有 agent 在这个项目里干活：Claude Code 会话记录与项目里各 agent 目录取较晚的；
     /// 都没有时用项目文件夹本身的修改时间
     pub last_active: Option<u64>,
-    /// 项目文件夹的创建时间；取不到时用加入 Sophia 的时间，再没有用文件夹修改时间
-    pub created: Option<u64>,
 }
 
 /// Claude Code 目录名的长度上限：超过时它截到这么长，后面接 `-` 和整条路径的哈希
@@ -121,17 +119,15 @@ fn newest_in(dir: &Path) -> Option<SystemTime> {
     own.into_iter().chain(children).max()
 }
 
-/// 算一个项目的两种时间。`claude_projects` 是 Claude Code 的会话目录（`~/.claude/projects`），
-/// `agent_dirs` 见 `agent_dir_names`，`added_at` 是它加入 Sophia 的时间（毫秒，没记录为 None）
+/// 算一个项目的最近活跃时间。`claude_projects` 是 Claude Code 的会话目录（`~/.claude/projects`），
+/// `agent_dirs` 见 `agent_dir_names`
 pub fn project_times(
     project: &Path,
     claude_projects: &Path,
     agent_dirs: &[String],
-    added_at: Option<u64>,
 ) -> ProjectTimes {
-    let folder = std::fs::metadata(project).ok();
-    let folder_modified = folder
-        .as_ref()
+    let folder_modified = std::fs::metadata(project)
+        .ok()
         .and_then(|m| m.modified().ok())
         .and_then(millis);
     let sessions = claude_session_dirs(claude_projects, project)
@@ -143,16 +139,9 @@ pub fn project_times(
         .filter_map(|name| newest_in(&project.join(name)))
         .max();
     let last_active = sessions.max(agents).and_then(millis).or(folder_modified);
-    let created = folder
-        .as_ref()
-        .and_then(|m| m.created().ok())
-        .and_then(millis)
-        .or(added_at)
-        .or(folder_modified);
     ProjectTimes {
         path: project.to_path_buf(),
         last_active,
-        created,
     }
 }
 
@@ -171,6 +160,8 @@ mod tests {
 
     fn harness(project_dir: Option<&str>) -> Harness {
         Harness {
+            reads: Vec::new(),
+            project_reads: Vec::new(),
             id: "x".into(),
             display_name: "X".into(),
             brand: "x".into(),
@@ -178,9 +169,6 @@ mod tests {
             project_dir: project_dir.map(str::to_string),
             global_dir: None,
             universal: false,
-            agent_dirs: Vec::new(),
-            managed_global_dir: false,
-            agent_labels: None,
         }
     }
 
@@ -245,12 +233,12 @@ mod tests {
         touch(&agents, 1_500);
         let dirs = vec![".claude".to_string(), ".codex".to_string()];
 
-        let times = project_times(&project, &claude, &dirs, None);
+        let times = project_times(&project, &claude, &dirs);
         assert_eq!(times.last_active, Some(3_000_000));
 
         // agent 目录里的更晚
         touch(&settings, 5_000);
-        let times = project_times(&project, &claude, &dirs, None);
+        let times = project_times(&project, &claude, &dirs);
         assert_eq!(times.last_active, Some(5_000_000));
     }
 
@@ -264,7 +252,7 @@ mod tests {
         touch(&deep, 9_000);
         touch(&skills, 2_000);
         touch(&t.root().join("app/.claude"), 1_000);
-        let times = project_times(&project, &claude, &[".claude".into()], None);
+        let times = project_times(&project, &claude, &[".claude".into()]);
         assert_eq!(times.last_active, Some(2_000_000));
     }
 
@@ -274,27 +262,16 @@ mod tests {
         let project = t.dir("app");
         let claude = t.dir("claude-projects");
         touch(&project, 4_000);
-        let times = project_times(&project, &claude, &[".claude".into()], None);
+        let times = project_times(&project, &claude, &[".claude".into()]);
         assert_eq!(times.last_active, Some(4_000_000));
     }
 
     #[test]
-    fn created_prefers_birthtime_then_added_then_mtime() {
+    fn missing_folder_has_no_time() {
         let t = TempTree::new();
-        let project = t.dir("app");
         let claude = t.dir("claude-projects");
-        let meta = std::fs::metadata(&project).unwrap();
-        let times = project_times(&project, &claude, &[], Some(7));
-        match meta.created() {
-            // 文件系统给得出创建时间（macOS APFS）：用它，不用加入时间
-            Ok(born) => assert_eq!(times.created, millis(born)),
-            Err(_) => assert_eq!(times.created, Some(7)),
-        }
-        // 文件夹不见了：只剩加入时间
         let gone = t.root().join("gone");
-        assert_eq!(project_times(&gone, &claude, &[], Some(7)).created, Some(7));
-        assert_eq!(project_times(&gone, &claude, &[], None).created, None);
-        assert_eq!(project_times(&gone, &claude, &[], None).last_active, None);
+        assert_eq!(project_times(&gone, &claude, &[]).last_active, None);
     }
 
     #[test]

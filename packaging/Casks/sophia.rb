@@ -20,7 +20,7 @@ cask "sophia" do
   url "https://github.com/zhengjiaqiao/sophia/releases/download/v#{version}/Sophia_#{version}_#{arch}.dmg"
   name "Sophia"
   desc "Links AI coding agent skills and MCP servers across harnesses"
-  homepage "https://github.com/zhengjiaqiao/sophia"
+  homepage "https://www.sophiakit.com/"
 
   livecheck do
     url :url

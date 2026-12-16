@@ -1,6 +1,6 @@
 /* `发现` 的列表（DESIGN「发现与安装 › `发现` 的页面头与列表」）：宽同位置页的面板 776（外框 `.discover-frame` 给）。
-   行高 40、行间 row-line，表头与名字同一条左沿（没有勾选框、没有拉手列）；悬停 / 键盘焦点的行带同表格（surface），
-   左右各外扩 8，字不贴带边。色值一律 var(--…) */
+   首屏是线框卡（skill 货架的仓库卡、MCP 的精选卡，两列）；完整榜单与搜索结果是榜单行（行高 40、行间 row-line，
+   悬停 / 键盘焦点的行带同表格（surface），左右各外扩 8，字不贴带边）。色值一律 var(--…) */
 @import "../tokens.css";
 
 .dsc {
@@ -8,24 +8,42 @@
   flex-direction: column;
 }
 
-/* 热门列表上方一行：`热门排行 · 多久前更新` + 刷新（图标键 28、图形 12，与 13 的字同高；
-   2026-09-30 真机：16 的图形挨着 13 的字太大）。键与字不另留间距，键里图形两侧的 8 就是间距；按下超过 0.3 秒原位换成一个转动的圆
-   （全应用唯一的转圈，2026-09-30 产品负责人破例；别处仍是刻度）。后台定时刷新不显示任何忙碌 */
-.dsc-popular {
+/* ---- skill 首屏货架（DESIGN「发现与安装 › skill：首屏是货架」）：两组，组名是节标题（section 17 / 600 ink），
+   右端整句键 `全部 ›`（14 ink-mute 灰字 + 线形 ›，与组名同一行、基线对齐，#658）；组名下 12 起卡，两列、卡间 12；组与组之间 48 ---- */
+.dsc-shelf + .dsc-shelf {
+  margin-top: var(--space-huge);
+}
+
+.dsc-shelf__head {
   display: flex;
-  align-items: center;
-  margin-bottom: var(--space-md);
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-sm);
+  margin-bottom: var(--space-sm);
 }
 
-.dsc-popular__status {
-  font-size: var(--size-caption);
-  color: var(--ink-mute);
+.dsc-shelf__name {
+  margin: 0;
+  font-family: var(--family-section);
+  font-size: var(--size-section);
+  font-weight: var(--weight-section);
+  line-height: 1.4;
+  color: var(--ink);
 }
 
-/* 光学下移 1px：回转箭头的箭头在右上角，重心偏高，和 13 的字居中对齐时看着比字高（2026-09-30 真机）。
-   刷新中的转圈（RefreshSpin）整块同样下移，换上换下不跳 */
-.dsc-popular__glyph {
-  transform: translateY(1px);
+.dsc-cards {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-sm);
+}
+
+/* ---- 搜索结果（R45，skill 与 MCP 两边一样）：表头是区块小标 `搜索结果`（label 13 / 500 ink-mute，SectionLabel）
+   + 计数（count 13 / 400 tabular ink-faint），下 7 一条结构线托住下面的榜单行 ---- */
+.dsc-results__count {
+  font-size: var(--size-count);
+  font-weight: var(--weight-count);
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-faint);
 }
 
 /* 灰面板：列表上方，下 16；铺满列表宽（section 档随容器宽） */
@@ -35,153 +53,15 @@
   margin-bottom: var(--space-md);
 }
 
-/* 官方目录一节：与上一节隔一组 */
-.dsc-section {
+.dsc-results + .dsc-results {
   margin-top: var(--space-xl);
-}
-
-/* ---- 列：skill 名字 ｜ 仓库 ｜ 装过的人 ｜ 键；MCP 名字 + 发布方 ｜ 说明 ｜ 要填什么 ｜ 键 ---- */
-.dsc-table--skills .dsc-head,
-.dsc-table--skills .dsc-row {
-  grid-template-columns: minmax(0, 1fr) minmax(0, 240px) 88px 88px;
-}
-
-.dsc-table--mcp .dsc-head,
-.dsc-table--mcp .dsc-row {
-  grid-template-columns: minmax(0, 240px) minmax(0, 1fr) 96px 88px;
-}
-
-/* ---- 表头：12 / 600 ink-mute，计数 400 tabular ink-faint；下 6 一条结构线 ---- */
-.dsc-head {
-  display: grid;
-  column-gap: var(--space-sm);
-  align-items: end;
-  padding-bottom: 6px;
-  border-bottom: var(--border-structure);
-  font-family: var(--font-ui);
-  font-size: var(--size-label);
-  font-weight: 600;
-  line-height: var(--leading-label);
-  color: var(--ink-mute);
-  white-space: nowrap;
-}
-
-.dsc-head__count {
-  font-weight: 400;
-  font-variant-numeric: tabular-nums;
-  color: var(--ink-faint);
-}
-
-.dsc-head__num {
-  text-align: right;
 }
 
 .dsc-empty {
   padding-top: var(--space-sm);
 }
 
-/* ---- 行 ---- */
-.dsc-row {
-  position: relative;
-  display: grid;
-  column-gap: var(--space-sm);
-  align-items: center;
-  height: 40px;
-  box-sizing: border-box;
-  border-bottom: var(--border-row);
-  outline: none;
-  cursor: default;
-}
-
-[role="list"] > .dsc-row:last-child {
-  border-bottom: 0;
-}
-
-/* 行带：画在行后面、左右各外扩 8；格子各自 position: relative，按文档顺序画在行带之上 */
-.dsc-row::before {
-  content: "";
-  position: absolute;
-  inset: 0 calc(-1 * var(--space-xs));
-  background: var(--surface);
-  opacity: 0;
-  transition: opacity var(--motion-fast) var(--ease-mech);
-}
-
-.dsc-row > * {
-  position: relative;
-  min-width: 0;
-}
-
-.dsc-row:hover::before,
-html:not([data-input="pointer"]) .dsc-row:focus-visible::before,
-html[data-input="keyboard"] .dsc-row:focus::before {
-  opacity: 1;
-}
-
-.dsc-row__name {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: var(--size-body);
-  color: var(--ink);
-}
-
-/* 来自：作者（正文字、不等宽，#307），放不下截断；完整 owner/repo 在悬停里 */
-.dsc-row__repo {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: var(--size-label);
-  color: var(--ink-mute);
-}
-
-.dsc-row__num {
-  text-align: right;
-  font-size: var(--size-caption);
-  font-variant-numeric: tabular-nums;
-  color: var(--ink);
-}
-
-/* MCP：名字 + 8 + 发布方（12 ink-faint），放不下先截发布方 */
-.dsc-row__who {
-  display: flex;
-  align-items: baseline;
-  gap: var(--space-xs);
-}
-
-.dsc-row__who .dsc-row__name {
-  flex-shrink: 0;
-  max-width: 100%;
-}
-
-.dsc-row__publisher {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: var(--size-label);
-  color: var(--ink-faint);
-}
-
-.dsc-row__desc {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: var(--size-caption);
-  color: var(--ink-mute);
-}
-
-.dsc-row__needs {
-  white-space: nowrap;
-}
-
-/* 行尾：`安装` 键或 `✓ 已安装`，右沿对齐 */
-.dsc-row__action {
-  display: flex;
-  justify-content: flex-end;
-}
-
-/* 状态 `✓ 已安装`：对勾 + 13 ink-mute，平贴、没有键面；高同紧凑键 24 */
+/* 状态 `✓ 已安装`：对勾 ok 绿 + 14 ink-faint 字，平贴、没有键面；高同紧凑键 24。只有对勾上绿（R9、R23），字不上色 */
 .dsc-installed {
   display: inline-flex;
   align-items: center;
@@ -189,7 +69,356 @@ html[data-input="keyboard"] .dsc-row:focus::before {
   height: var(--control-h-compact);
   font-family: var(--font-ui);
   font-size: var(--size-caption);
-  color: var(--ink-mute);
+  color: var(--ink-faint);
   white-space: nowrap;
   cursor: default;
+}
+
+.dsc-installed > svg {
+  flex-shrink: 0;
+  color: var(--ok);
+}
+
+/* ---- 榜单行 RankRow（DESIGN-components「榜单行」）：名次 32 ｜ 中间 1fr ｜ 读数 ｜ 动作；读数、动作两列至少 96、
+   按这张列表里最宽的那格放宽（#502 取代各定宽 96）：各行是列表网格的 subgrid，上下对齐。列数由列表按行的类
+   （有没有名次 `--bare`、有没有读数 `--nofigure`）定，所以同一张列表里各行有无名次、有无读数须一致。
+   上下内距 14，行间 row-line；完整榜单的列表顶上一道 hairline（搜索结果由区块小标的结构线托住），悬停整行 surface 带
+   （左右各外扩 8）。没有名次（搜索）时去掉第一列。整行键 `.dsc-rank__open` 透明、盖满整行连同行带，键盘焦点到它时出行带 ---- */
+[role="list"]:has(> .dsc-rank) {
+  display: grid;
+  grid-template-columns: 32px minmax(0, 1fr) minmax(96px, max-content) minmax(96px, max-content);
+  column-gap: var(--space-sm);
+}
+
+[role="list"]:has(> .dsc-rank--bare) {
+  grid-template-columns: minmax(0, 1fr) minmax(96px, max-content) minmax(96px, max-content);
+}
+
+/* 没有读数的一档（MCP 搜索结果）：名字 + 说明 + 来历 ｜ 动作 */
+[role="list"]:has(> .dsc-rank--nofigure) {
+  grid-template-columns: 32px minmax(0, 1fr) minmax(96px, max-content);
+}
+
+[role="list"]:has(> .dsc-rank--bare.dsc-rank--nofigure) {
+  grid-template-columns: minmax(0, 1fr) minmax(96px, max-content);
+}
+
+.dsc-rank {
+  position: relative;
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+  align-items: center;
+  padding: 14px 0;
+  border-bottom: var(--border-row);
+  cursor: default;
+}
+
+.dsc-board__list > .dsc-rank:first-child {
+  border-top: var(--border-structure);
+}
+
+[role="list"] > .dsc-rank:last-child {
+  border-bottom: 0;
+}
+
+.dsc-rank::before {
+  content: "";
+  position: absolute;
+  inset: 0 calc(-1 * var(--space-xs));
+  border-radius: var(--radius-control);
+  background: var(--surface);
+  opacity: 0;
+  transition: opacity var(--motion-fast) var(--ease-mech);
+}
+
+.dsc-rank > * {
+  position: relative;
+  min-width: 0;
+}
+
+/* 整行键：透明、盖满整行连同左右外扩 8 的行带；格子按文档顺序画在它上面（说明、读数的悬停提示照常），
+   键只接住格子之间的空处。焦点由行带说（同表格行），不另画框 */
+.dsc-rank > .dsc-rank__open {
+  position: absolute;
+  inset: 0 calc(-1 * var(--space-xs));
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: none;
+  outline: none;
+  cursor: default;
+}
+
+.dsc-rank:hover::before,
+html:not([data-input="pointer"]) .dsc-rank:has(.dsc-rank__open:focus-visible)::before,
+html[data-input="keyboard"] .dsc-rank:has(.dsc-rank__open:focus)::before {
+  opacity: 1;
+}
+
+.dsc-rank__no {
+  text-align: right;
+  font-size: var(--size-body);
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-faint);
+}
+
+.dsc-rank__no.is-top {
+  color: var(--ink);
+}
+
+.dsc-rank__main {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xxs);
+}
+
+.dsc-rank__name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--size-body);
+  color: var(--ink);
+}
+
+.dsc-rank__name.is-installed {
+  color: var(--ink-mute);
+}
+
+.dsc-rank__desc {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--size-caption);
+  color: var(--ink-faint);
+}
+
+.dsc-rank__meta {
+  display: flex;
+  align-items: center;
+  gap: var(--space-xs);
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  font-size: var(--size-count);
+  color: var(--ink-faint);
+}
+
+/* 来历文字 + 标识（MCP）：窄时来历文字先省略，` · ` 与标识不缩（同卡的 .dsc-card__origin） */
+.dsc-rank__origin {
+  display: flex;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.dsc-rank__lead {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dsc-rank__badge {
+  flex-shrink: 0;
+}
+
+.dsc-rank__sep {
+  flex-shrink: 0;
+  white-space: pre;
+}
+
+.dsc-rank__figure {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: var(--space-xxs);
+  text-align: right;
+}
+
+/* 读数 15 ink（行名一档）：14 只给灰色的说明（DESIGN「14 只给灰色的说明」），墨色的读数不用 14 */
+.dsc-rank__value {
+  font-size: var(--size-body);
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+}
+
+.dsc-rank__unit {
+  font-size: var(--size-count);
+  color: var(--ink-faint);
+  white-space: nowrap;
+}
+
+.dsc-rank__action {
+  display: flex;
+  justify-content: flex-end;
+}
+
+/* ---- 线框卡 RepoCard（DESIGN-components「线框卡」）：1px hairline 边、不填面、不加影子、圆角 12，内边距 14 / 16；
+   悬停边升到 ctl-edge；三行：名字 + 安装 ｜ 说明两行 ｜ 头像 + 来历。
+   整卡键 `.dsc-card__open`（DESIGN-components「整张卡可点的入口卡」）：透明、盖满整卡，焦点环照全局（1px accent、
+   偏移 2、圆角随卡）；卡里的字与键按文档顺序画在它上面 ---- */
+.dsc-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
+  min-width: 0;
+  padding: 14px var(--space-md);
+  border: var(--border-face);
+  border-radius: var(--radius-float);
+  cursor: default;
+  transition: border-color var(--motion-fast) var(--ease-mech);
+}
+
+.dsc-card:hover {
+  border-color: var(--ctl-edge);
+}
+
+.dsc-card > * {
+  position: relative;
+}
+
+.dsc-card > .dsc-card__open {
+  position: absolute;
+  inset: 0;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-float);
+  background: none;
+  cursor: default;
+}
+
+.dsc-card__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-sm);
+  min-height: var(--control-h-compact);
+}
+
+.dsc-card__name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--family-card-name);
+  font-size: var(--size-card-name);
+  font-weight: var(--weight-card-name);
+  color: var(--ink);
+}
+
+.dsc-card__name.is-installed {
+  color: var(--ink-mute);
+}
+
+.dsc-card__action {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+}
+
+.dsc-card__desc {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  font-size: var(--size-caption);
+  line-height: var(--leading-caption);
+  color: var(--ink-faint);
+}
+
+.dsc-card__meta {
+  /* 来历行贴卡底：说明一行与两行的卡并排时对齐 */
+  margin-top: auto;
+  display: flex;
+  align-items: center;
+  gap: var(--space-xs);
+  min-width: 0;
+  font-size: var(--size-count);
+  color: var(--ink-faint);
+}
+
+.dsc-card__origin {
+  display: flex;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* 来历后面带标识（MCP）：窄时发布方先省略，` · ` 与标识不缩 */
+.dsc-card__origin:has(.dsc-card__badge) .dsc-card__lead {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dsc-card__badge {
+  flex-shrink: 0;
+}
+
+/* 来历与热度之间的 ` · `：flex 里文字段首尾的空格会被吞掉，单独一段、原样保留空格 */
+.dsc-card__sep {
+  white-space: pre;
+}
+
+.dsc-avatar {
+  flex-shrink: 0;
+  border-radius: var(--radius-mark);
+  background: var(--surface);
+}
+
+/* ---- 完整榜单（BoardPage，DESIGN「发现与安装 › 完整榜单」）：页头右端 `3 分钟前更新` 14 ink-faint + 刷新
+   （图标键 28、图形 12；键与字不另留间距，键里图形两侧的 8 就是间距；按下超过 0.3 秒原位换成一个转动的圆，
+   全应用唯一的转圈）。下面单列榜单行，整页自己滚到榜尾（边缘从 face 渐隐） ---- */
+.dsc-board {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+  max-width: var(--panel-w);
+}
+
+.dsc-board__status {
+  display: flex;
+  align-items: center;
+}
+
+/* 页头右端：更新时间与刷新之后隔 12 放分段控件（#419） */
+.dsc-board__switch {
+  display: inline-flex;
+  margin-left: var(--space-sm);
+}
+
+.dsc-board__updated {
+  font-size: var(--size-caption);
+  color: var(--ink-faint);
+  white-space: nowrap;
+}
+
+/* 光学下移 1px：回转箭头的箭头在右上角，重心偏高（2026-09-30 真机）；转圈整块同样下移，换上换下不跳 */
+.dsc-board__glyph {
+  transform: translateY(1px);
+}
+
+/* 滚动区连同渐隐层向两侧各让出 8：榜单行的悬停带左右外扩 8，不被裁掉 */
+.dsc-board__fade {
+  flex: 1 1 auto;
+  margin: 0 calc(-1 * var(--space-xs));
+}
+
+.dsc-board__scroll {
+  box-sizing: border-box;
+  height: 100%;
+  min-height: 0;
+  padding: 0 var(--space-xs);
+  overflow-x: hidden;
+  overflow-y: auto;
+  /* 底部居中那一叠不挡最后一项：留出它的高度（App.css `.face__scroll` 同一做法） */
+  padding-bottom: var(--toast-stack-h, 0px);
+  transition: padding-bottom var(--dur-drawer) var(--ease-mech);
+}
+
+.dsc-board__list {
+  padding: var(--space-md) 0 var(--space-xl);
 }

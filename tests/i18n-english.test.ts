@@ -5,16 +5,8 @@ import test from "node:test";
 import { listText, setLocale, t, tn } from "../src/i18n.ts";
 import { relativeTime, shortDate } from "../src/dateText.ts";
 import { clockText } from "../src/market/updateView.ts";
-import {
-  addButtonLabel,
-  addLabel,
-  addedParts,
-  loadFailedText,
-  nothingChecked,
-  readingText,
-  suggestedLabel,
-} from "../src/pages/addSourceView.ts";
-import { manageSources } from "../src/pages/sourcesView.ts";
+import { manageSources, readingText } from "../src/pages/sourcesView.ts";
+import { addedTrail, syncHead } from "../src/pages/skillSourcesView.ts";
 
 const inLang = (lang: "en" | "zh-Hant", fn: () => void) => {
   setLocale(lang);
@@ -87,56 +79,39 @@ test("定宽处 English 用短写（第三批画板 2A 4A 6A）：窗口 5h / We
   assert.equal(t("usage.window.weeklyModel", { name: "Fable" }), "本周 · Fable");
   assert.equal(tn("usage.window.hours", 12), "12 小时");
   assert.equal(t("models.control.restartKey"), "重启生效");
-  assert.equal(t("market.mcp.needsKey"), "要填密钥");
+  assert.equal(t("market.mcp.needsKey"), "要填 API Key");
   inLang("zh-Hant", () => {
     assert.equal(t("usage.window.weekly"), "本週");
     assert.equal(t("models.control.restartKey"), "重新啟動以套用");
   });
 });
 
-test("系统写法：关窗提示框的按钮简体、繁體都是「好」（English OK）；繁體应用菜单的撤销写「還原」，提示条的撤销键仍是「復原」", () => {
-  assert.equal(t("tray.closeHint.ok"), "好");
+// 关窗提示框 2026-10-09 起拿掉（#403），原来钉它按钮「好」的断言随之去掉
+test("系统写法：繁體应用菜单的撤销写「還原」，提示条的撤销键仍是「復原」", () => {
   inLang("zh-Hant", () => {
-    assert.equal(t("tray.closeHint.ok"), "好");
     assert.equal(t("shell.menu.undo"), "還原");
     assert.equal(t("skills.undo.label"), "復原");
     assert.equal(t("mcp.action.undo"), "復原");
   });
-  inLang("en", () => assert.equal(t("tray.closeHint.ok"), "OK"));
   assert.equal(t("shell.menu.undo"), "撤销");
 });
 
-test("名词不当参数拼进句子：English 的原件位置 / 配置文件各是整句，单复数按英文写；简体逐字不变", () => {
+test("名词不当参数拼进句子：English 的存放位置 / 配置文件各是整句，单复数按英文写；简体逐字不变", () => {
   inLang("en", () => {
-    assert.equal(manageSources(), "Manage locations");
-    assert.equal(addLabel(0, "skill"), "Add location");
-    assert.equal(addLabel(1, "skill"), "Add 1 location");
-    assert.equal(addLabel(3, "skill"), "Add 3 locations");
-    assert.equal(addLabel(0, "MCP"), "Add config file");
-    assert.equal(addLabel(1, "MCP"), "Add 1 config file");
-    assert.equal(addLabel(3, "MCP"), "Add 3 config files");
-    assert.equal(addButtonLabel("skill"), "Add location");
-    assert.equal(addButtonLabel("MCP"), "Add config file");
-    assert.equal(suggestedLabel("skill"), "Suggested locations");
-    assert.equal(suggestedLabel("MCP"), "Suggested config files");
-    assert.equal(nothingChecked("skill"), "Select the locations to add first");
-    assert.equal(nothingChecked("MCP"), "Select the config files to add first");
+    assert.equal(manageSources(), "Locations");
     assert.equal(readingText("skill"), "Reading locations");
-    assert.equal(loadFailedText("MCP"), "Couldn't read config files");
+    assert.equal(t("sources.folder.noun"), "Folder");
+    assert.equal(syncHead(), "Auto-sync to");
+    assert.deepEqual(addedTrail(7), ["7 skills"]);
+    assert.deepEqual(addedTrail(1), ["1 skill"]);
     assert.equal(t("skills.filter.bySource"), "Filter by location");
-    assert.equal(t("skills.filter.sourceKey"), "Location:");
-    assert.deepEqual(addedParts(["A", "B"], 5, "skill", false), ["2 locations", "5 skills"]);
-    assert.deepEqual(addedParts(["A", "B", "C"], 3, "MCP", false), [
-      "3 config files",
-      "3 MCP servers",
-    ]);
+    assert.equal(t("skills.filter.sourceKey"), "Location:\u00a0");
   });
   inLang("zh-Hant", () => {
-    assert.equal(manageSources(), "管理原件位置");
-    assert.equal(addLabel(3, "MCP"), "加入 3 個設定檔");
-    assert.equal(addButtonLabel("skill"), "加入 原件位置");
+    assert.equal(manageSources(), "存放位置");
+    assert.equal(t("sources.folder.noun"), "資料夾");
+    assert.equal(syncHead(), "自動同步到");
   });
-  assert.equal(manageSources(), "管理原件位置");
-  assert.equal(addLabel(3, "skill"), "添加 3 个原件位置");
-  assert.equal(addButtonLabel("MCP"), "添加 配置文件");
+  assert.equal(manageSources(), "存放位置");
+  assert.equal(t("sources.folder.noun"), "文件夹");
 });

@@ -1,45 +1,20 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
-import trayIcon from "../../src-tauri/icons/tray.png";
 import { api } from "../api.ts";
-import { t, tn, useOnLocaleChange } from "../i18n.ts";
+import { t, useOnLocaleChange } from "../i18n.ts";
 import type {
-  MenuBarView,
-  StackedSize,
   UsageDisplayMode,
   UsageItemKey,
-  UsageRefresh,
+  UsageItemView,
   UsageSettings,
   UsageView,
 } from "../types.ts";
+import { AgentIcon, Empty, PageHead, PageTitle, Switch, Tabs } from "../ui/index.ts";
+import { MenuBarPreview } from "./MenuBarPreview.tsx";
+import { MenuBarPage } from "./MenuBarPage.tsx";
+
+export { MenuBarPreview };
 import {
-  AgentIcon,
-  Chip,
-  ChipRow,
-  PageHead,
-  PageTitle,
-  Section,
-  SectionLabel,
-  Switch,
-  Tabs,
-} from "../ui/index.ts";
-import {
-  MAX_MENU_BAR_ITEMS,
-  agentChoices,
-  agentDisplay,
-  choosePrimary,
-  menuBarAgents,
-  primaryOptions,
-  secondaryOptions,
-  setAgentDisplay,
-  toggleMenuBarAgent,
-  usageAgentName,
-  usageItemBrand,
-  usageItemName,
-  windowCount,
-} from "./usageView.ts";
-import {
-  ConnectConfirm,
   UsageWindows,
   useClaudeConnect,
   useUsageRetry,
@@ -47,43 +22,23 @@ import {
 } from "./UsageWindows.tsx";
 import "./UsagePage.css";
 
-/// 用量页（侧栏「用量」⌘4；spec 2026-09-26-menubar-usage R11，线框 5A）：最上面是「当前用量」（与托盘同一种画法），
-/// 下面配置菜单栏上显示什么。
-/// 靠标题与留白分组、不用卡片：组间 48，组内行距 12，行与行之间不画线，行首标签列统一 92 对齐。
-/// - 「菜单栏显示用量」一节：节头带总开关（同模型页的能力节），节里预览、数字（剩余 ｜ 已用）、刷新。
-/// - 「显示哪些 agent」：选择片带标志；最多 2 项（agent 与提供商合计），选满后其余的点不了并说原因。
-/// - 每个选中的 agent 一栏、左右并排：主窗口、第二窗口（紧凑滑槽，选项按它实际拿到的窗口生成，窗口名原样）；
-///   选了第二窗口才有「两行叠放」，打开叠放才有「字号」。
-/// 总开关关着时，节里的预览、数字、刷新调淡、点不了，节头下写一句「菜单栏没显示用量」（线框 5A 的注）。
-/// 改了就存（`usage_set_settings`），调度与菜单栏立即生效；预览是后端按同一份格式化算好的「打开后的样子」
-
-const modeItems = (): ReadonlyArray<{ id: UsageDisplayMode; label: string }> => [
-  { id: "remaining", label: t("usage.mode.remaining") },
-  { id: "used", label: t("usage.mode.used") },
-];
-
-const refreshItems = (): ReadonlyArray<{ id: UsageRefresh; label: string }> => [
-  { id: "auto", label: t("usage.refresh.auto") },
-  { id: "off", label: t("usage.refresh.off") },
-  { id: "5", label: tn("usage.refresh.minutes", 5) },
-  { id: "10", label: tn("usage.refresh.minutes", 10) },
-  { id: "15", label: tn("usage.refresh.minutes", 15) },
-];
-
-const sizeItems = (): ReadonlyArray<{ id: StackedSize; label: string }> => [
-  { id: "small", label: t("usage.size.small") },
-  { id: "medium", label: t("usage.size.medium") },
-  { id: "large", label: t("usage.size.large") },
-];
-
-/// 刷新行下的说明（线框 5A 原文，R6）
-export const refreshHint = () => t("usage.refresh.hint");
+/// 用量页（侧栏「用量」⌘4；DESIGN「用量 › 用量页」，spec #322「界面 › 用量页」，画板 3ppRC731PkZLPejQYpnaRu 第 14 版，#352）：
+/// 页面头「用量」+ 右端「剩余 ｜ 已用」；下面三节「菜单栏 ｜ Agent ｜ 模型提供商」（节名 17 / 600，页面头到第一节 24、节间 48）。
+/// - 「菜单栏」：一张与读数卡同大的线框卡（两列网格的左格）——卡头「菜单栏显示用量 …… [开关]」，卡身菜单栏小样 + `›`；
+///   点卡（开关以外）推入「菜单栏显示用量」一页。关着时小样整体调淡（画的仍是配好的那一截）
+/// - 「Agent」「模型提供商」：一项一张读数卡，两列；卡头标志 + 名字 ……… 更新时间；一个窗口一行 + 用量条
+/// 改了就存（`usage_set_settings`），调度与菜单栏立即生效
 
 /// 面板开着时倒计时与「N 分钟前更新」按分钟走：到点重读一次
 const TICK_MS = 60_000;
 
+/// 推入页挂在机面上、盖住机面的滚动区（同模型页的提供商页）
+const FACE = () => document.querySelector(".face");
+const FACE_SCROLL = () => document.querySelector(".face__scroll");
+
 export function UsagePage({ onError }: { onError: (message: string) => void }) {
   const [view, setView] = useState<UsageView | null>(null);
+  const [menuBarOpen, setMenuBarOpen] = useState(false);
   const alive = useRef(true);
 
   const read = useCallback(
@@ -101,10 +56,10 @@ export function UsagePage({ onError }: { onError: (message: string) => void }) {
   // 换了界面语言：视图里的文字是后端按语言算好的，重读（不补取）
   useOnLocaleChange(() => void read(false));
 
-  // 「当前用量」原因行的「再试一次」：跑完先重读（不补取）把新数画上，再收回「正在读取」
+  // 读数卡原因行的「再试一次」：跑完先重读（不补取）把新数画上，再收回「正在读取」
   const reread = useCallback(() => read(false), [read]);
   const { retry, retrying } = useUsageRetry(reread);
-  // 「当前用量」Claude 一栏的「连接 Claude 用量」（票 #208）：要安装时先问一句（主窗口的确认一律居中）
+  // Claude 卡的「登录 Claude Code」（#608）
   const connect = useClaudeConnect(reread, onError);
 
   useEffect(() => {
@@ -117,10 +72,12 @@ export function UsagePage({ onError }: { onError: (message: string) => void }) {
       alive.current = false;
       window.clearInterval(timer);
       void pending.then((un) => un());
+      // 离开用量页：刚登上时那一行「已登录为 邮箱」看过了，收起（#608 画板 B1）
+      void api.usageConnectSeen().catch(() => undefined);
     };
   }, [read]);
 
-  /// 改了就存：先画上去，存完重读一次（预览、托盘的文字按新设置重算）
+  /// 改了就存：先画上去，存完重读一次（后端会按规则理顺开关与选中的项，小样、托盘的文字按新设置重算）
   const save = async (next: UsageSettings) => {
     setView((v) => (v ? { ...v, settings: next } : v));
     try {
@@ -133,260 +90,202 @@ export function UsagePage({ onError }: { onError: (message: string) => void }) {
 
   return (
     <div className="usage-page">
-      <PageHead lead={<PageTitle>{t("usage.page.title")}</PageTitle>}>
+      <PageHead
+        lead={<PageTitle>{t("usage.page.title")}</PageTitle>}
+        actions={
+          view ? (
+            <UsageModeTabs settings={view.settings} onChange={(next) => void save(next)} />
+          ) : null
+        }
+      >
         {view ? (
           <UsageBody
             view={view}
             onChange={(next) => void save(next)}
-            onRetry={(agent) => void retry(agent)}
+            onRetry={(key) => void retry(key)}
             retrying={retrying}
-            connect={connect.handlers}
+            connect={connect}
+            onOpenMenuBar={() => setMenuBarOpen(true)}
           />
         ) : null}
       </PageHead>
-      {connect.confirming ? (
-        <ConnectConfirm onConfirm={connect.confirm} onCancel={connect.dismiss} />
+      {menuBarOpen && view ? (
+        <MenuBarPage
+          view={view}
+          onChange={(next) => void save(next)}
+          host={FACE}
+          covers={FACE_SCROLL}
+          // 焦点还给入口那张卡（鼠标点进来时进页前的焦点是 body）
+          returnFocus={() => document.querySelector<HTMLElement>(".usage-mbcard__open")}
+          onClose={() => setMenuBarOpen(false)}
+        />
       ) : null}
     </div>
   );
 }
 
-/// 一行：92 宽的标签 + 控件；下面可带一行说明（12 ink-faint）
-function Row({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
+/// 页面头右端「剩余 ｜ 已用」（原菜单栏设置里的「数字」挪来）：读数卡、菜单栏小样、菜单栏一起跟着变
+export function UsageModeTabs({
+  settings,
+  onChange,
+}: {
+  settings: UsageSettings;
+  onChange: (next: UsageSettings) => void;
+}) {
+  const items: ReadonlyArray<{ id: UsageDisplayMode; label: string }> = [
+    { id: "remaining", label: t("usage.mode.remaining") },
+    { id: "used", label: t("usage.mode.used") },
+  ];
   return (
-    <div className="usage-page__row">
-      <span className="usage-page__label">{label}</span>
-      <div className="usage-page__control">
-        {children}
-        {hint ? <p className="usage-page__hint">{hint}</p> : null}
-      </div>
-    </div>
+    <Tabs
+      compact
+      label={t("usage.mode.label")}
+      items={items}
+      value={settings.displayMode}
+      onChange={(displayMode) => onChange({ ...settings, displayMode })}
+    />
   );
 }
 
-/// 页的内容（取数与保存之外的全部，测试直接渲染它）。结构照线框 5A：
-/// 「菜单栏显示用量」一节（节头 + 开关；节里预览、数字、刷新）→ 显示哪些 agent → 各 agent 左右并排两栏
+/// 空态插图的上沿按机面上沿量（`Empty above`）：「Agent」节名下紧跟，图离节名 24
+/// （节名下外距 12 + 空态上内边距 230 − 218 = 12）
+const EMPTY_ABOVE = 218;
+
+/// 页的内容（取数与保存之外的全部，测试直接渲染它）：三节「菜单栏 ｜ Agent ｜ 模型提供商」。
+/// 「模型提供商」一节只在有提供商的读数时出；一项都没有时「Agent」节下是空态（插图 + 一句），
+/// 只有模型提供商的读数时「Agent」节下写一句
 export function UsageBody({
   view,
   onChange,
   onRetry,
   retrying = () => false,
   connect,
+  onOpenMenuBar,
 }: {
   view: UsageView;
   onChange: (next: UsageSettings) => void;
-  /// 「当前用量」原因行右端的「再试一次」；不给就只写原因
+  /// 读数卡原因行右端的「再试一次」；不给就只写原因
   onRetry?: (key: UsageItemKey) => void;
-  /// 这个 agent 的「再试一次」正在跑
+  /// 这一项的「再试一次」正在跑
   retrying?: (key: UsageItemKey) => boolean;
-  /// Claude 一栏的「连接 Claude 用量」；不给就只写句子
+  /// Claude 卡的「登录 Claude Code」；不给就只写句子
   connect?: ConnectHandlers;
+  /// 点菜单栏卡：推入「菜单栏显示用量」
+  onOpenMenuBar?: () => void;
 }) {
-  const s = view.settings;
-  const off = !s.menuBarEnabled;
-  const choices = agentChoices(view);
-
+  const agents = view.items.filter((i) => i.group === "agent");
+  const providers = view.items.filter((i) => i.group === "provider");
+  const card = (item: UsageItemView) => (
+    <ReadingCard
+      key={item.id}
+      item={item}
+      retrying={retrying(item.key)}
+      onRetry={onRetry ? () => onRetry(item.key) : undefined}
+      connect={connect}
+    />
+  );
   return (
-    <>
-      {/* 当前用量（产品负责人 2026-09-29：只有设置显得怪）：与托盘同一种画法，每个已登录的 agent 一栏 */}
-      <div className="usage-page__now">
-        <SectionLabel rule>{t("usage.now.title")}</SectionLabel>
+    <div className="usage-page__body">
+      <section className="usage-page__sec" aria-label={t("usage.section.menubar")}>
+        <h2 className="usage-page__secname">{t("usage.section.menubar")}</h2>
+        <div className="usage-page__cards">
+          <MenuBarCard view={view} onChange={onChange} onOpen={onOpenMenuBar} />
+        </div>
+      </section>
+      <section className="usage-page__sec" aria-label={t("usage.section.agent")}>
+        <h2 className="usage-page__secname">{t("usage.section.agent")}</h2>
         {view.items.length === 0 ? (
+          // 一家都没登录、也没有模型提供商的读数（#472 Q4）：空态组件——插图 + 一句，不给键（#608：Claude 没装时
+          // 不替用户装；装了没登录的 Claude 有自己的卡和登录键，走不到这里）
+          <Empty art="noProviders" above={EMPTY_ABOVE} description={t("usage.signedIn.none")} />
+        ) : agents.length === 0 ? (
           <p className="usage-page__hint">{t("usage.signedIn.none")}</p>
         ) : (
-          <div className="usage-page__cols">
-            {view.items.map((tray) => {
-              const name = tray.name;
-              return (
-                <div
-                  key={tray.key}
-                  className="usage-page__now-col"
-                  aria-label={t("usage.now.colLabel", { name })}
-                >
-                  <div className="usage-page__now-head">
-                    <span className="usage-page__agent-name">
-                      <AgentIcon id={tray.brand} name={name} size={16} />
-                      {name}
-                    </span>
-                    {tray.updatedText ? (
-                      <span className="usage-page__updated">{tray.updatedText}</span>
-                    ) : null}
-                  </div>
-                  <UsageWindows
-                    usage={tray}
-                    retrying={retrying(tray.key)}
-                    onRetry={onRetry ? () => onRetry(tray.key) : undefined}
-                    connect={connect}
-                  />
-                </div>
-              );
-            })}
-          </div>
+          <div className="usage-page__cards">{agents.map(card)}</div>
         )}
-      </div>
-
-      <div className="usage-page__head">
-        <Section
-          title={t("usage.menubar.title")}
-          control={
-            <Switch
-              checked={s.menuBarEnabled}
-              label={t("usage.menubar.title")}
-              onChange={(on) => onChange({ ...s, menuBarEnabled: on })}
-            />
-          }
-        >
-          {off ? <p className="usage-page__off">{t("usage.menubar.off")}</p> : null}
-          {/* 节里的东西只为菜单栏：关着时整体调淡、点不了（原因就是上面那一句） */}
-          <div className={`usage-page__menubar${off ? " is-off" : ""}`} inert={off}>
-            <div className="usage-page__preview">
-              <MenuBarPreview menuBar={view.menuBar} />
-              <span className="usage-page__hint">{t("usage.menubar.previewNote")}</span>
-            </div>
-            <Row label={t("usage.number.label")} hint={t("usage.number.hint")}>
-              <Tabs
-                compact
-                plain
-                label={t("usage.number.label")}
-                items={modeItems()}
-                value={s.displayMode}
-                onChange={(displayMode) => onChange({ ...s, displayMode })}
-              />
-            </Row>
-            <Row label={t("usage.refresh.label")} hint={refreshHint()}>
-              <Tabs
-                compact
-                plain
-                label={t("usage.refresh.label")}
-                items={refreshItems()}
-                value={s.refresh}
-                onChange={(refresh) => onChange({ ...s, refresh })}
-              />
-            </Row>
-          </div>
-        </Section>
-      </div>
-
-      <div className="usage-page__group">
-        <SectionLabel rule>{t("usage.agents.title")}</SectionLabel>
-        {choices.length === 0 ? (
-          <p className="usage-page__hint">{t("usage.signedIn.none")}</p>
-        ) : (
-          <>
-            <ChipRow listLabel={t("usage.agents.title")}>
-              {choices.map((c) => {
-                const label = (
-                  <span className="usage-page__agent">
-                    <AgentIcon id={c.brand} name={c.name} size={14} />
-                    {c.name}
-                  </span>
-                );
-                return c.disabledReason ? (
-                  <Chip key={c.id} disabled disabledReason={c.disabledReason}>
-                    {label}
-                  </Chip>
-                ) : (
-                  <Chip
-                    key={c.id}
-                    selected={c.selected}
-                    onClick={() => onChange(toggleMenuBarAgent(s, view.signedIn, c.id))}
-                  >
-                    {label}
-                  </Chip>
-                );
-              })}
-            </ChipRow>
-            <p className="usage-page__hint">{tn("usage.agents.max", MAX_MENU_BAR_ITEMS)}</p>
-          </>
-        )}
-      </div>
-
-      {/* 每个选中的 agent 一栏，左右并排各占一半（776 里各 376） */}
-      <div className="usage-page__agents">
-        {menuBarAgents(view).map((id) => {
-          const d = agentDisplay(s, id);
-          const name = usageItemName(view, id);
-          const set = (patch: Parameters<typeof setAgentDisplay>[2]) =>
-            onChange(setAgentDisplay(s, id, patch));
-          return (
-            <div key={id} className="usage-page__agent-col" aria-label={name}>
-              <SectionLabel rule>
-                <span className="usage-page__agent">
-                  <AgentIcon id={usageItemBrand(view, id)} name={name} size={14} />
-                  {name}
-                </span>
-              </SectionLabel>
-              <Row label={t("usage.display.primary")}>
-                <Tabs
-                  compact
-                  plain
-                  label={t("usage.display.primaryLabel", { name })}
-                  items={primaryOptions(view, id)}
-                  value={d.primary ?? "auto"}
-                  onChange={(v) => onChange(choosePrimary(s, id, v === "auto" ? null : v))}
-                />
-              </Row>
-              {/* 只有一个窗口时没有「第二窗口」可选，这一行不出（以前选过的照旧列着，好改回「无」） */}
-              {windowCount(view, id) > 1 || d.secondary !== null ? (
-                <Row label={t("usage.display.secondary")}>
-                  <Tabs
-                    compact
-                    plain
-                    label={t("usage.display.secondaryLabel", { name })}
-                    items={secondaryOptions(view, id)}
-                    value={d.secondary ?? "none"}
-                    onChange={(v) => set({ secondary: v === "none" ? null : v })}
-                  />
-                </Row>
-              ) : null}
-              {/* 选了第二窗口才有叠放，打开叠放才有字号 */}
-              {d.secondary !== null ? (
-                <Row label={t("usage.display.stacked")} hint={t("usage.display.stackedHint")}>
-                  <Switch
-                    checked={d.stacked}
-                    label={t("usage.display.stackedLabel", { name })}
-                    onChange={(stacked) => set({ stacked })}
-                  />
-                </Row>
-              ) : null}
-              {d.secondary !== null && d.stacked ? (
-                <Row label={t("usage.display.size")}>
-                  <Tabs
-                    compact
-                    plain
-                    label={t("usage.display.sizeLabel", { name })}
-                    items={sizeItems()}
-                    value={d.stackedSize}
-                    onChange={(stackedSize) => set({ stackedSize })}
-                  />
-                </Row>
-              ) : null}
-            </div>
-          );
-        })}
-      </div>
-    </>
+      </section>
+      {providers.length > 0 ? (
+        <section className="usage-page__sec" aria-label={t("usage.section.provider")}>
+          <h2 className="usage-page__secname">{t("usage.section.provider")}</h2>
+          <div className="usage-page__cards">{providers.map(card)}</div>
+        </section>
+      ) : null}
+    </div>
   );
 }
 
-/// 菜单栏的样子（与真实菜单栏同一份文字，后端算好）：Sophia 图标 + 每个 agent 的标志与数字，
-/// 两行叠放时上下两行；读数过期的那段变淡
-export function MenuBarPreview({ menuBar }: { menuBar: MenuBarView }) {
+/// 「菜单栏」节里那张卡：卡头「菜单栏显示用量 …… [开关]」，卡身菜单栏小样 + `›`。
+/// 整张卡可点（开关以外）推入设置页：指针点在卡上哪里都推入（点在开关上只拨开关）；键盘与读屏走卡身那颗按钮
+/// （「菜单栏显示用量设置」，回车时它的 click 冒泡到卡上）。开关不套进按钮里，读屏里是两样东西；
+/// DOM 先后与看到的一致：先卡头的开关，再卡身的按钮
+function MenuBarCard({
+  view,
+  onChange,
+  onOpen,
+}: {
+  view: UsageView;
+  onChange: (next: UsageSettings) => void;
+  onOpen?: () => void;
+}) {
+  const s = view.settings;
   return (
-    <span className="usage-preview">
-      <img className="usage-preview__icon" src={trayIcon} alt="" />
-      {menuBar.segments.map((seg) => (
-        <span key={seg.key} className={`usage-preview__seg${seg.stale ? " is-stale" : ""}`}>
-          <AgentIcon id={seg.brand} name={usageAgentName(seg.brand)} size={12} />
-          <span
-            className={`usage-preview__nums${seg.lines.length > 1 ? ` is-stacked is-${seg.stackedSize}` : ""}`}
-          >
-            {seg.lines.map((line, i) => (
-              <span key={i}>{line}</span>
-            ))}
-          </span>
+    <div
+      className="usage-mbcard"
+      onClick={(event) => {
+        if ((event.target as Element).closest(".usage-mbcard__switch")) return;
+        onOpen?.();
+      }}
+    >
+      <div className="usage-mbcard__head">
+        <span className="usage-mbcard__name">{t("usage.menubar.title")}</span>
+        <span className="usage-mbcard__switch">
+          <Switch
+            checked={s.menuBarEnabled}
+            label={t("usage.menubar.title")}
+            onChange={(on) => onChange({ ...s, menuBarEnabled: on })}
+          />
         </span>
-      ))}
-    </span>
+      </div>
+      <button type="button" className="usage-mbcard__open" aria-label={t("usage.menubar.open")}>
+        <span className={`usage-mbcard__preview${s.menuBarEnabled ? "" : " is-off"}`}>
+          <MenuBarPreview menuBar={view.menuBar} />
+        </span>
+        <span className="usage-mbcard__chevron" aria-hidden="true">
+          ›
+        </span>
+      </button>
+    </div>
+  );
+}
+
+/// 一项一张读数卡：卡头 16 的标志 + 名字（15 / 500）……… 更新时间；下面各窗口与一句状态。
+/// 读不到新数时（过期、提供商出错、原因行在、又不是 Claude 待登录）读数调淡，原因照常墨色
+function ReadingCard({
+  item,
+  retrying,
+  onRetry,
+  connect,
+}: {
+  item: UsageItemView;
+  retrying: boolean;
+  onRetry?: () => void;
+  connect?: ConnectHandlers;
+}) {
+  return (
+    <article
+      className={`usage-card${item.dim ? " is-dim" : ""}`}
+      aria-label={t("usage.now.colLabel", { name: item.name })}
+    >
+      <div className="usage-card__head">
+        <span className="usage-card__name">
+          <AgentIcon id={item.brand} name={item.name} size={16} />
+          {item.name}
+        </span>
+        {item.updatedText ? <span className="usage-card__updated">{item.updatedText}</span> : null}
+      </div>
+      {/* 账号与来源（#606 画板 2A）：名字下一行，弱字，不是控件 */}
+      {item.accountText ? <p className="usage-card__account">{item.accountText}</p> : null}
+      <UsageWindows usage={item} retrying={retrying} onRetry={onRetry} connect={connect} />
+    </article>
   );
 }

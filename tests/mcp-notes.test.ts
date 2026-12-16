@@ -1,11 +1,11 @@
 /// MCP 页两句说明（issue #115，spec 2026-10-05-skill-mcp-batch2「MCP 页（S4）」）：
-/// 项目里 Claude Code 团队共享格的提示框末尾接「要在 Claude Code 里启用才生效」；设置里勾了 OpenCode 时
+/// 项目里 Claude Code 那一格（点了写进 .mcp.json，#495 起合成一列）的提示框末尾接「要在 Claude Code 里启用才生效」；设置里勾了 OpenCode 时
 /// 筛选行下一块没有「!」、能关的灰面板，关掉后不再出
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { setLocale, t } from "../src/i18n.ts";
-import { CLAUDE_SELF, CLAUDE_TEAM, openCodeNoticeWanted, withEnableNote } from "../src/mcpView.ts";
+import { CLAUDE_CODE, openCodeNoticeWanted, withEnableNote } from "../src/mcpView.ts";
 import { HINTS, createHintStore } from "../src/hints.ts";
 
 const PROJECT = "project:/Users/me/sophia";
@@ -14,22 +14,19 @@ const WHERE = "写在sophia的 .mcp.json，随仓库分享给团队";
 
 // ---- 启用那一句 ----
 
-test("项目里 Claude Code 团队共享格、点了会写进：提示框第二行末尾接启用那一句", () => {
-  assert.equal(withEnableNote(WHERE, CLAUDE_TEAM, PROJECT, true), `${WHERE} · ${NOTE}`);
+test("项目里 Claude Code 那一格、点了会写进 .mcp.json：提示框第二行末尾接启用那一句", () => {
+  assert.equal(withEnableNote(WHERE, CLAUDE_CODE, PROJECT, true), `${WHERE} · ${NOTE}`);
   // 没有第二行时它自己成一行
-  assert.equal(withEnableNote(null, CLAUDE_TEAM, PROJECT, true), NOTE);
+  assert.equal(withEnableNote(null, CLAUDE_CODE, PROJECT, true), NOTE);
   // 说「启用」，不说「批准」（产品负责人 2026-10-06）
   assert.doesNotMatch(t("mcp.claude.enableNote"), /批准/);
 });
 
-test("仅自己、用户级、Codex、Cursor、已经有（点了是删）：不接", () => {
-  const self = "只在sophia、只给你（本地配置）";
-  assert.equal(withEnableNote(self, CLAUDE_SELF, PROJECT, true), self);
-  assert.equal(withEnableNote(null, CLAUDE_SELF, "global", true), null);
-  assert.equal(withEnableNote(null, CLAUDE_TEAM, "global", true), null);
+test("用户级、Codex、Cursor、已经有（点了是删）：不接", () => {
+  assert.equal(withEnableNote(null, CLAUDE_CODE, "global", true), null);
   assert.equal(withEnableNote(null, "codex", PROJECT, true), null);
   assert.equal(withEnableNote(null, "cursor", PROJECT, true), null);
-  assert.equal(withEnableNote(WHERE, CLAUDE_TEAM, PROJECT, false), WHERE);
+  assert.equal(withEnableNote(WHERE, CLAUDE_CODE, PROJECT, false), WHERE);
 });
 
 test("启用那一句三种语言都有、说的是启用", () => {

@@ -12,13 +12,5 @@
   "time.relative.days": {
     "one": "1 day ago",
     "other": "{count} days ago"
-  },
-  "time.lastAutoSkill": {
-    "one": "{when} · Added {count}",
-    "other": "{when} · Added {count}"
-  },
-  "time.lastAutoMcp": {
-    "one": "{when} · Added {count}",
-    "other": "{when} · Added {count}"
   }
 }

@@ -1,29 +1,34 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
+import type { ReactNode } from "react";
 import { emit, listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { api } from "./api.ts";
-import { t, useOnLocaleChange } from "./i18n.ts";
+import { t, tn, useOnLocaleChange } from "./i18n.ts";
 import { parseBackendError } from "./backendError.ts";
+import { focusQuietly } from "./inputModality.ts";
 import { useQuitFlow } from "./QuitFlow.tsx";
 import { createSelectionWriter } from "./selectionWrites.ts";
 import { AGENTS } from "./shell/agents.tsx";
-import type { AgentState, TrayHost } from "./shell/agentRegistry.ts";
-import { trayAgentState, trayBlocks, type TrayBlock } from "./trayView.ts";
-import type { GatewayState, UsageView } from "./types.ts";
-import { AgentIcon, Menu, MenuItem } from "./ui/index.ts";
+import type { AgentEntry, AgentState, TrayHost } from "./shell/agentRegistry.ts";
+import { trayAgentState, trayModelRows, trayModelsNotice, trayUsage } from "./trayView.ts";
+import type { TrayModelRow, TrayModelsNotice, TrayUsage } from "./trayView.ts";
+import type { GatewayState, GatewayUnreadable, UsageView } from "./types.ts";
+import { BusySlot, Button, Menu, MenuItem, Tooltip } from "./ui/index.ts";
+import { UsageTrayBlock } from "./usage/UsageTrayBlock.tsx";
 import "./TrayPanel.css";
 
-/// 菜单栏面板（DESIGN「托盘面板」；2026-09-30 起是 macOS 菜单风格）。宽 280（同系统菜单与 Claude 托盘）、系统菜单材质、10 圆角
-/// （原生窗口是不激活应用的 NSPanel，圆角与位置在 tray.rs）。
+/// 菜单栏面板（DESIGN「托盘面板」；2026-09-30 起是 macOS 菜单风格，#618 起照 macOS 26 原生菜单的度量）。宽 300；
+/// 底是系统材质（macOS 26 起新玻璃、圆角 12，更早的系统老菜单材质、圆角 10；原生窗口是不激活应用的 NSPanel，材质、圆角与位置在 tray.rs）。
 ///
-/// **一个 agent 一块、一种能力一行**：块与行从外壳的 agent 注册表生成（与侧栏 `agent` 段、agent 页的节
-/// 同一份名单与顺序）。块头只有 16px 图标 + 名字，不放控件；下面每种能力一行。**一条左沿**：块头图标、
-/// 能力行的名字、菜单项的字都从面板内 16 起（2026-09-25，三条左沿就是乱）。不列在用的模型。
-/// **每一行怎么画也在注册表里**（节的 `trayRow`，今天只有 `第三方模型` → TrayModelsRow.tsx）：以后的 `用量`
-/// 在注册表里给那一节配一个 `trayRow`，面板就出这一行，这个文件不用改。
+/// **分两段**（2026-10-08 #313 R38，画板「用量与托盘」），段间一道系统分隔线：
+/// - `用量`：只放菜单栏上那两项（agent 或模型提供商），每项一块、窗口全列（UsageTrayBlock）；末尾一行
+///   `查看全部用量`（右侧 `还有 N 项 ›`）去用量页。没选进菜单栏的项不在托盘里
+/// - `第三方模型`：每个能接的 agent 一行开关，从外壳的 agent 注册表生成（节的 `trayRow` → TrayModelsRow.tsx），
+///   与用量选了哪两项无关
+/// **一条左沿**：段名、块头图标、行首图标、菜单项的字都从面板内 16 起（2026-09-25，三条左沿就是乱）。不列在用的模型。
 ///
 /// 面板只管面板级的事：读回状态（每次弹出都重读）、把后端给的新状态画上去并广播给主窗口、焦点落在面板本身、
-/// Esc 收起、高度跟着内容走。分隔 1px `row-line` 之下是菜单两项 `打开 Sophia` `退出`（退出的确认在菜单下当场展开，
+/// Esc 收起、高度跟着内容走。最下面是菜单两项 `打开 Sophia` `退出`（退出的确认在菜单下当场展开，
 /// 同主窗口的退出流程，QuitFlow.tsx）。没有 `设置`
 /// （D9，经 `打开 Sophia` 一步可达）；`退出` 后不写 `⌘Q`（面板不激活 Sophia，⌘Q 退出的是前台那个应用）。
 
@@ -36,6 +41,9 @@ const USAGE_TICK_MS = 60_000;
 
 export default function TrayPanel() {
   const [state, setState] = useState<GatewayState | null>(null);
+  /// 模型状态整个读不回来（命令本身失败）：`第三方模型` 段照样在，说读不到、给 `打开 Sophia`（#472 Q3）。
+  /// 原来一读不到就把主窗口叫到前面，每次弹出面板都跳一次
+  const [unreadable, setUnreadable] = useState<GatewayUnreadable | null>(null);
   /// 用量视图（文字在后端算好）；还没读回来、或这台机器没有用量是 null
   const [usage, setUsage] = useState<UsageView | null>(null);
   /// 第几次弹出：行据此收回上次没答的确认
@@ -59,9 +67,19 @@ export default function TrayPanel() {
   const refresh = useCallback(async () => {
     try {
       const next = await api.gatewayState();
-      if (mounted.current) applyState(next);
+      if (!mounted.current) return;
+      setUnreadable(null);
+      applyState(next);
     } catch (error) {
-      failOver(error);
+      if (!mounted.current) return;
+      const parsed = parseBackendError(String(error));
+      setUnreadable({
+        kind: "other",
+        path: "",
+        line: null,
+        reason: "",
+        detail: parsed.detail ?? String(error),
+      });
     }
   }, [applyState]);
 
@@ -101,7 +119,12 @@ export default function TrayPanel() {
     void readUsage(false);
     // 每次弹出都重读：主窗口、命令行、别的程序都可能改过状态；外部重启 / 打开了 Codex，键要自己消失
     const pending = getCurrentWindow().onFocusChanged(({ payload: focused }) => {
-      if (!focused) return;
+      if (!focused) {
+        // 面板收起：刚登上时那一行「已登录为 邮箱」看过了，收起（#608 画板 B1）。在浏览器里授权时面板也会
+        // 失焦收起，那时还在等授权，后端不动；授权完再弹出时照样看得到
+        void api.usageConnectSeen().catch(() => undefined);
+        return;
+      }
       // 弹出时焦点落在面板本身，不落在任何控件上：否则 WebKit 把它交给第一个能聚焦的东西
       // （禁用开关的原因包层），一弹出就是焦点框 + 原因提示。Tab 仍从第一个控件开始
       // 窗口变成键窗口之后 WebKit 才挑初始焦点，所以下一帧再收一次
@@ -144,8 +167,11 @@ export default function TrayPanel() {
   const dismissQuit = quit.dismiss;
   useEffect(() => dismissQuit(), [openedAt, dismissQuit]);
 
-  const agentState = trayAgentState(state, usage);
-  const blocks = trayBlocks(AGENTS, agentState);
+  const agentState = trayAgentState(state, usage, unreadable);
+  const bare =
+    trayUsage(usage) === null &&
+    trayModelRows(AGENTS, agentState).length === 0 &&
+    trayModelsNotice(agentState) === null;
   const rereadUsage = useCallback(() => readUsage(false), [readUsage]);
   const host: TrayHost = {
     applyGateway: applyState,
@@ -157,10 +183,9 @@ export default function TrayPanel() {
   };
 
   return (
-    <div className={`tray${blocks.length === 0 ? " tray--bare" : ""}`} ref={rootRef} tabIndex={-1}>
-      <TrayAgents blocks={blocks} state={agentState} host={host} />
-      {blocks.length > 0 ? <hr className="tray__rule" /> : null}
-      {/* 菜单两项（Menu 常驻在面板里：项高 30、13 号字、左右外距 6，字与块头同一条左沿 16） */}
+    <div className={`tray${bare ? " tray--bare" : ""}`} ref={rootRef} tabIndex={-1}>
+      <TrayBody state={agentState} host={host} />
+      {/* 菜单两项（Menu 常驻在面板里：项高 24、13 号字、高亮条左右缩 5，字与段名同一条左沿 16） */}
       <Menu context="panel" label="Sophia">
         <MenuItem onSelect={() => void api.trayOpenMain(null, null)}>
           {t("tray.menu.open")}
@@ -172,31 +197,222 @@ export default function TrayPanel() {
   );
 }
 
-/// 面板上半：一个 agent 一块（块头图标 + 名字），块里按注册表的先后画每一节的 `trayRow`
-export function TrayAgents({
-  blocks,
+/// 菜单之上的两段：`用量`（有用量的项才有）与 `第三方模型`（有能接的 agent 才有），每段下面一道分隔线。
+/// `registry` 默认是真表，测试可换
+export function TrayBody({
   state,
   host,
+  registry = AGENTS,
 }: {
-  blocks: TrayBlock[];
   state: AgentState;
   host: TrayHost;
+  registry?: ReadonlyArray<AgentEntry>;
 }) {
+  const usage = trayUsage(state.usage);
+  const rows = trayModelRows(registry, state);
+  const notice = trayModelsNotice(state);
   return (
     <>
-      {blocks.map((block) => (
-        <section key={block.id} className="tray__agent" aria-label={block.name}>
-          <div className="tray__head">
-            <AgentIcon id={block.id} name={block.name} size={16} />
-            <span className="tray__name">{block.name}</span>
-            {/* 名字后一段弱字（用量的重置时间），不是控件 */}
-            {block.note ? <span className="tray__head-note">{block.note}</span> : null}
-          </div>
-          {block.rows.map((row) => (
-            <row.Row key={row.id} agent={block.id} title={row.title} state={state} tray={host} />
-          ))}
-        </section>
-      ))}
+      {usage ? (
+        <>
+          <TrayUsageSection usage={usage} host={host} />
+          <hr className="tray__rule" />
+        </>
+      ) : null}
+      {rows.length > 0 || notice === "unreadable" ? (
+        <>
+          <TrayModelsSection rows={rows} state={state} host={host} notice={notice} />
+          <hr className="tray__rule" />
+        </>
+      ) : null}
     </>
+  );
+}
+
+/// 段名：11 / 600 系统次要色（系统菜单的小标题，不转大写），左沿 16
+function TraySection({ title, children }: { title: string; children: ReactNode }) {
+  const id = useId();
+  return (
+    <section className="tray__section" aria-labelledby={id}>
+      <h2 className="tray__title" id={id}>
+        {title}
+      </h2>
+      {children}
+    </section>
+  );
+}
+
+/// `用量` 段：菜单栏上那两项各一块，末尾 `查看全部用量`（菜单项，悬停整行强调色）+ 右侧 `还有 N 项 ›`
+function TrayUsageSection({ usage, host }: { usage: TrayUsage; host: TrayHost }) {
+  return (
+    <TraySection title={t("tray.usage.title")}>
+      {usage.items.map((item) => (
+        <UsageTrayBlock key={item.id} usage={item} tray={host} />
+      ))}
+      <Menu context="panel" label={t("tray.usage.title")}>
+        <MenuItem
+          count={usage.rest > 0 ? tn("tray.usage.more", usage.rest) : undefined}
+          onSelect={() => void api.trayOpenMain("usage", null)}
+        >
+          {t("tray.usage.all")}
+        </MenuItem>
+      </Menu>
+    </TraySection>
+  );
+}
+
+/// `第三方模型` 段：每个能接的 agent 一行（行首图标 + 模型页里的名字 + 右端 [键位 12 开关]），画法在注册表的节上
+function TrayModelsSection({
+  rows,
+  state,
+  host,
+  notice,
+}: {
+  rows: TrayModelRow[];
+  state: AgentState;
+  host: TrayHost;
+  /// 段名下那一行（读不到状态 / 路由没在跑），在各家之上
+  notice: TrayModelsNotice | null;
+}) {
+  return (
+    <TraySection title={t("tray.models.title")}>
+      {notice ? <TrayModelsNoticeLine notice={notice} host={host} /> : null}
+      {/* 一家一组：家与家之间留空（同 `用量` 段块与块之间） */}
+      {rows.map((row) => (
+        <TrayAgentGroup key={row.key}>
+          {(announce) => (
+            <row.Row
+              agent={row.agent}
+              name={row.name}
+              title={row.title}
+              state={state}
+              tray={host}
+              announce={announce}
+            />
+          )}
+        </TrayAgentGroup>
+      ))}
+    </TraySection>
+  );
+}
+
+/// `第三方模型` 段名下那一行（#472 Q3）：一句灰字（12 系统次要色，同第二行的灰字，放不下照常折行、这一行跟着长高）
+/// …… 右端一颗系统小按键，**放在键位上**（开关左边 12，开关那一格空着），与各家的 `启动` / `重启` 对成一列。
+/// - 读不到状态：`无法读取状态` + `查看`（读屏与提示框 `在 Sophia 中查看`；主窗口到前面、切到模型页，那里说原因、
+///   给修复的键）。键面不写 `打开 Sophia`：下面的菜单项就叫这个
+/// - 路由没在跑：`无法连接第三方模型` + `重启`（托盘的键名只有 `启动` / `重启` 两种；读屏与提示框全称
+///   `重启第三方模型的连接`，包含键面的字），重新接上路由。重启没成：同面板里别的做不成，主窗口到前面把原话带过去
+function TrayModelsNoticeLine({ notice, host }: { notice: TrayModelsNotice; host: TrayHost }) {
+  const [busy, setBusy] = useState(false);
+  const restart = async () => {
+    setBusy(true);
+    try {
+      await host.idle();
+      const next = await api.gatewayRestart();
+      if (host.alive()) host.applyGateway(next);
+    } catch (error) {
+      host.failOver(error);
+    } finally {
+      if (host.alive()) setBusy(false);
+    }
+  };
+  const unreadable = notice === "unreadable";
+  const fullName = unreadable ? t("tray.models.viewName") : t("tray.router.restartName");
+  const busyLabel = t("models.todo.routerRestarting");
+  return (
+    <div className="tray__line">
+      <span className="tray__note">
+        {unreadable ? t("tray.models.unreadable") : t("models.todo.routerDown")}
+      </span>
+      <span className="tray__end">
+        {unreadable ? (
+          <Tooltip content={fullName} placement="bottom">
+            <Button
+              size="compact"
+              ariaLabel={fullName}
+              onClick={() => void api.trayOpenMain("models", null)}
+            >
+              {t("tray.models.view")}
+            </Button>
+          </Tooltip>
+        ) : (
+          <Tooltip content={busy ? busyLabel : fullName} placement="bottom">
+            <BusySlot busy={busy} mode="key" label={busyLabel}>
+              <Button
+                size="compact"
+                ariaDisabled={busy}
+                ariaLabel={busy ? busyLabel : fullName}
+                onClick={busy ? undefined : () => void restart()}
+              >
+                {t("tray.key.restart")}
+              </Button>
+            </BusySlot>
+          </Tooltip>
+        )}
+        {/* 开关那一格空着：键落在各家的键位上，对成一列 */}
+        <span className="tray__switch-gap" aria-hidden="true" />
+      </span>
+    </div>
+  );
+}
+
+/// 一家一组。
+/// - 读屏区：一直挂着、先空着（`role="status"`），没做成的那一句（灰面板）由这一家的行经 `announce`
+///   填进来——不连同内容一起插进去，VoiceOver 才不漏念
+/// - 焦点：键盘焦点在这一组里、而它所在的那颗键做完就消失了（`✓ 已启动`、或让给灰面板）时，焦点不掉到 body：
+///   有灰面板给它的键（`再试一次`），没有给这一家的开关；程序放的焦点不唤起提示框（`focusQuietly`），不盖住结果。
+///   忙碌期间键不重挂，焦点本来就留在键上（BusySlot key）
+function TrayAgentGroup({
+  children,
+}: {
+  children: (announce: (text: string) => void) => ReactNode;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [said, setSaid] = useState("");
+  // 同一句再说一次也要念：先清空，下一帧再填
+  const announce = useCallback((text: string) => {
+    setSaid("");
+    requestAnimationFrame(() => setSaid(text));
+  }, []);
+  useEffect(() => {
+    const group = ref.current;
+    if (!group) return;
+    let inside = false;
+    const onIn = () => {
+      inside = true;
+    };
+    // 焦点去了别处才算离开；被移走的元素不带去向（relatedTarget 为 null），不算
+    const onOut = (event: FocusEvent) => {
+      const next = event.relatedTarget;
+      if (next instanceof Node && !group.contains(next)) inside = false;
+    };
+    const observer = new MutationObserver(() => {
+      if (!inside) return;
+      const active = document.activeElement;
+      if (active && active !== document.body) {
+        if (!group.contains(active)) inside = false;
+        return;
+      }
+      const target =
+        group.querySelector<HTMLElement>("[data-hint-action] button:not([disabled])") ??
+        group.querySelector<HTMLElement>('button:not([disabled]), [tabindex="0"]');
+      if (target) focusQuietly(target);
+    });
+    group.addEventListener("focusin", onIn);
+    group.addEventListener("focusout", onOut);
+    observer.observe(group, { childList: true, subtree: true });
+    return () => {
+      group.removeEventListener("focusin", onIn);
+      group.removeEventListener("focusout", onOut);
+      observer.disconnect();
+    };
+  }, []);
+  return (
+    <div ref={ref} className="tray__agent">
+      {children(announce)}
+      <span className="tray__live" role="status">
+        {said}
+      </span>
+    </div>
   );
 }

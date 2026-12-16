@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { feedback } from "../src/feedback";
 import * as L from "../src/limits";
-import { call, env, feedbackBody, freshIp, postJson, uploadShot } from "./helpers";
+import { budgets, call, env, feedbackBody, freshIp, postJson, uploadShot } from "./helpers";
 
 type Row = Record<string, unknown>;
 const fbBudget = async (k: string) => (await env.FB.prepare("SELECT v FROM budget WHERE k = ?1").bind(k).first<{ v: number }>())!.v;
@@ -165,7 +165,7 @@ describe("POST /v1/feedback", () => {
     restore.push(() => setBudget("feedback_bytes", before));
     restore.push(() => env.FB.prepare("UPDATE daily_count SET n = ?2 WHERE day = ?1 AND kind = 'feedback'").bind(today(), n).run());
     await env.FB.prepare("UPDATE daily_count SET n = ?2 WHERE day = ?1 AND kind = 'feedback'").bind(today(), L.FEEDBACK_PER_DAY).run();
-    await setBudget("feedback_bytes", L.FEEDBACK_STORE_BUDGET_BYTES);
+    await setBudget("feedback_bytes", budgets().feedback);
     expect((await postJson("/v1/feedback", body)).status).toBe(200);
     expect((await env.FB.prepare("SELECT COUNT(*) AS n FROM feedback WHERE id = ?1").bind(body.id).first<{ n: number }>())!.n).toBe(1);
   });
@@ -227,10 +227,36 @@ describe("POST /v1/feedback", () => {
     expect(await owner(s)).toBeNull();
   });
 
-  it("文字的预算满了：503 full，不入库", async () => {
+  it("文字的预算满了：按收到时间删最旧的反馈（连同它的截图）、删到刚好够再存", async () => {
+    // 最旧的一条：收到时间早于库里所有别的反馈
+    const oldShot = await uploadShot();
+    const oldest = feedbackBody({ text: uniq(), shots: [oldShot] });
+    expect((await postJson("/v1/feedback", oldest)).status).toBe(200);
+    await env.FB.prepare("UPDATE feedback SET at = '2000-01-01T00:00:00.000Z' WHERE id = ?1").bind(oldest.id).run();
+    const second = (await env.FB.prepare("SELECT id FROM feedback ORDER BY at, id LIMIT 1 OFFSET 1").first<{ id: string }>())!.id;
+    const before = await fbBudget("feedback_bytes");
+    const shotsBefore = await fbBudget("shot_bytes");
+    restore.push(() => setBudget("feedback_bytes", before));
+    // 账正好满：新的一条要的比最旧那条小，删它一条就够
+    const body = feedbackBody({ text: uniq().slice(0, 4), diagnostics: "" });
+    await setBudget("feedback_bytes", budgets().feedback);
+    const res = await postJson("/v1/feedback", body);
+    expect(res.status).toBe(200);
+    expect((await byText(body.text)).results).toHaveLength(1);
+    expect((await byText(oldest.text)).results).toHaveLength(0);
+    expect(await env.FB.prepare("SELECT COUNT(*) AS n FROM feedback WHERE id = ?1").bind(second).first()).toEqual({ n: 1 });
+    // 它的截图跟着删，截图的账也减掉
+    expect(await owner(oldShot)).toBeUndefined();
+    expect(await fbBudget("shot_bytes")).toBeLessThan(shotsBefore);
+    expect(await fbBudget("feedback_bytes")).toBeLessThanOrEqual(budgets().feedback);
+  });
+
+  it("文字的预算满了、删光也腾不出：503 full，不入库、什么都不删", async () => {
     const before = await fbBudget("feedback_bytes");
     restore.push(() => setBudget("feedback_bytes", before));
-    await setBudget("feedback_bytes", L.FEEDBACK_STORE_BUDGET_BYTES);
+    const count = async () => (await env.FB.prepare("SELECT COUNT(*) AS n FROM feedback").first<{ n: number }>())!.n;
+    const n = await count();
+    await setBudget("feedback_bytes", budgets().feedback + 1024 * 1024 * 1024);
     const s = await uploadShot();
     const body = feedbackBody({ text: uniq(), shots: [s] });
     const res = await postJson("/v1/feedback", body);
@@ -238,12 +264,13 @@ describe("POST /v1/feedback", () => {
     expect(await res.json()).toEqual({ error: "full" });
     expect((await byText(body.text)).results).toHaveLength(0);
     expect(await owner(s)).toBeNull();
+    expect(await count()).toBe(n);
   });
 
   it("截图不合规优先于 busy / full：先回 400，客户端知道要重传", async () => {
     const before = await fbBudget("feedback_bytes");
     restore.push(() => setBudget("feedback_bytes", before));
-    await setBudget("feedback_bytes", L.FEEDBACK_STORE_BUDGET_BYTES);
+    await setBudget("feedback_bytes", budgets().feedback + 1024 * 1024 * 1024);
     const res = await postJson("/v1/feedback", feedbackBody({ text: uniq(), shots: ["0123456789abcdef0123456789abcdef"] }));
     expect(res.status).toBe(400);
   });

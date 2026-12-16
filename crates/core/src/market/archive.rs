@@ -8,7 +8,9 @@
 //! - 解压后的字节流（含 tar 头）总量超过 `MAX_UNPACKED_BYTES` 即停：网络层只数了压缩后的大小，压缩炸弹在这里拦；
 //!   仓库里别处的大文件只流过、不读进内存，不占 skill 的额度；
 //! - 包里任何一条的路径是绝对路径或含 `..`，整个包都不认——codeload 不会产出这种包；
-//! - 软链接、硬链接、设备文件只在落进要取的文件夹时才拒绝（拒绝那一个），别处的不碰也不管。
+//! - 硬链接、设备文件只在落进要取的文件夹时才拒绝（拒绝那一个），别处的不碰也不管；
+//! - 软链接只收「指向这个文件夹里面」的相对链接（#605：仓库根上 `CLAUDE.md → AGENTS.md` 这类），照原样建成软链接，
+//!   等文件都写完才建（不会有文件顺着它写到别处）；绝对路径、指出文件夹的、Windows 上的一律拒绝。
 use super::{log_raw, ArchiveError, MarketResult, MAX_SKILL_BYTES, MAX_UNPACKED_BYTES};
 use flate2::read::GzDecoder;
 use std::cell::Cell;
@@ -132,9 +134,14 @@ fn extract_capped(
             entry.read_to_end(&mut data)?;
         }
         let executable = entry.header().mode().is_ok_and(|m| m & 0o111 != 0);
+        let link = if member.kind == EntryType::Symlink {
+            entry.link_name()?.map(|p| p.into_owned())
+        } else {
+            None
+        };
         for i in wanted {
             let Ok(slot) = &mut slots[i] else { continue };
-            if let Err(e) = slot.accept(member, &data, executable) {
+            if let Err(e) = slot.accept(member, &data, executable, link.as_deref()) {
                 slots[i] = Err(e);
             }
         }
@@ -167,6 +174,8 @@ struct Slot {
     matched: bool,
     /// 落进这个文件夹的文件一共多大（条目头里的大小）
     bytes: u64,
+    /// 指向文件夹里面的软链接（相对这个文件夹的位置 → 链接目标原文）：文件都写完、放到位之前才建
+    links: Vec<(PathBuf, PathBuf)>,
 }
 
 impl Slot {
@@ -215,11 +224,18 @@ impl Slot {
             tmp,
             matched: false,
             bytes: 0,
+            links: Vec::new(),
         })
     }
 
     /// 收下一条落在这个文件夹里的条目
-    fn accept(&mut self, member: &Member, data: &[u8], executable: bool) -> MarketResult<()> {
+    fn accept(
+        &mut self,
+        member: &Member,
+        data: &[u8],
+        executable: bool,
+        link: Option<&Path>,
+    ) -> MarketResult<()> {
         self.matched = true;
         let sub = &member.rel[self.comps.len()..];
         let shown = member.display();
@@ -239,7 +255,13 @@ impl Slot {
                 write_file(&file, data, executable).map_err(|e| write_err(&shown, &file, e))
             }
             // 包里的路径进日志，不进给人看的一句（这些原因只出在装、更新的提示条里）
-            EntryType::Symlink => Err(refused(crate::t!("market.archive.symlink"), &shown)),
+            EntryType::Symlink => match link.filter(|target| link_stays_inside(sub, target)) {
+                Some(target) if cfg!(unix) => {
+                    self.links.push((join(sub), target.to_path_buf()));
+                    Ok(())
+                }
+                _ => Err(refused(crate::t!("market.archive.symlink"), &shown)),
+            },
             EntryType::Link => Err(refused(crate::t!("market.archive.hardlink"), &shown)),
             EntryType::Char | EntryType::Block | EntryType::Fifo => {
                 Err(refused(crate::t!("market.archive.device"), &shown))
@@ -257,6 +279,10 @@ impl Slot {
         };
         if !self.matched {
             return Err(crate::t!("market.archive.noFolder", shown = shown));
+        }
+        for (at, target) in &self.links {
+            let link = self.tmp.path().join(at);
+            make_link(target, &link).map_err(|e| write_err(&shown, &link, e))?;
         }
         let skill_md = fs::symlink_metadata(self.tmp.path().join("SKILL.md"));
         if !skill_md.is_ok_and(|m| m.is_file()) {
@@ -285,6 +311,52 @@ impl Slot {
         let _ = self.tmp.keep();
         Ok(())
     }
+}
+
+/// 软链接（在文件夹里的位置 `at`，分段）的目标是否留在文件夹里面：只认相对路径，形如
+/// `(../)*名字/名字…`——`..` 只能在最前面（链接所在的目录是真目录，`..` 按字面算就是实际去处），
+/// 之后只往下走；往上不能越过文件夹本身，也不能指向文件夹自己或空目标
+fn link_stays_inside(at: &[OsString], target: &Path) -> bool {
+    if at.is_empty() {
+        return false;
+    }
+    let raw = target.as_os_str().to_string_lossy();
+    if raw.is_empty() || raw.contains(['\\', '\0']) {
+        return false;
+    }
+    let mut depth = at.len() as isize - 1;
+    let mut down = false;
+    for comp in target.components() {
+        match comp {
+            Component::ParentDir if !down => {
+                depth -= 1;
+                if depth < 0 {
+                    return false;
+                }
+            }
+            Component::Normal(_) => {
+                down = true;
+                depth += 1;
+            }
+            Component::CurDir => {}
+            _ => return false,
+        }
+    }
+    down
+}
+
+#[cfg(unix)]
+fn make_link(target: &Path, link: &Path) -> io::Result<()> {
+    if let Some(parent) = link.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    std::os::unix::fs::symlink(target, link)
+}
+
+#[cfg(not(unix))]
+fn make_link(_target: &Path, _link: &Path) -> io::Result<()> {
+    // `accept` 在非 Unix 上已拒收软链接，走不到这里
+    Err(io::Error::new(io::ErrorKind::Unsupported, "symlink"))
 }
 
 /// 仓库内路径 → 分段；`.`、`..`、`\`、空段都不认。空串＝仓库根
@@ -517,6 +589,32 @@ mod tests {
         let mut gz = GzEncoder::new(Vec::new(), Compression::fast());
         gz.write_all(&tar).unwrap();
         gz.finish().unwrap()
+    }
+
+    /// #511：真包里几个 skill 的内容指纹一次算出，与解出来放到本地后算的一样；包里没有的为 None
+    #[test]
+    fn package_fingerprints_match_the_extracted_folders() {
+        let bytes = sample();
+        let paths = vec![
+            "skills/pdf".to_string(),
+            "/skills/docx/".to_string(),
+            "skills/nope".to_string(),
+        ];
+        let prints = crate::market::install::package_fingerprints(&bytes, &paths);
+        let t = TempTree::new();
+        let dest = t.root().join("pdf");
+        let pick = Pick {
+            path: "skills/pdf".into(),
+            dest: dest.clone(),
+        };
+        extract(&bytes, &[pick])[0].clone().unwrap();
+        assert_eq!(
+            prints["skills/pdf"],
+            Some(crate::market::treehash::content_sha(&dest).unwrap())
+        );
+        assert!(prints["/skills/docx/"].is_some());
+        assert_ne!(prints["skills/pdf"], prints["/skills/docx/"]);
+        assert_eq!(prints["skills/nope"], None);
     }
 
     /// 像 codeload 那样：pax 全局头 + 顶层 `skills-main/` + 两个 skill 与一些别的
@@ -807,6 +905,64 @@ mod tests {
         assert!(results[3].as_ref().unwrap_err().contains("设备文件"));
         assert_eq!(results[4], Ok(()));
         assert_eq!(names(&store), vec!["ok"]);
+    }
+
+    /// #605：指向文件夹里面的相对软链接照原样建（web-access 仓库根上的 `CLAUDE.md → AGENTS.md`）；
+    /// 指出文件夹的、`..` 夹在中间的、指向文件夹自己的照旧拒绝
+    #[cfg(unix)]
+    #[test]
+    fn keeps_relative_links_that_stay_inside_pick() {
+        let t = TempTree::new();
+        let store = t.dir("store");
+        let archive = tgz(&[
+            E::Pax(SHA),
+            E::Dir("r-main/"),
+            E::File("r-main/SKILL.md", "x"),
+            E::Symlink("r-main/CLAUDE.md", "AGENTS.md"),
+            E::File("r-main/AGENTS.md", "agents"),
+            E::Symlink("r-main/docs/up.md", "../AGENTS.md"),
+            E::Symlink("r-main/docs/here", "./sub"),
+        ]);
+        let dest = store.join("web");
+        let results = extract(&archive, &[pick("", dest.clone())]);
+        assert!(results[0].is_ok(), "{results:?}");
+        assert_eq!(
+            fs::read_link(dest.join("CLAUDE.md")).unwrap(),
+            Path::new("AGENTS.md")
+        );
+        assert_eq!(
+            fs::read_to_string(dest.join("CLAUDE.md")).unwrap(),
+            "agents"
+        );
+        assert_eq!(
+            fs::read_to_string(dest.join("docs/up.md")).unwrap(),
+            "agents"
+        );
+        assert!(fs::symlink_metadata(dest.join("docs/here"))
+            .unwrap()
+            .file_type()
+            .is_symlink());
+
+        for (at, to) in [
+            ("r-main/s/out", "../x"),
+            ("r-main/s/deep/out", "../../../x"),
+            ("r-main/s/mid", "a/../../x"),
+            ("r-main/s/self", ".."),
+            ("r-main/s/abs", "/etc/passwd"),
+        ] {
+            let archive = tgz(&[
+                E::Dir("r-main/"),
+                E::File("r-main/s/SKILL.md", "x"),
+                E::Symlink(at, to),
+            ]);
+            let dest = store.join("bad");
+            let results = extract(&archive, &[pick("s", dest.clone())]);
+            assert!(
+                results[0].as_ref().unwrap_err().contains("软链接"),
+                "{at} -> {to}"
+            );
+            assert!(fs::symlink_metadata(&dest).is_err());
+        }
     }
 
     #[test]

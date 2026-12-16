@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { COUNT_MAX, DAILY_STORE_BUDGET_BYTES, NEW_INSTALLS_PER_DAY } from "../src/limits";
-import { dailyBody, env, postJson, utcDay } from "./helpers";
+import { COUNT_MAX, NEW_INSTALLS_PER_DAY } from "../src/limits";
+import { budgets, dailyBody, env, postJson, utcDay, uuid } from "./helpers";
 
 const rowsFor = (id: string) =>
   env.DB.prepare("SELECT * FROM daily WHERE install_id = ?1").bind(id).all<Record<string, string>>();
@@ -67,11 +67,11 @@ describe("POST /v1/daily", () => {
       }
     });
 
-    it("总字节到预算：谁的新行都不存，已有的行照样更新", async () => {
+    it("总字节到预算、又没有不再收的旧日子可删：谁的新行都不存，已有的行照样更新", async () => {
       const existing = dailyBody();
       expect((await postJson("/v1/daily", existing)).status).toBe(200);
       const saved = await budget();
-      await setBudget(DAILY_STORE_BUDGET_BYTES);
+      await setBudget(budgets().daily);
       try {
         const fresh = dailyBody();
         expect((await postJson("/v1/daily", fresh)).status).toBe(202);
@@ -85,6 +85,46 @@ describe("POST /v1/daily", () => {
         await setBudget(saved);
       }
     });
+  });
+
+  it("总字节到预算：把最旧的一天（已经不再收的日子）先并进按天汇总再删，腾出地方存新行；还在收的日子不动", async () => {
+    const budget = async () => (await env.DB.prepare("SELECT v FROM budget WHERE k = 'daily_bytes'").first<{ v: number }>())!.v;
+    const old = utcDay(-40);
+    const insert = (id: string, version: string, counts: object) =>
+      env.DB.prepare("INSERT INTO daily VALUES (?1, ?2, ?3, 'macos15', 'arm64', ?4, ?5)").bind(id, old, version, JSON.stringify(counts), `${old}T12:00:00Z`);
+    const before = await budget();
+    await env.DB.batch([
+      insert(uuid(), "1.0.0", { self: { panic: 1 }, external: { network: 2 } }),
+      insert(uuid(), "1.1.0", { self: { panic: 2 }, external: {} }),
+    ]);
+    const oldBytes = (await budget()) - before;
+    const recent = dailyBody({ day: utcDay(-31) });
+    expect((await postJson("/v1/daily", recent)).status).toBe(200);
+    const recentRows = await env.DB.prepare("SELECT COUNT(*) AS n FROM daily WHERE day >= ?1").bind(utcDay(-31)).first<{ n: number }>();
+
+    const cap = budgets().daily;
+    const booked = await budget();
+    await env.DB.prepare("UPDATE budget SET v = ?1 WHERE k = 'daily_bytes'").bind(cap).run();
+    const fresh = dailyBody();
+    const res = await postJson("/v1/daily", fresh);
+    expect(res.status).toBe(200);
+    expect((await rowsFor(fresh.installId)).results).toHaveLength(1);
+    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM daily WHERE day = ?1").bind(old).first()).toEqual({ n: 0 });
+    const s = await env.DB.prepare("SELECT * FROM daily_summary WHERE day = ?1").bind(old).first<Record<string, string | number>>();
+    expect(s!.installs).toBe(2);
+    expect(JSON.parse(s!.by_version_json as string)).toEqual({ "1.0.0": 1, "1.1.0": 1 });
+    expect(JSON.parse(s!.counts_json as string)).toEqual({ self: { panic: 3 }, external: { network: 2 } });
+    // 31 天前的那天还在收，不删
+    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM daily WHERE day >= ?1").bind(utcDay(-31)).first()).toEqual({ n: recentRows!.n + 1 });
+    // 账：删掉的那两行减掉、新的一行（含新电脑）加上
+    const grown = (await budget()) - (cap - oldBytes);
+    expect(grown).toBeGreaterThan(0);
+    expect(await budget()).toBeLessThan(cap + grown);
+    // 还原成真实的账
+    await env.DB.batch([
+      env.DB.prepare("UPDATE budget SET v = ?1 WHERE k = 'daily_bytes'").bind(booked - oldBytes + grown),
+      env.DB.prepare("DELETE FROM daily_summary WHERE day = ?1").bind(old),
+    ]);
   });
 
   it("不同天各一行", async () => {

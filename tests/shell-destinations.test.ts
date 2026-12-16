@@ -10,7 +10,7 @@ import {
 /// 目的地表（spec 2026-09-26-object-first-navigation R1 R2）：侧栏、快捷键、应用菜单「显示」同源
 
 // 2026-09-30 产品负责人决定侧栏仍叫「模型」（取代同日改名「第三方模型」），应用菜单「显示」同源；src-tauri/src/menu.rs 的测试写死的也是「模型」
-test("AC4 目的地依次是 SKILLS ⌘1、MCP ⌘2、模型 ⌘3、用量 ⌘4；快捷键写死在表里，不按顺序推算", () => {
+test("AC4 目的地依次是 Skills ⌘1、MCP ⌘2、模型 ⌘3、用量 ⌘4（菜单与侧栏同样原样，#313 R4）；快捷键写死在表里，不按顺序推算", () => {
   assert.deepEqual(
     DESTINATIONS.map((d) => [d.id, d.shortcut]),
     [
@@ -21,7 +21,7 @@ test("AC4 目的地依次是 SKILLS ⌘1、MCP ⌘2、模型 ⌘3、用量 ⌘4�
     ],
   );
   assert.deepEqual(destinationMenuItems(), [
-    { command: "dest-skills", label: "SKILLS", accelerator: "CmdOrCtrl+1" },
+    { command: "dest-skills", label: "Skills", accelerator: "CmdOrCtrl+1" },
     { command: "dest-mcp", label: "MCP", accelerator: "CmdOrCtrl+2" },
     { command: "dest-models", label: "模型", accelerator: "CmdOrCtrl+3" },
     { command: "dest-usage", label: "用量", accelerator: "CmdOrCtrl+4" },

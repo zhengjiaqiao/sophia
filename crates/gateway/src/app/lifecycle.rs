@@ -46,11 +46,26 @@ impl PortNotice {
     }
 }
 
-/// 某一家没做成：哪一家、错误代码（`desktop_busy`、`router_down`…）与当前语言的说明
+/// 路由起不来时「!」里的那段：端口与原因（原因多是系统原文或端口的说明），去隐私
+fn router_down_detail(port: u16, reason: &str) -> String {
+    sophia_core::redact::redact(&format!("port {port}: {reason}"))
+}
+
+/// 退出收尾里没做成的是哪一步（#444）：设置没改回官方，还是改回了、只是没重启
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum FamilyStep {
+    Restore,
+    Restart,
+}
+
+/// 某一家没做成：哪一家、哪一步（只有退出收尾里的 Codex 分得清，其余为 `None`）、错误代码（`desktop_busy`、`router_down`…）
+/// 与当前语言的说明
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FamilyError {
     pub agent: Agent,
+    pub step: Option<FamilyStep>,
     pub code: String,
     pub message: String,
 }
@@ -59,8 +74,16 @@ impl FamilyError {
     fn new(agent: Agent, error: AppError) -> Self {
         Self {
             agent,
+            step: None,
             code: error.code.to_owned(),
             message: error.message,
+        }
+    }
+
+    fn at(agent: Agent, step: FamilyStep, error: AppError) -> Self {
+        Self {
+            step: Some(step),
+            ..Self::new(agent, error)
         }
     }
 }
@@ -125,24 +148,16 @@ impl App {
         match self.bring_up(settings) {
             Ok(None) => Ok(()),
             Ok(Some(_)) => self.follow_port_move(settings),
+            // 端口与起不来的原因只进详情（第二层），第一层只说结果与哪份配置没动
             Err(reason) => Err(AppError::new(
                 "router_down",
                 match untouched {
-                    Untouched::Codex => {
-                        sophia_core::t!("models.app.routerNotReady", port = port, error = reason)
-                    }
-                    Untouched::Claude => sophia_core::t!(
-                        "models.claude.routerNotReadyBusy",
-                        port = port,
-                        error = reason
-                    ),
-                    Untouched::WorkBuddy => sophia_core::t!(
-                        "models.workbuddy.routerNotReady",
-                        port = port,
-                        error = reason
-                    ),
+                    Untouched::Codex => sophia_core::t!("models.app.routerNotReady"),
+                    Untouched::Claude => sophia_core::t!("models.claude.routerNotReadyBusy"),
+                    Untouched::WorkBuddy => sophia_core::t!("models.workbuddy.routerNotReady"),
                 },
-            )),
+            )
+            .with_detail(router_down_detail(port, &reason))),
         }
     }
 
@@ -330,14 +345,8 @@ impl App {
                     };
                     report.errors.push(FamilyError::new(
                         agent,
-                        AppError::new(
-                            "router_down",
-                            sophia_core::t!(
-                                "models.app.routerNotReady",
-                                port = settings.port,
-                                error = reason
-                            ),
-                        ),
+                        AppError::new("router_down", sophia_core::t!("models.app.routerNotReady"))
+                            .with_detail(router_down_detail(settings.port, &reason)),
                     ));
                 }
                 report.notice = self.notice();
@@ -356,6 +365,12 @@ impl App {
         }
         if claude.enabled && (claude.applied.is_none() || moved.is_some()) {
             if let Err(error) = self.open_claude_locked(false) {
+                report.errors.push(FamilyError::new(Agent::Claude, error));
+            }
+        } else if claude.applied.is_some() {
+            // 上次没收尾、Claude 还在第三方模式：桌面应用的文件不动，只把清单里各家的上游信息换成现在的
+            // （一样就不写）
+            if let Err(error) = self.refresh_claude_routing() {
                 report.errors.push(FamilyError::new(Agent::Claude, error));
             }
         }
@@ -414,10 +429,13 @@ impl App {
             Some(Ok(())) => {
                 progress(QuitStep::RestartingCodex);
                 if let Err(error) = self.restart_codex() {
-                    failures.push(FamilyError::new(Agent::Codex, error));
+                    failures.push(FamilyError::at(Agent::Codex, FamilyStep::Restart, error));
                 }
             }
-            Some(Err(error)) => failures.push(FamilyError::new(Agent::Codex, error)),
+            // 没改回（写不进、读不出、写完仍指着路由）：不重启，界面不能说「已改回」
+            Some(Err(error)) => {
+                failures.push(FamilyError::at(Agent::Codex, FamilyStep::Restore, error))
+            }
             None => {}
         }
         // WorkBuddy：拿掉 Sophia 的条目（它自动重读，不用重启）；「开着」不变，下次打开写回
@@ -449,14 +467,17 @@ impl App {
         self.remove_workbuddy_for_exit();
         // 每个停下的地方记一条日志（spec 2026-10-04-local-diagnostics R4）：界面上照旧不报错
         let snapshot = self.read_config();
-        let Ok(snapshot) = snapshot.inspect_err(|e| log::warn!("退出时读 Codex 设置失败：{e}"))
+        let Ok(snapshot) =
+            snapshot.inspect_err(|e| log::warn!("reading Codex settings on quit failed: {e}"))
         else {
             return;
         };
         // 网关设置读不出（settings.json 坏了，spec S7）：Codex 照样要改回，否则它指着一个不在的网关；
         // 只是启用前的默认模型还原不了、设置文件不写
         let settings = self.load().inspect_err(|e| {
-            log::warn!("退出时读网关设置失败，只改回 Codex 设置：{e}");
+            log::warn!(
+                "reading gateway settings on quit failed, restoring Codex settings only: {e}"
+            );
         });
         let managed = match &settings {
             Ok(settings) => self.managed(settings),
@@ -467,27 +488,29 @@ impl App {
         }
         let Ok(mut settings) = settings else {
             let removed = config::remove(&snapshot.text, &managed, false);
-            let Ok(removed) = removed.inspect_err(|e| log::warn!("退出时改回 Codex 设置失败：{e}"))
+            let Ok(removed) =
+                removed.inspect_err(|e| log::warn!("restoring Codex settings on quit failed: {e}"))
             else {
                 return;
             };
             if let Err(e) = self.write_config(&snapshot, &removed.text) {
-                log::warn!("退出时写回 Codex 设置失败：{e}");
+                log::warn!("writing Codex settings on quit failed: {e}");
             }
             return;
         };
         let reset = reset_default_model(&snapshot.text, &settings, &settings.published_slugs);
         let removed = config::remove(&reset, &managed, settings.added_newline);
-        let Ok(removed) = removed.inspect_err(|e| log::warn!("退出时改回 Codex 设置失败：{e}"))
+        let Ok(removed) =
+            removed.inspect_err(|e| log::warn!("restoring Codex settings on quit failed: {e}"))
         else {
             return;
         };
         if let Err(e) = self.write_config(&snapshot, &removed.text) {
-            log::warn!("退出时写回 Codex 设置失败：{e}");
+            log::warn!("writing Codex settings on quit failed: {e}");
             return;
         }
         if config::inspect(&removed.text, &managed).is_ok_and(|i| i.points_at_router) {
-            log::warn!("退出时改回 Codex 设置后仍指向路由");
+            log::warn!("Codex settings still point at the router after restoring on quit");
             return;
         }
         let now = (self.deps.now)();
@@ -495,7 +518,7 @@ impl App {
         settings.changed_at = Some(now);
         settings.record_change(now, false);
         if let Err(e) = self.save(&settings) {
-            log::warn!("退出时存网关设置失败：{e}");
+            log::warn!("saving gateway settings on quit failed: {e}");
         }
     }
 

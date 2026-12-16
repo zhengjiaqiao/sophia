@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Activity, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { api } from "./api";
@@ -16,13 +16,6 @@ import type {
 import { appFaultView, parseBackendError } from "./backendError.ts";
 import type { AppFault } from "./backendError.ts";
 import SkillsTab from "./SkillsTab";
-import {
-  agentsOverCapOf,
-  keepDismissed,
-  loadOverCapDismissed,
-  overCapWanted,
-  saveOverCapDismissed,
-} from "./agentsOverCap";
 import McpTab from "./McpTab";
 import { SettingsPage } from "./pages/SettingsPage";
 import { appUpdates, useAppUpdate } from "./useAppUpdate";
@@ -30,19 +23,14 @@ import { RECHECK_TICK_MS } from "./appUpdate";
 import { mcpDomains, mirrorFailedNote } from "./mcpView";
 import { joinReasons, keyHintNote } from "./mcpKeyHint";
 import { loadHome } from "./pathText";
-import {
-  loadProjectSort,
-  projectName,
-  saveProjectSort,
-  sortProjects,
-  unionProjects,
-  type ProjectSort,
-} from "./sidebarProjects";
+import { projectName, sortProjects, unionProjects } from "./sidebarProjects";
+import { addedProject } from "./scopeView";
 import {
   dismissFormDialogs,
   formDialogOpen,
   NoticePanel,
   PageHead,
+  CornerToast,
   Toast,
   ToastCount,
   ToastStack,
@@ -53,7 +41,7 @@ import { Sidebar, type SidebarItem } from "./shell/Sidebar";
 import { AGENTS } from "./shell/agents";
 import { ModelsPage } from "./shell/ModelsPage";
 import { UsagePage } from "./usage/UsagePage";
-import { visibleAgents, type AgentState } from "./shell/agentRegistry";
+import { modelsEntry, visibleAgents, type AgentState } from "./shell/agentRegistry";
 import { DESTINATIONS, destinationLabel, isScoped } from "./shell/destinations";
 import {
   faceOf,
@@ -61,14 +49,20 @@ import {
   goFace,
   goLocation,
   goRow,
+  goSlot,
+  isProjectKey,
   locationOf,
   loadNav,
   locationsOf,
   resolveNav,
   saveNav,
+  slotOf,
+  type Location,
   type Destination,
   type Nav,
+  type ScopedDestination,
 } from "./shell/nav";
+
 import {
   isMenuCommand,
   menuState,
@@ -89,6 +83,9 @@ import { CrashNotice, FeedbackHost } from "./feedback";
 import { SettingsRepairedNotice } from "./settingsRepaired";
 import "./App.css";
 
+/// 有 `我的 ｜ 发现` 两面的页（机面里按这个次序挂：离开时 `发现` 有进行中的工作就留着，#684）
+const SCOPED_PAGES: ReadonlyArray<ScopedDestination> = ["skills", "mcp"];
+
 /// 文件系统事件与窗口获得焦点后的重扫去抖
 const REFRESH_DELAY = 300;
 
@@ -105,11 +102,14 @@ export default function App() {
   /// 开发版故意让某一页渲染出错（`debug_fault`），验证页面兜底；正式版恒为 null
   const faultPage = useFaultPage();
   const [overview, setOverview] = useState<Overview | null>(null);
+  /// 上一轮扫描失败了：还没有扫描结果时，SKILLS 的空态不再停在「正在读取」（原因与 `再试一次` 在横幅里）
+  const [scanFailed, setScanFailed] = useState(false);
   /// 用户发起的写入正在进行：后台重扫排到它结束之后。**不锁位置切换**——
   /// 忙碌只锁触发它的那个控件（DESIGN「反馈的两种形态 › 忙碌」），由各页自己管
   const [busy, setBusy] = useState(false);
   /// 你在哪（spec 2026-09-26-object-first-navigation R12；2026-09-27-skill-mcp-market R1–R3）：目的地（侧栏选中项）、
-  /// 位置与两页各自的面（`我的 ｜ 发现`）分开记。首次 `SKILLS · 我的 · 全部`，之后记住上次停在哪；升级时从旧记忆换算一次
+  /// 位置分开记。首次 `SKILLS · 我的 · 全部`，之后记住上次停在哪的目的地与位置；升级时从旧记忆换算一次。
+  /// 面（`我的 ｜ 发现`）只属于此刻这一页、这一趟：从外面进 SKILLS / MCP、应用打开时一律落在 `我的`（#684）
   const [nav, setNav] = useState<Nav>(loadNav);
   /// 窗口顶上横幅的故障：后端错误串，出错处可以再给该处的失败句与「再试一次」（设置保存失败，spec #239）
   const [fault, setFault] = useState<AppFault | null>(null);
@@ -130,17 +130,17 @@ export default function App() {
   /// 此刻显示哪张表（SKILLS / MCP）；在模型页、设置时为 null
   const activeTab: Destination | null = isScoped(nav.destination) ? nav.destination : null;
   /// 模型页只在后端确认支持（当前只有 macOS）时才有；null＝还没问出来。
-  /// 读取失败时当作不支持，侧栏不列「模型」
+  /// 读取失败不当作不支持：侧栏照常列「模型」，页里说读不到（`modelsEntry`）
   const [modelsSupported, setModelsSupported] = useState<boolean | null>(null);
   /// 托盘跳到模型页的次数：模型页的 key。已经停在模型页、推入着某家的页时，托盘跳转要落在列表页（spec R41），
   /// 换一个 key 让模型页重新挂上、回到列表页（推入状态只在模型页里，不进 Nav）
   const [modelsVisit, setModelsVisit] = useState(0);
+  /// 托盘 `查看全部用量`：回到用量页本身（推入着「菜单栏显示用量」也退回来），重挂一次
+  const [usageVisit, setUsageVisit] = useState(0);
   /// 用量页（⌘4）只在后端有用量（macOS）时才有；null＝还没问出来，读取失败当作没有
   const [usageSupported, setUsageSupported] = useState<boolean | null>(null);
   const [refreshKey, setRefreshKey] = useState(0);
-  /// 「更多」项目列表的排序：选择记在本机，下次打开照旧
-  const [projectSort, setProjectSort] = useState<ProjectSort>(loadProjectSort);
-  /// 项目路径 → 两种时间；读不到时列表保持并集的次序
+  /// 项目路径 → 最近活跃的时间；读不到时列表保持并集的次序
   const [projectTimes, setProjectTimes] = useState<ReadonlyMap<string, ProjectTimes>>(new Map());
   // 自动同步规则；扫描时顺带取回，域页与添加页都用它
   const [autoLinks, setAutoLinks] = useState<AutoLink[]>([]);
@@ -215,12 +215,18 @@ export default function App() {
         activeTabRef.current === "mcp" ? Promise.resolve(null) : api.scanMcp().catch(() => null),
       ]);
       setOverview(next);
+      setScanFailed(false);
       setAutoLinks(rules);
       if (mcp !== null) setMcpOverview(mcp);
       setRefreshKey((key) => key + 1);
     } catch (e) {
       // 读取类命令出错分两层（#302）：一句「Sophia 的数据读取失败」，原文进「!」；后端没给前缀的整段进「!」
-      setError(String(e), { fallback: t("common.data.readFailed") });
+      // 出错的灰面板给一条往前走的路（DESIGN-components「灰面板」）：横幅带 `再试一次`，重扫一轮
+      setScanFailed(true);
+      setError(String(e), {
+        fallback: t("common.data.readFailed"),
+        retry: { label: t("common.data.retry"), onClick: () => void refreshRef.current() },
+      });
     }
   };
   const refresh = async (): Promise<void> => {
@@ -291,7 +297,7 @@ export default function App() {
     collect(listen("gateway-changed", () => refreshGateway()));
     // 菜单栏面板要求切页；它那边做不成的事也带到这里来说——面板放不下一段解释
     collect(
-      listen<{ page: "models" | "settings" | null; error: string | null }>(
+      listen<{ page: "models" | "settings" | "usage" | null; error: string | null }>(
         "tray-navigate",
         ({ payload }) => {
           if (payload.page === "settings") navigate((n) => goDestination(n, "settings"));
@@ -300,6 +306,10 @@ export default function App() {
             requestLeave(() => setModelsVisit((n) => n + 1));
           }
           if (payload.page === "models") navigate((n) => goDestination(n, "models"));
+          if (payload.page === "usage") {
+            setUsageVisit((n) => n + 1);
+            navigate((n) => goDestination(n, "usage"));
+          }
           if (payload.error) setError(payload.error);
         },
       ),
@@ -375,30 +385,24 @@ export default function App() {
     refreshGateway();
   });
   // 项目列表（spec 2026-09-26-object-first-navigation R4 R10）：skill 与 MCP 两边自动发现的项目的并集，
-  // 与当前在哪一页无关。例如没有 skill 的 WeiboAP agent 也在里面。手动选的项目也在里面，设置「生效范围」里取消勾的不在（core 不扫它们）
+  // 与当前在哪一页无关。例如只配了 MCP、没有 skill 的项目也在里面。手动选的项目也在里面，设置「生效范围」里取消勾的不在（core 不扫它们）
   const mcpDomainList = useMemo(
     () =>
       mcpOverview === null
         ? []
         : mcpDomains(mcpOverview).map((d) => ({
             key: d.key,
-            // MCP 那边的名字带「项目 · 」前缀；筛选片只写项目名，WeiboAP 的 agent 保留它的显示名
-            label: d.targets.some((t) => t.harnessId === "weiboap")
-              ? d.label
-              : projectName(d.key.slice("project:".length)),
+            // MCP 那边的名字带「项目 · 」前缀；筛选片只写项目名
+            label: projectName(d.key.slice("project:".length)),
           })),
     // 名字里有文案（「项目 · 」前缀），换了语言重算
     [mcpOverview, lang],
   );
   const projects = useMemo(() => unionProjects(domains, mcpDomainList), [domains, mcpDomainList]);
-  /// 筛选片按最近活跃取前 6 个；「更多」列表按用户选的排序
+  /// 按最近活跃排：筛选片取前几个，其余收进末位，⌘P 列全部（#665 起不再给排序切换：创建也算活跃）
   const recentProjects = useMemo(
-    () => sortProjects(projects, projectTimes, "active"),
+    () => sortProjects(projects, projectTimes),
     [projects, projectTimes],
-  );
-  const sortedProjects = useMemo(
-    () => sortProjects(projects, projectTimes, projectSort),
-    [projects, projectTimes, projectSort],
   );
   // 项目变了、或又扫了一轮（活跃时间会走），重读时间；读不到不报错，只是不排序
   const projectPathsKey = projects.map((p) => p.path).join("\n");
@@ -415,10 +419,6 @@ export default function App() {
       cancelled = true;
     };
   }, [projectPathsKey, refreshKey]);
-  const chooseSort = (sort: ProjectSort) => {
-    setProjectSort(sort);
-    saveProjectSort(sort);
-  };
 
   /// 安装类推入页的 `给谁用` / `写进哪些 agent`：已安装的 agent 与设置里 `显示的 agent`。
   /// 每轮扫描后重读（设置里改了名单、新装了 agent）；读不到就当一个都没有，不报错
@@ -434,7 +434,7 @@ export default function App() {
     };
   }, [refreshKey]);
   /// 已安装的产品（含只有 MCP 的 Claude Desktop），名单按品牌：品牌勾着，它的产品都在 `shown` 里（#251）
-  const installContext: InstallContext = useMemo(() => {
+  const installContext: Omit<InstallContext, "mine"> = useMemo(() => {
     const installed = (harnesses?.harnesses ?? []).filter((h) => h.installed);
     const agents = installed.map((h) => ({
       id: h.id,
@@ -448,30 +448,19 @@ export default function App() {
       brandName: h.brandName,
     }));
     return {
-      mine: locationOf(nav),
-      places: {
-        recent: recentProjects,
-        sorted: sortedProjects,
-        sort: projectSort,
-        onSort: chooseSort,
-      },
+      places: { recent: recentProjects, sorted: recentProjects },
       agents,
       shown: installed.filter((h) => h.enabled).map((h) => h.id),
     };
-    // chooseSort 每次渲染是新函数，只写本地状态与本机记忆
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [harnesses, nav, recentProjects, sortedProjects, projectSort]);
-
-  /// 装的 agent 多于列表上限时 SKILLS 页筛选行下那块灰面板（issue #109）：关掉的那一批记在本机；
-  /// 装的集合一变（不管停在哪一页）关掉的记录就作废，再超上限时再出
-  const [overCapDismissed, setOverCapDismissed] = useState(loadOverCapDismissed);
-  useEffect(() => {
-    const keep = keepDismissed(harnesses, overCapDismissed);
-    if (keep === overCapDismissed) return;
-    setOverCapDismissed(keep);
-    saveOverCapDismissed(keep);
-  }, [harnesses, overCapDismissed]);
-  const agentsOverCap = agentsOverCapOf(harnesses);
+  }, [harnesses, recentProjects]);
+  /// 各页自己的：默认装到这一页 `我的` 的位置（另一页的 `发现` 保活在后台时也按它自己的，#684）
+  const installFor: Record<ScopedDestination, InstallContext> = useMemo(
+    () => ({
+      skills: { ...installContext, mine: nav.location.skills },
+      mcp: { ...installContext, mine: nav.location.mcp },
+    }),
+    [installContext, nav.location.skills, nav.location.mcp],
+  );
 
   /// 模型页的节由注册表生成（shell/agents.tsx）：Codex 与 Claude（桌面应用）的第三方模型，只在 macOS 上有。
   /// 侧栏「模型」后的橙点＝任一家开着，与模型页开关、托盘开关读同一份状态，同一帧亮灭
@@ -482,12 +471,18 @@ export default function App() {
     gatewayError,
   };
   const visible = visibleAgents(AGENTS, agentState);
-  const modelsAvailable = visible.known ? visible.agents.length > 0 : null;
-  /// 上次停在模型页、还没问出支不支持时：侧栏照样列「模型」并选中它，页里出忙碌空态（问出不支持再退回 SKILLS）
-  const modelsLoading = !visible.known && nav.destination === "models";
+  /// 侧栏「模型」在不在、页里出不出忙碌空态、落点据什么判断（`modelsEntry`）：上次停在模型页、还没问出支不支持时
+  /// 照样列「模型」并选中它，页里出忙碌空态（问出不支持再退回 SKILLS）；状态整个读不回来时入口照常列，进去是「无法读取」的灰面板
+  const models = modelsEntry(
+    visible,
+    gatewayState === null && gatewayError !== null,
+    nav.destination === "models",
+  );
+  const modelsAvailable = models.available;
+  const modelsLoading = models.loading;
   const sidebarItems: SidebarItem[] = DESTINATIONS.filter(
     (d) =>
-      (d.id !== "models" || visible.agents.length > 0 || modelsLoading) &&
+      (d.id !== "models" || models.listed) &&
       // 用量：有才列；还没问出来时，只有上次停在用量页才先列着（同模型页）
       (d.id !== "usage" ||
         usageSupported === true ||
@@ -511,13 +506,25 @@ export default function App() {
   }, [nav, projectKeyList?.join("\n"), modelsAvailable, usageSupported]);
 
   /// 这一屏涉及的位置（R2）：SKILLS 与 MCP 都按这个位置集合出表。位置本身（`全部` / `用户级` / 某个项目）是
-  /// 两页清空勾选、收起来源页的键：位置集合会随后台重扫变（`全部` 下多出一个项目），位置不会
-  const scopeKey = locationOf(nav);
-  const locations = locationsOf(
-    locationOf(nav),
-    projects.map((p) => p.key),
-  );
+  /// 两页清空勾选、收起来源页的键：位置集合会随后台重扫变（`全部` 下多出一个项目），位置不会。
+  /// 按页取：另一页保活在后台时（#684）拿它自己的位置
+  const projectKeys = projects.map((p) => p.key);
+  const locationsFor = (page: ScopedDestination) => locationsOf(nav.location[page], projectKeys);
   const face = faceOf(nav);
+  /// 这一页的面：只有此刻停着的那一页可能在 `发现`
+  const faceFor = (page: ScopedDestination) => (nav.destination === page ? face : "mine");
+  /// SKILLS / MCP 的 `发现` 里有进行中的工作（安装页开着，#684）：离开这一页时不卸下，留在 Activity 里
+  const [kept, setKept] = useState<Record<ScopedDestination, boolean>>({
+    skills: false,
+    mcp: false,
+  });
+  const keepPage = useCallback(
+    (page: ScopedDestination) => (work: boolean) =>
+      setKept((k) => (k[page] === work ? k : { ...k, [page]: work })),
+    [],
+  );
+  const keepSkills = useMemo(() => keepPage("skills"), [keepPage]);
+  const keepMcp = useMemo(() => keepPage("mcp"), [keepPage]);
 
   /// 换目的地之后的例行重读：回到 SKILLS 重扫一次（MCP 页由自身 refreshKey 驱动）；
   /// 离开设置时重扫一次，因为设置改了 agent 的启用；停在设置某一节的请求（「关于」「列表里的 agent」）同时清掉
@@ -550,18 +557,45 @@ export default function App() {
   }, [startQuit]);
 
   /// 应用菜单「添加项目…」（同设置「生效范围」的 `+ 项目`）：不换页，弹系统文件夹选择器，选了就加、重扫一轮——
-  /// 新项目出现在筛选行里，停在设置时「生效范围」跟着重读。当不了项目的（主目录、不是文件夹）在顶上说原因
-  const addProjectFromMenu = async () => {
+  /// 新项目出现在筛选行里，停在设置时「生效范围」跟着重读。当不了项目的（主目录、不是文件夹）在顶上说原因。
+  /// 等那一轮重扫回来再返回加进去的项目路径（没选、加不了是 null）
+  const addProjectFromMenu = async (): Promise<string | null> => {
+    let added: string;
     try {
       const path = await api.pickDirectory(t("settings.scope.pickDialog"));
-      if (path === null) return;
-      await api.addProject(path);
+      if (path === null) return null;
+      added = await api.addProject(path);
     } catch (e) {
       setError(String(e));
-      return;
+      return null;
     }
-    void refreshRef.current();
+    await refreshRef.current();
+    return added;
   };
+  /// 末位单子末尾的 `添加项目…`（#665）：同应用菜单那一条，加好后筛选切到这个新项目（排进前面就是那颗胶囊，不然进末位，#671）。等加完之后那一轮重扫回来、
+  /// 项目列表跟上了才认（还不在列表里的位置会被落点纠正打回 `全部`）：认 `project:<加进去的路径>`，认不到再认这次
+  /// 新出现的那一个；只认这一次，认不出就不切、不再等。等的时候用户自己换了位置（`from` 对不上）也不切
+  const [addedTo, setAddedTo] = useState<{
+    key: string;
+    before: ReadonlySet<string>;
+    from: Location;
+  } | null>(null);
+  const addProjectFromList = async () => {
+    const before = new Set(projects.map((p) => p.key));
+    const from = locationOf(navRef.current);
+    setAddedTo(null);
+    const path = await addProjectFromMenu();
+    if (path !== null) setAddedTo({ key: `project:${path}`, before, from });
+  };
+  useEffect(() => {
+    if (addedTo === null || projectKeyList === null) return;
+    setAddedTo(null);
+    if (locationOf(navRef.current) !== addedTo.from) return;
+    const key = addedProject(addedTo.key, addedTo.before, projectKeyList);
+    if (key !== null && isProjectKey(key)) navigate((n) => goLocation(n, key));
+    // projectKeyList 每次渲染是新数组，按内容比
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [addedTo, projectKeyList?.join("\n")]);
 
   // ===== 应用菜单（D15）：菜单栏按下一项 → 换目的地 / 交给设置页 / 作用于输入框 / 交给当前页 =====
   useEffect(() => {
@@ -601,10 +635,10 @@ export default function App() {
     };
   }, [navigate]);
 
-  /// 「更多」项目列表开没开、⌘P 第几次（已开着时再按，焦点回到搜索框）：状态归壳——⌘P 在 `发现` 时先回到 `我的`
+  /// ⌘P「切换项目…」的单子开没开、第几次（已开着时再按，焦点回到搜索框；#671 起它列全部项目，与末位的单子分开）：状态归壳——⌘P 在 `发现` 时先回到 `我的`
   /// （菜单路由里换面），筛选行是那一刻才出现的，列表要跟着它一起打开，不能交给筛选行自己记
   const [projectList, setProjectList] = useState({ open: false, focus: 0 });
-  /// 应用菜单「切换项目…」（⌘P）：打开「更多」项目列表（换面被离开确认拦下、没换成时，这一条不会交到这里）
+  /// 应用菜单「切换项目…」（⌘P）：打开列全部项目的单子（换面被离开确认拦下、没换成时，这一条不会交到这里）
   usePageCommand("switch-project", () =>
     setProjectList((s) => ({ open: true, focus: s.focus + 1 })),
   );
@@ -628,44 +662,48 @@ export default function App() {
       document.removeEventListener("focusout", later);
     };
   }, []);
-  const menu = menuState(nav, flags, editing, sortedProjects.length > 0);
+  const menu = menuState(nav, flags, editing, recentProjects.length > 0);
   useEffect(() => {
     if (!canPopup()) return;
     void api.setMenuState(menu).catch(() => undefined);
   }, [menu.undo, menu.filter, menu.back, menu.switchProject]);
 
-  /// `我的` 表格上方那一行（R2）：左 `位置` 胶囊归壳（位置两页各记各的），右端 `来源` 下拉归各页（`source`）
-  const filterBar = (source: ReactNode) => (
+  /// `我的` 表格上方那一行（R2）：左 `位置` 胶囊归壳（位置两页各记各的），右端 `来源` 下拉归各页（`source`）；
+  /// 项目单子每一项的个数也归各页（`countOf`：这一页在这个位置有几行）
+  const filterBar = (source: ReactNode, countOf?: (location: Location) => number) => (
     <FilterRow
       recent={recentProjects}
-      sorted={sortedProjects}
       location={locationOf(nav)}
       onLocation={(location) => navigate((n) => goLocation(n, location))}
-      sort={projectSort}
-      onSort={chooseSort}
+      slot={slotOf(nav)}
+      onSlot={(slot) => navigate((n) => goSlot(n, slot))}
       listOpen={projectList.open}
       listFocus={projectList.focus}
       onListOpen={(open) => setProjectList((s) => ({ ...s, open }))}
       source={source}
+      countOf={countOf}
+      onAddProject={() => void addProjectFromList()}
     />
   );
 
-  /// SKILLS / MCP 各一页；位置与 `我的 ｜ 发现` 都是两页各记各的
-  const scopedPages: Record<string, () => ReactNode> = {
+  /// SKILLS / MCP 各一页；位置两页各记各的，面只属于此刻这一页（#684）
+  const scopedPages: Record<ScopedDestination, () => ReactNode> = {
     skills: () => (
       <SkillsTab
         overview={overview}
         autoLinks={autoLinks}
         onBusy={setBusyState}
-        locations={locations}
-        scopeKey={scopeKey}
+        locations={locationsFor("skills")}
+        scopeKey={nav.location.skills}
         onRefresh={refresh}
         onError={setError}
         banner={error !== null}
-        face={face}
+        scanFailed={scanFailed}
+        face={faceFor("skills")}
         filterBar={filterBar}
-        install={installContext}
+        install={installFor.skills}
         onDiscover={() => navigate((n) => goFace(n, "discover"))}
+        onDiscoverWork={keepSkills}
         onGoToRow={(domainKey) =>
           navigate((n) =>
             goRow(
@@ -675,39 +713,36 @@ export default function App() {
             ),
           )
         }
-        agentsOverCap={{
-          cap: agentsOverCap,
-          open: overCapWanted(agentsOverCap, overCapDismissed),
-          onDismiss: () => {
-            const key = agentsOverCap?.key ?? null;
-            setOverCapDismissed(key);
-            saveOverCapDismissed(key);
-          },
-          onOpenSettings: () =>
-            navigate(
-              (n) => goDestination(n, "settings"),
-              () => setAgentsRequest({ at: Date.now() }),
-            ),
-        }}
       />
     ),
     mcp: () => (
       <McpTab
-        locations={locations}
-        scopeKey={scopeKey}
+        locations={locationsFor("mcp")}
+        scopeKey={nav.location.mcp}
         onError={setError}
         banner={error !== null}
         onBusy={setBusyState}
         refreshKey={refreshKey}
         onOverview={setMcpOverview}
-        face={face}
+        face={faceFor("mcp")}
         filterBar={filterBar}
-        install={installContext}
+        install={installFor.mcp}
         onDiscover={() => navigate((n) => goFace(n, "discover"))}
+        onDiscoverWork={keepMcp}
         onOpenSettings={() =>
           navigate(
             (n) => goDestination(n, "settings"),
             () => setAgentsRequest({ at: Date.now() }),
+          )
+        }
+        onGoToRow={(domainKey) =>
+          navigate((n) =>
+            goRow(
+              n,
+              domainKey,
+              projects.map((p) => p.key),
+              "mcp",
+            ),
           )
         }
       />
@@ -739,7 +774,7 @@ export default function App() {
         data-fade-left={contentFade.start || undefined}
         data-fade-right={contentFade.end || undefined}
       >
-        <main ref={contentRef} className="face__scroll">
+        <main ref={contentRef} className="face__scroll" data-focus-fallback="">
           {/* 应用级故障：机面顶上、页面头之上，满内容宽 */}
           {fault && (
             <div className="face__banner">
@@ -753,54 +788,71 @@ export default function App() {
           <CrashNotice />
           {/* 设置文件坏了、已另存并重置（spec S7）：提示一次 */}
           <SettingsRepairedNotice />
-          {/* 页面兜底：只包页面这一块，侧栏在外；换页（key）就重置 */}
-          <PageGuard key={nav.destination}>
-            {faultPage === nav.destination && <FaultBomb page={faultPage} />}
-            {nav.destination === "settings" ? (
-              <SettingsPage
-                onError={setError}
-                refreshKey={refreshKey}
-                aboutRequest={aboutRequest ?? undefined}
-                agentsRequest={agentsRequest ?? undefined}
-                onShowUpdates={() =>
-                  navigate((n) => goLocation(goFace(goDestination(n, "skills"), "mine"), "all"))
-                }
-              />
-            ) : nav.destination === "usage" ? (
-              <UsagePage onError={setError} />
-            ) : nav.destination === "models" ? (
-              <ModelsPage
-                key={modelsVisit}
-                entries={visible.agents}
-                state={agentState}
-                loading={modelsLoading}
-                onError={setError}
-                onGatewayState={setGatewayState}
-                banner={error !== null}
-              />
-            ) : (
-              // SKILLS / MCP：页面头左端是 `我的 ｜ 发现` 滑槽，右端留给页面自己的动作（PageHeadActions）
-              <PageHead
-                location
-                lead={
-                  <FaceTabs value={face} onChange={(face) => navigate((n) => goFace(n, face))} />
-                }
-              >
-                {scopedPages[nav.destination]?.() ?? null}
-              </PageHead>
-            )}
-          </PageGuard>
+          {/* SKILLS / MCP：页面头左端是 `我的 ｜ 发现` 滑槽，右端留给页面自己的动作（PageHeadActions）。
+            离开时 `发现` 里有进行中的工作（安装页开着，#684）：这一页不卸下，留在 Activity 里（state 留着、
+            effect 拆掉：Esc、⌘[、⌘Z、菜单亮灭、遮盖都放手），回来落在 `我的`、再切到 `发现` 仍是那一页 */}
+          {SCOPED_PAGES.map((page) =>
+            nav.destination === page || kept[page] ? (
+              <Activity key={page} mode={nav.destination === page ? "visible" : "hidden"}>
+                {/* 页面兜底：只包页面这一块，侧栏在外；换页（卸下再挂上）就重置 */}
+                <PageGuard>
+                  {faultPage === page && <FaultBomb page={faultPage} />}
+                  <PageHead
+                    location
+                    lead={
+                      <FaceTabs
+                        value={faceFor(page)}
+                        onChange={(face) => navigate((n) => goFace(n, face))}
+                      />
+                    }
+                  >
+                    {scopedPages[page]()}
+                  </PageHead>
+                </PageGuard>
+              </Activity>
+            ) : null,
+          )}
+          {!isScoped(nav.destination) && (
+            <PageGuard key={nav.destination}>
+              {faultPage === nav.destination && <FaultBomb page={faultPage} />}
+              {nav.destination === "settings" ? (
+                <SettingsPage
+                  onError={setError}
+                  refreshKey={refreshKey}
+                  aboutRequest={aboutRequest ?? undefined}
+                  agentsRequest={agentsRequest ?? undefined}
+                  onShowUpdates={() =>
+                    navigate((n) => goLocation(goFace(goDestination(n, "skills"), "mine"), "all"))
+                  }
+                />
+              ) : nav.destination === "usage" ? (
+                <UsagePage key={usageVisit} onError={setError} />
+              ) : nav.destination === "models" ? (
+                <ModelsPage
+                  key={modelsVisit}
+                  entries={visible.agents}
+                  state={agentState}
+                  loading={modelsLoading}
+                  onError={setError}
+                  onGatewayState={setGatewayState}
+                  banner={error !== null}
+                />
+              ) : null}
+            </PageGuard>
+          )}
         </main>
+        {/* 底部居中那一叠（DESIGN「浮起小窗的位置」）：不属于任何一处的提示小窗，全应用只有这一套——
+          壳自己的（别的页上规则在背后添加了 MCP）与各页的（后台自动规则）一律经 CornerToast 挂进来，
+          按出现的先后排（新的在下）。挂在机面里，好按机面定底部居中 */}
+        <ToastStack className="app__toast" />
+        <CornerToast>
+          {backgroundMcpReport && (
+            <BackgroundMcpToast report={backgroundMcpReport} onClose={closeMcpToast} />
+          )}
+        </CornerToast>
       </div>
-      {/* 右下那一叠（DESIGN「浮起小窗的位置」）：不属于任何一处的提示小窗，全应用只有这一套——
-        壳自己的（别的页上规则在背后添加了 MCP）在这里，各页的（后台自动规则）经 CornerToast 挂进来 */}
-      <ToastStack className="app__toast">
-        {backgroundMcpReport && (
-          <BackgroundMcpToast report={backgroundMcpReport} onClose={closeMcpToast} />
-        )}
-      </ToastStack>
       {quit.dialog}
-      {/* 反馈小窗挂在壳上（不随页面卸载：发送中切页也不丢草稿与请求）；入口键不在了时成功提示出在右下 */}
+      {/* 反馈小窗挂在壳上（不随页面卸载：发送中切页也不丢草稿与请求）；入口键不在了时成功提示出在底部居中 */}
       <FeedbackHost />
     </div>
   );
@@ -830,7 +882,7 @@ function FaultBanner({ fault, onClose }: { fault: AppFault; onClose: () => void 
   );
 }
 
-/// 停在别的页上时规则在背后添加了 MCP：右下交代一声（⑨⑬ 自动发生的事要交代）；
+/// 停在别的页上时规则在背后添加了 MCP：底部居中交代一声（⑨⑬ 自动发生的事要交代）；
 /// 全成是白窗，有没成的是黑窗。密钥提醒（S19）在原因的位置接一句：来源被忽略的「已加进 .gitignore」，
 /// 第一次写进仓库的「密钥会随仓库提交，没加进 .gitignore」（规则上没有勾选，照常写）
 function BackgroundMcpToast({ report, onClose }: { report: McpReport; onClose: () => void }) {

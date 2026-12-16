@@ -41,6 +41,36 @@ test("例行成功：动词与键一致，走 routine 一行字，名字与图�
   assert.equal(said(on), "加到 [图] 名字");
 });
 
+test("图标组里同一品牌出现两个产品时各挂角标（#500）；只出现一个时原样", () => {
+  const desktop = { id: "claude-desktop", name: "Claude Desktop" };
+  const both = toastFor("write", {
+    done: [
+      { name: "context7", agent: cc },
+      { name: "context7", agent: desktop },
+      { name: "context7", agent: codex },
+    ],
+  });
+  assert.deepEqual(both.agents, [
+    { ...cc, badge: "terminal" },
+    { ...desktop, badge: "monitor" },
+    codex,
+  ]);
+  const one = toastFor("write", { done: [{ name: "context7", agent: cc }] });
+  assert.deepEqual(one.agents, [cc]);
+  // 没做成的那一组同一个规矩
+  const failed = toastFor("link", {
+    done: [],
+    failed: [
+      { name: "pdf", agent: { id: "trae", name: "Trae" }, reason: "x" },
+      { name: "pdf", agent: { id: "trae-cn", name: "Trae CN" }, reason: "x" },
+    ],
+  });
+  assert.deepEqual(failed.agents, [
+    { id: "trae", name: "Trae", badge: "globe" },
+    { id: "trae-cn", name: "Trae CN" },
+  ]);
+});
+
 test("单格例行一行省名字：行里已写着对象，只写动词 + agent 图标", () => {
   const on = toastFor("link", { done: [{ name: "docx", agent: codex }], omitNames: true });
   assert.deepEqual(on.names, []);
@@ -152,7 +182,7 @@ test("拆开的确认框：标题问拆哪个 agent 的 skills 文件夹，正�
   const { splitConfirm } = await import("../src/toastText.ts");
   assert.deepEqual(splitConfirm("Codex"), {
     title: "拆开 Codex 的 skills 文件夹？",
-    body: "把链接换成真文件夹，里面的内容原样复制过来",
+    body: "把软链接换成真文件夹，里面的内容原样复制过来",
   });
 });
 
@@ -175,57 +205,202 @@ test("拆开成功：例行一行 `拆开 [Codex] 的 skills 文件夹`，走 ro
 
 // ---- 删除原件（DESIGN「删除原件」，2026-09-25） ----
 
-test("删除 skill 原件的确认框：标题一问，正文只说删除后哪些 agent 受影响；不写软链接、条数、废纸篓、路径、可以撤销", async () => {
-  const { deleteOriginalConfirm } = await import("../src/toastText.ts");
-  const { setHome } = await import("../src/pathText.ts");
-  setHome("/Users/jia");
-  const base = { skill: "graduate", ownAgents: ["Codex"] };
-  // 别处没有同名原件：谁将无法使用它（#274 画板第 2 屏）
-  const gone = deleteOriginalConfirm({ ...base, links: 2, linkAgents: ["Claude Code"] });
-  assert.equal(gone.title, "删除 graduate？");
-  assert.equal(gone.body, "删除后，Codex 和 Claude Code 将无法使用它。");
-  assert.equal("paths" in gone, false);
-  // 别处有同名原件：有链接的 agent 改用那一份，直接读原件目录的 agent 将无法使用
-  const moved = deleteOriginalConfirm({
-    ...base,
-    links: 2,
-    linkAgents: ["Claude Code"],
-    relinkTo: "通用仓库",
+test("点原件格的确认框（#481）：正文一句原因 + 后果，原因只两种说法；两种都有合成一句；不写路径、git、撤销", async () => {
+  const { deleteCellConfirm } = await import("../src/toastText.ts");
+  const read = deleteCellConfirm({
+    skill: "release-notes",
+    agent: "Claude Code",
+    alsoRead: ["Cursor", "OpenCode"],
+    linkHere: [],
+  });
+  assert.equal(read.title, "删除 release-notes？");
+  assert.equal(read.body, "Cursor 和 OpenCode 也读取这个文件夹，删除后将无法使用它。");
+  assert.equal(read.choices, undefined, "不能只从这里删时没有单选");
+  const link = deleteCellConfirm({
+    skill: "release-notes",
+    agent: "Claude Code",
+    alsoRead: [],
+    linkHere: ["Codex"],
+  });
+  assert.equal(link.body, "Codex 的软链接指向这里，删除后将无法使用它。");
+  const both = deleteCellConfirm({
+    skill: "release-notes",
+    agent: "Claude Code",
+    alsoRead: ["Cursor", "OpenCode"],
+    linkHere: ["Codex"],
   });
   assert.equal(
-    moved.body,
-    "删除后，Claude Code 将改用通用仓库中的同名 graduate，Codex 将无法使用它。",
+    both.body,
+    "Cursor 和 OpenCode 也读取这个文件夹，Codex 的软链接指向这里，删除后都将无法使用它。",
   );
-  // 都改用了别处那一份：只说改用
+  // 名单至多两家，再多写「等 N 个」
+  const many = deleteCellConfirm({
+    skill: "brainstorming",
+    agent: "Cursor",
+    alsoRead: ["Codex", "Cline", "Gemini CLI"],
+    linkHere: ["Claude Code", "Trae", "WorkBuddy"],
+  });
   assert.equal(
-    deleteOriginalConfirm({
-      ...base,
-      ownAgents: [],
-      links: 1,
-      linkAgents: ["Claude Code"],
-      relinkTo: "通用仓库",
-    }).body,
-    "删除后，Claude Code 将改用通用仓库中的同名 graduate。",
+    many.body,
+    "Codex、Cline 等 3 个 agent 也读取这个文件夹，Claude Code、Trae 等 3 个 agent 的软链接指向这里，删除后都将无法使用它。",
   );
-  // 没有链接：只说谁将无法使用
-  assert.equal(
-    deleteOriginalConfirm({ ...base, links: 0, linkAgents: [] }).body,
-    "删除后，Codex 将无法使用它。",
-  );
-  for (const text of [gone.body, moved.body])
-    assert.doesNotMatch(text, /软链接|链接|条|废纸篓|撤销|~\/\.agents\/skills/);
-  setHome(null);
+  for (const text of [read.body, link.body, both.body, many.body])
+    assert.doesNotMatch(text, /git|撤销|废纸篓|~\/|\.agents\/skills/);
 });
 
-test("删除 skill 原件的确认框：三个 agent 列成「A、B 和 C」（#304）", async () => {
-  const { deleteOriginalConfirm } = await import("../src/toastText.ts");
-  const body = deleteOriginalConfirm({
-    skill: "graduate",
-    ownAgents: ["Codex"],
-    links: 2,
-    linkAgents: ["Claude Code", "Cursor"],
-  }).body;
-  assert.equal(body, "删除后，Codex、Claude Code 和 Cursor 将无法使用它。");
+test("点原件格的确认框（#481）：能只从这里删时两个单选，名字 + 灰字后果；会开始能用它的接在后面，多于两家写等 N 个", async () => {
+  const { deleteCellConfirm } = await import("../src/toastText.ts");
+  const text = deleteCellConfirm({
+    skill: "release-notes",
+    agent: "Claude Code",
+    alsoRead: ["Cursor"],
+    linkHere: ["Codex"],
+    only: { gained: ["Cline", "Gemini CLI"], share: false },
+  });
+  assert.deepEqual(text.choices, {
+    all: { label: "全部删除", text: "Claude Code 和这些 agent 都将无法使用它。" },
+    only: {
+      label: "只从 Claude Code 删除",
+      text: "原件会移到通用仓库（.agents），这些 agent 仍可使用；Cline 和 Gemini CLI 也将可以使用它。",
+    },
+  });
+  const none = deleteCellConfirm({
+    skill: "x",
+    agent: "Claude Code",
+    alsoRead: ["Cursor"],
+    linkHere: [],
+    only: { gained: [], share: false },
+  });
+  assert.equal(none.choices?.only.text, "原件会移到通用仓库（.agents），这些 agent 仍可使用。");
+  const lots = deleteCellConfirm({
+    skill: "x",
+    agent: "Claude Code",
+    alsoRead: ["Cursor"],
+    linkHere: [],
+    only: { gained: ["Cline", "Gemini CLI", "Amp"], share: false },
+  });
+  assert.equal(
+    lots.choices?.only.text,
+    "原件会移到通用仓库（.agents），这些 agent 仍可使用；Cline、Gemini CLI 等 3 个 agent 也将可以使用它。",
+  );
+  const shared = deleteCellConfirm({
+    skill: "x",
+    agent: "Claude Code",
+    alsoRead: [],
+    linkHere: ["Trae"],
+    only: { gained: [], share: true },
+  });
+  assert.equal(
+    shared.choices?.only.text,
+    "通用仓库（.agents）里已有同样的一份，这些 agent 将改用那一份。",
+  );
+});
+
+test("点原件格的确认框（#481 拍板 A）：别处有内容不同的同名原件时说谁会改用它；在通用仓库写（.agents），别处写那处的名字；与原因句各一句", async () => {
+  const { deleteCellConfirm } = await import("../src/toastText.ts");
+  const store = deleteCellConfirm({
+    skill: "pdf",
+    agent: "Claude Code",
+    alsoRead: [],
+    linkHere: [],
+    switchTo: { agents: ["Claude Code", "Codex"] },
+  });
+  assert.equal(
+    store.body,
+    "Claude Code 和 Codex 将改用通用仓库（.agents）里另一份内容不同的 pdf。",
+  );
+  assert.equal(store.note, undefined);
+  const at = deleteCellConfirm({
+    skill: "pdf",
+    agent: "Codex",
+    alsoRead: [],
+    linkHere: [],
+    switchTo: { agents: ["Codex", "Cursor", "Trae"], place: "Claude Code" },
+  });
+  assert.equal(at.body, "Codex、Cursor 等 3 个 agent 将改用 Claude Code 中另一份内容不同的 pdf。");
+  const both = deleteCellConfirm({
+    skill: "pdf",
+    agent: "Claude Code",
+    alsoRead: ["Cursor"],
+    linkHere: [],
+    switchTo: { agents: ["Codex"] },
+  });
+  assert.equal(both.body, "Cursor 也读取这个文件夹，删除后将无法使用它。");
+  assert.equal(both.note, "Codex 将改用通用仓库（.agents）里另一份内容不同的 pdf。");
+});
+
+test("点原件格的确认框英文：软链接原因写 have / has symlinks pointing here；会开始能用它的多于两家是整句，不在片段里拼标点", async () => {
+  const { setLocale } = await import("../src/i18n.ts");
+  const { deleteCellConfirm } = await import("../src/toastText.ts");
+  setLocale("en");
+  try {
+    const one = deleteCellConfirm({
+      skill: "x",
+      agent: "Claude Code",
+      alsoRead: [],
+      linkHere: ["Codex"],
+    });
+    assert.equal(
+      one.body,
+      "Codex has a symlink pointing here, so that agent won't be able to use it after it's deleted.",
+    );
+    const two = deleteCellConfirm({
+      skill: "x",
+      agent: "Claude Code",
+      alsoRead: [],
+      linkHere: ["Codex", "Trae"],
+    });
+    assert.match(two.body, /^Codex and Trae have symlinks pointing here, so those agents/);
+    const gains = deleteCellConfirm({
+      skill: "x",
+      agent: "Claude Code",
+      alsoRead: ["Cursor"],
+      linkHere: [],
+      only: { gained: ["Cline", "Gemini CLI", "Amp"], share: false },
+    });
+    assert.equal(
+      gains.choices?.only.text,
+      "The original moves to the shared folder (.agents), and these agents can still use it. 3 agents, including Cline and Gemini CLI, will be able to use it too.",
+    );
+    const sw = deleteCellConfirm({
+      skill: "pdf",
+      agent: "Claude Code",
+      alsoRead: [],
+      linkHere: [],
+      switchTo: { agents: ["Codex"] },
+    });
+    assert.equal(sw.body, "Codex will switch to a different pdf in the shared folder (.agents).");
+  } finally {
+    setLocale("zh-Hans");
+  }
+});
+test("删完原件的提示条：只从某个 agent 删除时说从哪删的（带图标），其余照旧", async () => {
+  const { deletedOriginalToast } = await import("../src/toastText.ts");
+  const from = deletedOriginalToast("pdf", true, { id: "claude-code", name: "Claude Code" });
+  assert.equal(from.sentence, "toast.line.deleteOriginal.successFrom");
+  assert.deepEqual(from.agents, [{ id: "claude-code", name: "Claude Code" }]);
+  const all = deletedOriginalToast("pdf", true);
+  assert.equal(all.sentence, "toast.line.deleteOriginal.success");
+  assert.deepEqual(all.agents, []);
+});
+
+// #487：移除一条链接会让别的 agent 一起失去它时的确认：名单至多两家，再多写「等 N 个」；不写路径
+test("移除链接的确认句：带上原因（也读取这个文件夹）、只列会失去它的（产品名），至多两家 + 等 N 个；不写路径", async () => {
+  const { unlinkSharedConfirm } = await import("../src/toastText.ts");
+  const one = unlinkSharedConfirm("pdf", "Cursor", ["Claude Code"]);
+  assert.equal(one.title, "从 Cursor 移除 pdf？");
+  assert.equal(one.body, "Claude Code 也读取这个文件夹，移除后将无法使用它。");
+  assert.equal(
+    unlinkSharedConfirm("pdf", "Claude", ["Cursor", "OpenCode"]).body,
+    "Cursor 和 OpenCode 也读取这个文件夹，移除后将无法使用它。",
+  );
+  assert.equal(
+    unlinkSharedConfirm("pdf", "Claude", ["Cursor", "OpenCode", "Amp"]).body,
+    "Cursor、OpenCode 等 3 个 agent 也读取这个文件夹，移除后将无法使用它。",
+  );
+  // 不写路径
+  for (const losers of [["Cursor"], ["Cursor", "OpenCode", "Amp"]])
+    assert.doesNotMatch(unlinkSharedConfirm("pdf", "Claude", losers).body, /~|\//);
 });
 
 test("删除 skill 原件：能撤销时一行 ✓ 已删除（撤销键由调用方挂）；进了废纸篓才说在废纸篓里", async () => {
@@ -259,8 +434,8 @@ test("撤销删原件：全回来 ✓ 已恢复；链接没回来是部分失败
   assert.equal(no.reason, "原处已经有同名的东西，没有放回");
 });
 
-/// DESIGN「删除原件」MCP：点任何一格 ⦿ 都先确认，正文说后果（不能再用 + 别处怎样 / 会从列表里移除）
-test("点 ⦿ 的确认框：说后果——别的 agent 里有同名的不受影响、没有就说会从列表里移除；不写配置路径、不写可以撤销", async () => {
+/// DESIGN「删除原件」MCP：点任何一格 ● 都先确认，正文说后果（不能再用 + 别处怎样 / 会从列表里移除）
+test("点 MCP ● 的确认框：说后果——别的 agent 里有同名的不受影响、没有就说会从列表里移除；不写配置路径、不写可以撤销", async () => {
   const { deleteMcpOriginalConfirm, deletedMcpOriginalToast } = await import("../src/toastText.ts");
   const { setHome } = await import("../src/pathText.ts");
   setHome("/Users/jia");
@@ -289,7 +464,7 @@ test("点 ⦿ 的确认框：说后果——别的 agent 里有同名的不受�
   assert.deepEqual(t.agents, [codex]);
 });
 
-/// DESIGN「表格」MCP 条「选择行」：全有（⦿）时按下确认一次，标题带数量，正文先列名字再说后果
+/// DESIGN「表格」MCP 条「选择行」：全有（●）时按下确认一次，标题带数量，正文先列名字再说后果
 test("选择行批量删除的确认框：标题 `从 Codex 删除 3 个 MCP？`，正文先列名字，后果同单格", async () => {
   const { deleteMcpBatchConfirm } = await import("../src/toastText.ts");
   const { setHome } = await import("../src/pathText.ts");
@@ -359,16 +534,10 @@ test("批量删除的结果：`✓ 已从 [Codex] 删除`（调用方写数量�
 });
 
 test("没处理好的链接：有原因接 ` · 原因`，原因为空只写主句", () => {
-  assert.equal(
-    linksFailedLine("relink", 2, "磁盘满了"),
-    "2 个 agent 改用另一份失败 · 磁盘满了",
-  );
+  assert.equal(linksFailedLine("relink", 2, "磁盘满了"), "2 个 agent 改用另一份失败 · 磁盘满了");
   assert.equal(linksFailedLine("relink", 2, ""), "2 个 agent 改用另一份失败");
   assert.equal(linksFailedLine("clear", 1, ""), "1 个 agent 中的入口清除失败");
-  assert.equal(
-    linksFailedLine("trashClear", 1, ""),
-    "已移到废纸篓，1 个 agent 中的入口清除失败",
-  );
+  assert.equal(linksFailedLine("trashClear", 1, ""), "已移到废纸篓，1 个 agent 中的入口清除失败");
   assert.equal(
     linksFailedLine("trashRelink", 3, "没有权限"),
     "已移到废纸篓，3 个 agent 改用另一份失败 · 没有权限",

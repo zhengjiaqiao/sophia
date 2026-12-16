@@ -342,7 +342,7 @@ fn the_original_in_toml_and_claude_local_keeps_the_rest_byte_for_byte() {
     );
 }
 
-/// 拿不掉的写法、已经不在的、WeiboAP 里的、不存在的位置：如实拒绝，文件一个字节都不动
+/// 拿不掉的写法、已经不在的、不存在的位置：如实拒绝，文件一个字节都不动
 #[test]
 fn deleting_an_original_refuses_honestly_and_touches_nothing() {
     let tree = TempTree::new();
@@ -350,16 +350,10 @@ fn deleting_an_original_refuses_honestly_and_touches_nothing() {
     let inline_original =
         "mcp_servers = { fmt = { command = \"fmt\" }, x = { command = \"x\" } }\n";
     fs::write(&inline, inline_original).unwrap();
-    let weibo = tree.root().join("weibo.json");
-    fs::write(&weibo, br#"{"mcpServers":{"fmt":{"command":"fmt"}}}"#).unwrap();
-    let locations = vec![
-        loc("inline", "codex", &inline, None),
-        loc("weibo", "weiboap", &weibo, None),
-    ];
+    let locations = vec![loc("inline", "codex", &inline, None)];
     for (location, name, message) in [
         ("inline", "fmt", cannot_cut()),
         ("inline", "gone", "这里已经没有它了".to_string()),
-        ("weibo", "fmt", weibo_message()),
         ("nowhere", "fmt", "这个位置已经不在了".to_string()),
     ] {
         let plan = prepare_original_removal(&locations, &[item(location, name)]);
@@ -371,10 +365,6 @@ fn deleting_an_original_refuses_honestly_and_touches_nothing() {
         assert!(report.take_undo().is_none());
     }
     assert_eq!(fs::read_to_string(&inline).unwrap(), inline_original);
-    assert_eq!(
-        fs::read(&weibo).unwrap(),
-        br#"{"mcpServers":{"fmt":{"command":"fmt"}}}"#
-    );
 }
 
 /// 体检之后文件被别的程序改过：执行时拒绝，不覆盖别人的改动

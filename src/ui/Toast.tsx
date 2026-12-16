@@ -4,8 +4,9 @@ import { formatRich, listText, locale, t, tn, tRich, type MessageKey } from "../
 import { AgentIcon } from "./AgentIcon.tsx";
 import { Button, IconButton } from "./Button.tsx";
 import { BusySlot, BusyToast } from "./BusySlot.tsx";
+import { Details } from "./Details.tsx";
 import { ToastPlacementContext, ToastRelayoutContext } from "./FloatingToast.tsx";
-import { IconAttention, IconCannot, IconClose, IconTick } from "./icons.tsx";
+import { IconTriangleAlert, IconCannot, IconClose, IconTick, type ColumnBadge } from "./icons.tsx";
 import { motionMs } from "./motion.ts";
 import { sentencePieces } from "./sentence.tsx";
 import { Tooltip } from "./Tooltip.tsx";
@@ -13,18 +14,20 @@ import { Tooltip } from "./Tooltip.tsx";
 /// 提示小窗（DESIGN「反馈的两种形态」，DESIGN-components「提示条 Toast」，画板 Feedback「提示条」）。
 ///
 /// **浮起的小窗只表示一件事：会自己消失。** 两种长相，**由出在哪定，不由 kind 定**（2026-10-04 产品负责人：
-/// 「toast 拆分两种，一种是在锚点位置出的，用轻量级的，一种是全局页面的，在页面右下角出，用带记号栏的」）：
+/// 「toast 拆分两种，一种是在锚点位置出的，用轻量级的，一种是全局页面的，在页面右下角出，用带记号栏的」；2026-10-10 起改到机面底部居中，#430）：
 /// - 锚点（`FloatingToast` 里，routine 档）：成功、做不成、部分失败都是轻量一行纸窗（`paper` + 1px `hairline` 边 +
 ///   `float` 12 圆角 + 浮层投影），单行高 32、最宽 420；状态记号在句首：✓（勾选框里同一枚 `IconTick`）/ ⊘ / !。
 ///   键行内（` · 撤销`），失败的 × 在最后。放不下、或有副行（路径）时折成两行：记号自成一格，
 ///   第二行（读数 / 路径）缩进到记号之后，与整句的字对齐
-/// - 右下（`CornerToast` / `ToastStack` 里，notice 档）：都带左侧 40px 记号栏（✓ / ⊘ / !），宽 ≤ 400。
+/// - 底部居中（`CornerToast` / `ToastStack` 里，notice 档）：都带左侧 40px 记号栏（✓ / ⊘ / !），宽 ≤ 400。
 ///   放得下时一行，键与 × 在主行右端；放不下时折成两行（issue #111，同锚点档「两行」）：字在左——整句一行、
 ///   原因换到第二行（12 `ink-mute`），键与 × 在右侧、跨两行上下居中，不掉到字的下面
 ///
 /// 位置由外壳经 `ToastPlacementContext` 给，调用方不传；不在任何外壳里（测试、画廊）按锚点档。
 /// 墨色浮窗只给提示框（2026-09-25 起）：失败与成功靠句首记号与否定动词分，不靠颜色。
-/// 提示条里不放可展开的内容（2026-10-04 产品负责人）。
+/// 提示条里不放可展开的内容（2026-10-04 产品负责人）。唯一例外是 `details`：做不成 / 部分失败里有要细看、要转给别人的
+/// 原文（修改生效范围退回不完整时没退回的路径，#498），句首的记号就是「!」键（同灰面板左端那一颗，`Details`），
+/// 这一窗由调用方不给 `onDismiss`、不自己走。
 ///
 /// 文字一律 13（`caption`）：动词 600、名字 400、数字 12 tabular——比表格正文 15 低一档，
 /// 反馈永远不比它说的内容更重（②）。主行 = **动词 + agent 图标 + 名字**；动词与触发它的动作一致。
@@ -49,7 +52,7 @@ import { Tooltip } from "./Tooltip.tsx";
 /// 句首 14 宽刻度（`BusyToast`）；不计时、不自己走，忙完由调用方换成结果那一窗。门槛（0.3 秒）归调用方或 `BusySlot`。
 ///
 /// **位置不归组件管**：浮起的一律经 `FloatingToast`（锚在触发处，`placeToast`）或
-/// `CornerToast`（右下，全应用一套）。带下一步的失败不用它，用内嵌灰面板 `NoticePanel`。
+/// `CornerToast`（底部居中，全应用一套）。带下一步的失败不用它，用内嵌灰面板 `NoticePanel`。
 
 export type ToastKind = "success" | "cannot" | "partial";
 
@@ -68,14 +71,31 @@ export const CELL_TOAST_DWELL_MS = 3000;
 /// 悬停 / 焦点移开之后再留多久（不从头计满）
 export const TOAST_LEAVE_MS = 1500;
 
+/// 调试版 `SOPHIA_TOAST_HOLD=1`（真机验收，`debug_toast_hold`）：带动作（撤销）的提示条不自动消失，撤销随它一直在。
+/// 启动时由 main.tsx 问后端写入；正式版恒为 false
+let holdActionToasts = false;
+export function setHoldActionToasts(on: boolean) {
+  holdActionToasts = on;
+}
+
 export interface ToastAgent {
   id: string;
   name: string;
+  /// 同一品牌出现了几个产品时这一枚的角标（#500）；`toastFor` 给的图标组已带
+  badge?: ColumnBadge;
+}
+
+/// 撤销随提示条走（`src/undoLease.ts`，#509）：带这颗键的提示条挂上、卸下时报给它
+export interface ToastLease {
+  show(): void;
+  hide(): void;
 }
 
 export interface ToastAction {
   label: string;
   onClick: () => void;
+  /// 带暂存的撤销：提示条在，撤销在；提示条真正消失（到点、×、被下一窗顶掉、卸下）就作废。悬停停表期间照旧在
+  lease?: ToastLease;
   /// 给了就禁用，原因进提示框（MCP 撤销：写入之后文件又被改过）
   disabledReason?: string;
   /// 点下去之后在等（MCP 撤销要等 core 从快照还原）：只锁这一颗，过了 0.3 秒门槛原位换成
@@ -110,6 +130,8 @@ export interface ToastProps {
   reason?: string;
   /// 副行：等宽 12 读数（路径、条数，`ink-mute`），可拖选
   stats?: string;
+  /// 记号换成「!」键（`Details`）：停上去或点一下浮起原文 + `复制详情`。只给做不成 / 部分失败；给了就别给 `onDismiss`
+  details?: { text: string; onCopy: (text: string) => void | Promise<void> };
   /// 默认键紧凑 24。`撤销`
   action?: ToastAction;
   /// 带人去处理的那颗默认键紧凑（装完提示里的 `去处理`，issue #111）：排在 `action` 前——先读到出了什么事，
@@ -121,15 +143,15 @@ export interface ToastProps {
   onDismiss?: () => void;
   /// 停留时长（毫秒）；不给按 kind 与有没有动作取（见 `TOAST_DWELL_MS`）
   dwellMs?: number;
-  /// 右端的 ×（锚点档在键之后，右下档在键区末尾）。busy 期间照常可用
+  /// 右端的 ×（锚点档在键之后，底部居中档在键区末尾）。busy 期间照常可用
   onClose?: () => void;
 }
 
-/// 状态记号：锚点档放在句首，右下档放在记号栏里——同一枚，只差放在哪
+/// 状态记号：锚点档放在句首，底部居中档放在记号栏里——同一枚，只差放在哪
 const MARK: Record<ToastKind, { titleKey: MessageKey; glyph: ReactNode }> = {
   success: { titleKey: "toast.success.mark", glyph: <IconTick /> },
   cannot: { titleKey: "toast.indicator.cannot", glyph: <IconCannot /> },
-  partial: { titleKey: "toast.indicator.partial", glyph: <IconAttention /> },
+  partial: { titleKey: "toast.indicator.partial", glyph: <IconTriangleAlert /> },
 };
 
 function Names({ names }: { names: string[] }) {
@@ -189,7 +211,7 @@ function Sentence({
         {agents && agents.length ? (
           <span className="ss-toast__agents">
             {agents.map((a) => (
-              <AgentIcon key={a.id} id={a.id} name={a.name} labelled />
+              <AgentIcon key={a.id} id={a.id} name={a.name} badge={a.badge} labelled />
             ))}
           </span>
         ) : null}
@@ -341,7 +363,7 @@ export function RoutineLines({
   );
 }
 
-/// 右下档（notice）的正文，两种排法（issue #111，画板 #105 第七稿第 3 节，同锚点档「两行」的规则）：
+/// 底部居中档（notice）的正文，两种排法（issue #111，画板 #105 第七稿第 3 节，同锚点档「两行」的规则）：
 /// - 一行（`wrapped` 为 false，放得下宽 ≤ 400 时）：整句、` · 读数`、` · 原因`，键与 × 在主行右端；副行（路径）在主行下
 /// - 两行（放不下时）：字在左一格——整句一行（`main`），读数（`trail`，段间 ` · `）与原因各换到下一行
 ///   （`ss-toast__sub`，12 `ink-mute`），副行再下；键与 × 在右侧一格、跨两行上下居中，不掉到字的下面
@@ -436,6 +458,7 @@ function ResultToast(props: ToastProps) {
     trail,
     reason,
     stats,
+    details,
     go,
     action,
     secondary,
@@ -446,14 +469,24 @@ function ResultToast(props: ToastProps) {
   // 没有动作（撤销）的成功只是一句告知，约 3 秒就走（同单格例行一行）；6 秒是留给点撤销的
   const full =
     dwellMs ?? (kind === "success" && !action ? CELL_TOAST_DWELL_MS : TOAST_DWELL_MS[kind]);
+  // 带暂存的撤销跟着这一窗：挂上报 show，卸下报 hide（作废与否由它定，见 undoLease）
+  const lease = action?.lease;
+  useEffect(() => {
+    if (!lease) return;
+    lease.show();
+    return () => lease.hide();
+  }, [lease]);
+
   // 悬停 / 焦点在里面：停表；到点前最后 120ms：淡出中。停过一次之后，移开只再留一小段（不从头计满）
   const [held, setHeld] = useState(false);
   const [wasHeld, setWasHeld] = useState(false);
   const [leaving, setLeaving] = useState(false);
   const dwell = wasHeld ? Math.min(full, TOAST_LEAVE_MS) : full;
 
+  // 调试版常驻（`SOPHIA_TOAST_HOLD`）只看有没有动作：`action` 每次渲染多半是新对象，不进依赖，免得每次重画都从头计时
+  const pinned = holdActionToasts && action !== undefined;
   useEffect(() => {
-    if (!onDismiss || held) return;
+    if (!onDismiss || held || pinned) return;
     const timer = setTimeout(onDismiss, dwell);
     // 末尾这一段淡出，时长取 `--motion-fast`（tokens.css 一处）
     const fade = setTimeout(() => setLeaving(true), dwell - motionMs("--motion-fast"));
@@ -461,7 +494,7 @@ function ResultToast(props: ToastProps) {
       clearTimeout(timer);
       clearTimeout(fade);
     };
-  }, [dwell, onDismiss, held]);
+  }, [dwell, onDismiss, held, pinned]);
 
   // 悬停与键盘焦点在里面时停表（两档同一套），移开后只再留 `TOAST_LEAVE_MS`
   const hold = (on: boolean) => {
@@ -483,11 +516,11 @@ function ResultToast(props: ToastProps) {
     : {};
   const leavingClass = leaving ? " is-leaving" : "";
 
-  // 出在哪定长相：锚点轻量一行，右下带记号栏（外壳给，调用方不传）
+  // 出在哪定长相：锚点轻量一行，底部居中带记号栏（外壳给，调用方不传）
   const placement = useContext(ToastPlacementContext);
   const anchored = placement === "anchored";
 
-  // 放不下时折成两行（锚点档最宽 420，画板 8A；右下档宽 ≤ 400，issue #111）：先按一行画，挂上之后量一次，
+  // 放不下时折成两行（锚点档最宽 420，画板 8A；底部居中档宽 ≤ 400，issue #111）：先按一行画，挂上之后量一次，
   // 横向溢出才折。记下是为哪一份内容折的——内容（或界面语言）换了就回到一行重量。锚点档折了之后请浮起外壳
   // 按新尺寸再定一次位（它在同一刻按一行量过）；有副行（路径）的锚点档一开始就是两行
   const boxRef = useRef<HTMLDivElement>(null);
@@ -554,16 +587,19 @@ function ResultToast(props: ToastProps) {
 
   if (anchored) {
     // 句首记号：成功的 ✓ 只是装饰（整句已说成了）；失败的 ⊘ / ! 给读屏一个名字
-    const mark =
-      kind === "success" ? (
-        <span className="ss-toast__mark" aria-hidden="true">
-          {glyph}
-        </span>
-      ) : (
-        <span className="ss-toast__mark" role="img" aria-label={t(titleKey)}>
-          {glyph}
-        </span>
-      );
+    const mark = details ? (
+      <span className="ss-toast__mark">
+        <Details size="row" text={details.text} onCopy={details.onCopy} />
+      </span>
+    ) : kind === "success" ? (
+      <span className="ss-toast__mark" aria-hidden="true">
+        {glyph}
+      </span>
+    ) : (
+      <span className="ss-toast__mark" role="img" aria-label={t(titleKey)}>
+        {glyph}
+      </span>
+    );
     return (
       <div
         ref={boxRef}
@@ -599,7 +635,7 @@ function ResultToast(props: ToastProps) {
     );
   }
 
-  // 右下：左侧 40 记号栏（✓ / ⊘ / !）；放不下一行时字在左两行、键与 × 在右侧跨两行居中
+  // 底部居中：左侧 40 记号栏（✓ / ⊘ / !）；放不下一行时字在左两行、键与 × 在右侧跨两行居中
   return (
     <div
       className={`ss-toast ss-toast--notice${wrapped ? " is-wrapped" : ""}${leavingClass}`}
@@ -607,9 +643,15 @@ function ResultToast(props: ToastProps) {
       role={role}
       {...holdHandlers}
     >
-      <div className="ss-toast__indicator" role="img" aria-label={t(titleKey)}>
-        {glyph}
-      </div>
+      {details ? (
+        <div className="ss-toast__indicator">
+          <Details text={details.text} onCopy={details.onCopy} />
+        </div>
+      ) : (
+        <div className="ss-toast__indicator" role="img" aria-label={t(titleKey)}>
+          {glyph}
+        </div>
+      )}
       <NoticeLines
         wrapped={wrapped}
         main={

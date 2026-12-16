@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { shot } from "../src/feedback";
 import * as L from "../src/limits";
-import { b64, b64Len, call, env, freshIp, hexId, jpeg, postShot, uploadShot } from "./helpers";
+import { b64, b64Len, budgets, call, env, freshIp, hexId, jpeg, onNode, postShot, uploadShot } from "./helpers";
 
 const fbBudget = async (k: string) => (await env.FB.prepare("SELECT v FROM budget WHERE k = ?1").bind(k).first<{ v: number }>())!.v;
 const setBudget = (k: string, v: number) => env.FB.prepare("UPDATE budget SET v = ?2 WHERE k = ?1").bind(k, v).run();
@@ -118,7 +118,7 @@ describe("POST /v1/shot", () => {
     await env.FB.prepare("INSERT INTO daily_count (day, kind, n) VALUES (?1, 'shot', ?2) ON CONFLICT (day, kind) DO UPDATE SET n = ?2")
       .bind(day, L.NEW_SHOTS_PER_DAY)
       .run();
-    await withBudget(L.SHOT_STORE_BUDGET_BYTES);
+    await withBudget(budgets().shot);
     const before = await env.FB.prepare("SELECT COUNT(*) AS n FROM shot").first<{ n: number }>();
     const res = await postShot(jpeg(), freshIp());
     expect(res.status).toBe(503);
@@ -141,7 +141,7 @@ describe("POST /v1/shot", () => {
     await attach(older, "2025-12-01T00:00:00.000Z");
 
     // 新的一张要的空间比预算剩下的多出「一张过期的 + 1 字节」：删掉过期的那张、再删最旧的已挂上的一张就够
-    await withBudget(L.SHOT_STORE_BUDGET_BYTES - need + (one + cost) + 1);
+    await withBudget(budgets().shot - need + (one + cost) + 1);
     const res = await postShot(jpeg(size));
     expect(res.status).toBe(200);
     const { id } = await res.json<{ id: string }>();
@@ -152,15 +152,15 @@ describe("POST /v1/shot", () => {
     expect(await shotRow(id)).not.toBeNull();
     expect(await env.FB.prepare("SELECT text FROM feedback WHERE id = ?1").bind(fbOld).first()).toEqual({ text: "keep me" });
     // 账：删掉两张、加上新的一张，记账在预算以内
-    expect(await fbBudget("shot_bytes")).toBe(L.SHOT_STORE_BUDGET_BYTES - need + (one + cost) + 1 - 2 * (one + cost) + need);
-    expect(await fbBudget("shot_bytes")).toBeLessThanOrEqual(L.SHOT_STORE_BUDGET_BYTES);
+    expect(await fbBudget("shot_bytes")).toBe(budgets().shot - need + (one + cost) + 1 - 2 * (one + cost) + need);
+    expect(await fbBudget("shot_bytes")).toBeLessThanOrEqual(budgets().shot);
   });
 
   it("删光已挂上的也腾不出地方：503 full，什么都不删", async () => {
     const a = await uploadShot(500);
     await attach(a, "2026-01-01T00:00:00.000Z");
     const total = await env.FB.prepare("SELECT COUNT(*) AS n FROM shot").first<{ n: number }>();
-    await withBudget(L.SHOT_STORE_BUDGET_BYTES + 10 * 1024 * 1024);
+    await withBudget(budgets().shot + 10 * 1024 * 1024);
     const res = await postShot(jpeg(1000));
     expect(res.status).toBe(503);
     expect(await res.json()).toEqual({ error: "full" });
@@ -168,11 +168,12 @@ describe("POST /v1/shot", () => {
     expect(await env.FB.prepare("SELECT COUNT(*) AS n FROM shot").first<{ n: number }>()).toEqual(total);
   });
 
-  it("每天新截图上限 × 单张存下的最大字节不超过截图预算：一天刷不满", () => {
-    expect(L.NEW_SHOTS_PER_DAY * (L.SHOT_MAX_B64_BYTES + 3072)).toBeLessThanOrEqual(L.SHOT_STORE_BUDGET_BYTES);
+  it("每天新截图上限 × 单张存下的最大字节不超过截图预算：一天刷不满（Worker 与服务器版都是）", () => {
+    for (const b of [L.WORKER_BUDGETS, L.SERVER_BUDGETS]) expect(L.NEW_SHOTS_PER_DAY * (L.SHOT_MAX_B64_BYTES + 5120)).toBeLessThanOrEqual(b.shot);
   });
 
-  describe("正常路径不扫截图表（D1 免费档按读行数计费）", () => {
+  // 读行数只有 D1 报；服务器上不按读行数计费，Node 那一遍跳过
+  describe.skipIf(onNode)("正常路径不扫截图表（D1 免费档按读行数计费）", () => {
     const N = 400;
     /** 直接调处理函数，记下它发出的每个 batch 里每条语句读了几行（处理函数只用 batch 访问反馈库） */
     async function rowsRead(body: string): Promise<{ status: number; reads: number[] }> {
@@ -226,7 +227,7 @@ describe("POST /v1/shot", () => {
       const n = await shotsToday();
       restore.push(() => env.FB.prepare("UPDATE daily_count SET n = ?2 WHERE day = ?1 AND kind = 'shot'").bind(day, n).run());
       await env.FB.prepare("UPDATE daily_count SET n = ?2 WHERE day = ?1 AND kind = 'shot'").bind(day, L.NEW_SHOTS_PER_DAY).run();
-      await withBudget(L.SHOT_STORE_BUDGET_BYTES);
+      await withBudget(budgets().shot);
       const busy = await rowsRead(img);
       expect(busy.status).toBe(503);
       expect(total(busy.reads), JSON.stringify(busy.reads)).toBeLessThan(30);

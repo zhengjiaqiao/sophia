@@ -11,7 +11,7 @@
   max-width: var(--panel-w);
 }
 
-/* ---- 来历一行：13 ink-mute（skill 的仓库与路径在 `来自 <作者>` 的悬停里），间隔 · ink-faint；末尾浅键 ---- */
+/* ---- 来历一行：13 ink-faint（来历，#313 R1、R3；skill 的仓库与路径在 `来自 <作者>` 的悬停里），间隔 ·；末尾浅键 ---- */
 .intro__origin {
   display: flex;
   align-items: center;
@@ -19,9 +19,9 @@
   flex-shrink: 0;
   min-width: 0;
   padding-top: 10px;
-  font-size: var(--size-caption);
+  font-size: var(--size-count);
   line-height: var(--leading-caption);
-  color: var(--ink-mute);
+  color: var(--ink-faint);
 }
 
 .intro__facts-line {
@@ -36,16 +36,28 @@
   color: var(--ink-faint);
 }
 
-/* 装过的：来历行下一句 13 ink-mute */
+/* 装过的：来历行下一句 14 ink-faint（说明，#313 R1） */
 .intro__placed {
   flex-shrink: 0;
   margin: var(--space-xxs) 0 0;
   font-size: var(--size-caption);
   line-height: var(--leading-caption);
-  color: var(--ink-mute);
+  color: var(--ink-faint);
 }
 
-/* ---- MCP 的两行事实：键 12 ink-faint 至少 72，值 13 ink ----
+/* 同一个仓库里还有别的 skill（R46）：来历行下一句 14 ink-faint（说明）+ 默认键紧凑 `查看合集` */
+.intro__siblings {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 10px;
+  margin: var(--space-xs) 0 0;
+  font-size: var(--size-caption);
+  line-height: var(--leading-caption);
+  color: var(--ink-faint);
+}
+
+/* ---- MCP 的两行事实：键 13 ink-faint 至少 72，值 14 ink ----
    两行一张格子，键列 minmax(72px, max-content)：简体仍是 72，English 按最长的键撑开、两行的值对齐（第三批画板 7A） */
 .intro__facts {
   display: grid;
@@ -111,6 +123,9 @@
   min-height: 0;
   overflow-x: hidden;
   overflow-y: auto;
+  /* 底部居中那一叠不挡最后一项：留出它的高度（App.css `.face__scroll` 同一做法） */
+  padding-bottom: var(--toast-stack-h, 0px);
+  transition: padding-bottom var(--dur-drawer) var(--ease-mech);
 }
 
 .intro__read {

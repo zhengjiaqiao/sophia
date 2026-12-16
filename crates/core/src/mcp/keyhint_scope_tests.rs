@@ -10,6 +10,8 @@ const TOKEN: &str = "ghp_S3cretValue0123456789";
 
 fn harness(id: &str, name: &str) -> Harness {
     Harness {
+        reads: Vec::new(),
+        project_reads: Vec::new(),
         id: id.into(),
         display_name: name.into(),
         brand: id.into(),
@@ -17,9 +19,6 @@ fn harness(id: &str, name: &str) -> Harness {
         project_dir: None,
         global_dir: None,
         universal: false,
-        agent_dirs: Vec::new(),
-        managed_global_dir: false,
-        agent_labels: None,
     }
 }
 
@@ -187,7 +186,7 @@ fn committed_project_file_into_another_project_stays_quiet() {
         eprintln!("没有 git，跳过");
         return;
     };
-    // A 的团队共享配置连密钥一起提交过了
+    // A 的 .mcp.json连密钥一起提交过了
     write(&w.a.join(".mcp.json"), &keyed());
     git(&w.a, &["add", ".mcp.json"]);
     git(&w.a, &["commit", "-q", "-m", "init"]);
@@ -277,7 +276,7 @@ fn quiet_when_target_is_ignored_has_no_keys_or_is_not_a_project_file() {
             select("cursor", "github", &to_b),
             // 占位不算密钥
             select("cursor", "brave", &to_a),
-            // Claude Code 仅自己写的是 ~/.claude.json，不进仓库
+            // Claude Code 本地配置写的是 ~/.claude.json，不进仓库
             select("cursor", "github", &local_a),
         ],
     ));
@@ -414,7 +413,7 @@ fn gitignore_undo_refuses_when_another_key_was_written_since() {
     );
     let locations = w.locations();
     let to_a = World::id(&w.a, "cursor");
-    // 复制 github 并勾了「同时加进 .gitignore」
+    // 复制 github 并勾了「不随仓库提交」
     let mut report = execute_minding_keys(
         prepare(&locations, &[select("cursor", "github", &to_a)]),
         true,
@@ -493,7 +492,7 @@ fn tracked_target_never_gets_a_gitignore_line_and_says_so() {
     write(&w.home.join(".cursor/mcp.json"), &keyed());
     write(&w.a.join(".gitignore"), ".cursor/mcp.json\n");
     write(&w.a.join(".cursor/mcp.json"), &keyed());
-    // B 的团队共享配置已经提交过（里面没有密钥）：.gitignore 管不住它（产品负责人 2026-10-06：不出勾选、不追加）
+    // B 的 .mcp.json已经提交过（里面没有密钥）：.gitignore 管不住它（产品负责人 2026-10-06：不出勾选、不追加）
     write(&w.b.join(".mcp.json"), &servers(json!({})));
     git(&w.b, &["add", ".mcp.json"]);
     git(&w.b, &["commit", "-q", "-m", "init"]);
@@ -509,20 +508,30 @@ fn tracked_target_never_gets_a_gitignore_line_and_says_so() {
             "说明里要列出是哪个文件"
         );
     }
-    // 确认框里就算勾了（几个去处里别的要提醒）也不追加；报告里记 `key_tracked`，没有可补加的
+    // 勾了「不随仓库提交」：Claude Code 不加 .gitignore（被跟踪也挡不住），记下来交给命令层挪到本地配置——挡得住
+    // （#495 审查 D5）；别的 agent 被跟踪时才只说一句
     let sel = [select("cursor", "github", &to_team)];
     let report = execute_minding_keys(prepare(&locations, &sel), true, true, backups());
     assert_eq!(created(&report), 1, "{:?}", report.entries);
     assert!(!w.b.join(".gitignore").exists());
-    assert!(report.key_tracked);
-    assert!(!report.key_exposed);
+    assert_eq!(report.uncommit_local, std::slice::from_ref(&to_team));
+    assert!(!report.key_tracked);
     assert!(!report.auto_ignored);
-    assert!(report.ignorable.is_empty());
-    // 后补也不加（点格子写入的「加进 .gitignore」只给可补加的，这里兜底）
-    let mut added = ignore_targets(&w.locations(), std::slice::from_ref(&to_team), backups());
+    // 后补「改为不提交」（#492）：Claude Code 不加 .gitignore，挪到本地配置——文件被跟踪也挡得住
+    let item = McpRemoveItem {
+        location_id: to_team.clone(),
+        name: "github".into(),
+    };
+    let mut moved = crate::mcp::uncommit_written(&w.locations(), &[item], &[], backups());
     assert!(!w.b.join(".gitignore").exists());
-    assert!(added.take_gitignore_undo().is_none());
-    assert!(added.key_tracked, "照实说，不说「已加进」");
+    assert_eq!(moved.gitignore_failed, None);
+    assert!(!fs::read_to_string(w.b.join(".mcp.json"))
+        .unwrap()
+        .contains(TOKEN));
+    assert!(fs::read_to_string(w.home.join(".claude.json"))
+        .unwrap()
+        .contains(TOKEN));
+    assert!(moved.take_undo().is_some());
 }
 
 #[cfg(unix)]
@@ -532,16 +541,16 @@ fn tracked_after_the_check_is_reported_per_target_and_not_appended() {
         eprintln!("没有 git，跳过");
         return;
     };
-    // issue #155：确认框里对 B 的团队共享出过「同时加进 .gitignore」（Remind），确认前它被 `git add` 了——
+    // issue #155：确认框里对 B 的 Cursor 出过「不随仓库提交」（Remind），确认前它被 `git add` 了——
     // 写入时按 Tracked 跳过追加，报告记下是哪个目标，提示条才能按目标比对说那一句
     write(&w.home.join(".cursor/mcp.json"), &keyed());
-    write(&w.b.join(".mcp.json"), &servers(json!({})));
+    write(&w.b.join(".cursor/mcp.json"), &servers(json!({})));
     let locations = w.locations();
-    let to_team = World::id(&w.b, "claude-code");
+    let to_team = World::id(&w.b, "cursor");
     let sel = [select("cursor", "github", &to_team)];
     let hints = key_hints(&prepare(&locations, &sel));
     assert_eq!(hint_of(&hints, &to_team), KeyHint::Remind, "{hints:?}");
-    git(&w.b, &["add", ".mcp.json"]);
+    git(&w.b, &["add", ".cursor/mcp.json"]);
     let report = execute_minding_keys(prepare(&locations, &sel), true, true, backups());
     assert_eq!(created(&report), 1, "{:?}", report.entries);
     assert!(!w.b.join(".gitignore").exists());
@@ -570,25 +579,30 @@ fn grid_write_reports_what_can_be_ignored_and_adds_it_on_request() {
     assert!(report.key_exposed);
     assert_eq!(report.ignorable, vec![to_a.clone()]);
     assert!(!w.a.join(".gitignore").exists());
-    // 点提示条上的「加进 .gitignore」
-    let mut added = ignore_targets(&w.locations(), &report.ignorable, backups());
+    // 点提示条上的「改为不提交」（#492）：别的 agent 加进 .gitignore
+    let item = |location_id: &str| McpRemoveItem {
+        location_id: location_id.into(),
+        name: "github".into(),
+    };
+    let mut added = crate::mcp::uncommit_written(&w.locations(), &[item(&to_a)], &[], backups());
     assert_eq!(added.gitignore_failed, None);
     assert_eq!(
         fs::read_to_string(w.a.join(".gitignore")).unwrap(),
         ".cursor/mcp.json\n"
     );
-    // 和这次写入同一次撤销：先撤配置，再撤那一行（新建的 .gitignore 删掉）
-    let ignore = added.take_gitignore_undo().expect("追加进撤销链");
-    undo_config(&mut report);
+    // 和这次写入同一次撤销：先撤它，再撤配置（新建的 .gitignore 删掉）
+    let ignore = added.take_undo().expect("进撤销链");
     assert_eq!(undo_write(&ignore).outcome, "undone");
+    undo_config(&mut report);
     assert!(!w.a.join(".gitignore").exists());
     // 不认识的位置、用户级的位置：什么都不做
-    let mut none = ignore_targets(
+    let mut none = crate::mcp::uncommit_written(
         &w.locations(),
-        &["nope".to_string(), "cursor".to_string()],
+        &[item("nope"), item("cursor")],
+        &[],
         backups(),
     );
-    assert!(none.take_gitignore_undo().is_none());
+    assert!(none.take_undo().is_none());
     assert_eq!(none.gitignore_failed, None);
 }
 
@@ -667,262 +681,4 @@ fn merged_duplicate_sources_with_a_committed_one_stay_quiet() {
         hint_of(&key_hints(&prepare(&locations, &sel)), &to_b),
         KeyHint::SourceCommitted
     );
-}
-
-// ===== 「保留这份」（issue #147）：来源＝选中那一份所在的文件，目标＝要改写的其他几处 =====
-
-/// 没有密钥的旧定义：目标那几处原来的样子
-fn plain() -> String {
-    servers(json!({"github": {"command": "old"}}))
-}
-
-/// 这几处的位置 id 都参与「保留这份」：选中 `keep`，其余的改成它
-fn keep_plan(locations: &[McpLocation], keep: &str, ids: &[&str]) -> McpKeepPlan {
-    let ids: Vec<String> = ids.iter().map(|id| id.to_string()).collect();
-    prepare_keep(locations, "github", keep, &ids)
-}
-
-fn updated(report: &McpReport) -> usize {
-    report
-        .entries
-        .iter()
-        .filter(|e| e.outcome == "updated")
-        .count()
-}
-
-#[cfg(unix)]
-#[test]
-fn keep_user_level_reminds_for_project_files_and_appends_only_when_asked() {
-    let Some(w) = World::new() else {
-        eprintln!("没有 git，跳过");
-        return;
-    };
-    // 选中用户级 Cursor 那一份（带密钥）；其余几处：用户级 Claude Code（不进仓库）、A 的 Cursor 与团队共享
-    // （共用 A 的一个 .gitignore，还没有）、B 的 Cursor（B 已有 .gitignore）
-    write(&w.home.join(".cursor/mcp.json"), &keyed());
-    write(&w.home.join(".claude.json"), &plain());
-    write(&w.a.join(".cursor/mcp.json"), &plain());
-    write(&w.a.join(".mcp.json"), &plain());
-    write(&w.b.join(".cursor/mcp.json"), &plain());
-    write(&w.b.join(".gitignore"), "node_modules/\n");
-    let locations = w.locations();
-    let a_cursor = World::id(&w.a, "cursor");
-    let a_team = World::id(&w.a, "claude-code");
-    let b_cursor = World::id(&w.b, "cursor");
-    let ids = ["cursor", "claude-code", &a_cursor, &a_team, &b_cursor];
-    let files = [
-        w.home.join(".claude.json"),
-        w.a.join(".cursor/mcp.json"),
-        w.a.join(".mcp.json"),
-        w.b.join(".cursor/mcp.json"),
-    ];
-    let before: Vec<Vec<u8>> = files.iter().map(|f| fs::read(f).unwrap()).collect();
-
-    // 确认框问一次：只有写进 git 仓库里的项目文件的给，用户级不给
-    let hints = keep_key_hints(&keep_plan(&locations, "cursor", &ids));
-    assert_eq!(hints.len(), 3, "{hints:?}");
-    for id in [&a_cursor, &a_team, &b_cursor] {
-        assert_eq!(hint_of(&hints, id), KeyHint::Remind, "{id}");
-    }
-    let team = hints.iter().find(|h| h.target_id == a_team).unwrap();
-    assert_eq!(team.gitignore_line, "/.mcp.json");
-    assert_eq!(team.project, w.a);
-
-    // 没勾：照常改，不碰 .gitignore；报告记下密钥进了仓库（确认框出过勾选的，提示条不再说）
-    let mut report =
-        execute_keep_minding_keys(keep_plan(&locations, "cursor", &ids), false, backups());
-    assert_eq!(updated(&report), 4, "{:?}", report.entries);
-    assert!(!w.a.join(".gitignore").exists());
-    assert_eq!(
-        fs::read_to_string(w.b.join(".gitignore")).unwrap(),
-        "node_modules/\n"
-    );
-    assert!(report.key_exposed);
-    assert_eq!(
-        report.ignorable.len(),
-        3,
-        "提示条按目标比对：{:?}",
-        report.ignorable
-    );
-    assert!(!report.auto_ignored);
-    assert!(report.take_gitignore_undo().is_none());
-    undo_config(&mut report);
-    for (file, bytes) in files.iter().zip(&before) {
-        assert_eq!(&fs::read(file).unwrap(), bytes, "{}", file.display());
-    }
-
-    // 勾了：改完追加，A 的两个文件进同一个新建的 .gitignore，B 的追加在末尾
-    let mut report =
-        execute_keep_minding_keys(keep_plan(&locations, "cursor", &ids), true, backups());
-    assert_eq!(updated(&report), 4, "{:?}", report.entries);
-    assert_eq!(
-        fs::read_to_string(w.a.join(".gitignore")).unwrap(),
-        ".cursor/mcp.json\n/.mcp.json\n"
-    );
-    assert_eq!(
-        fs::read_to_string(w.b.join(".gitignore")).unwrap(),
-        "node_modules/\n.cursor/mcp.json\n"
-    );
-    assert!(!report.key_exposed);
-    assert!(!report.auto_ignored);
-    assert_eq!(report.gitignore_failed, None);
-    // 和「保留这份」同一次撤销：不另给 .gitignore 的撤销号，撤一次配置与 .gitignore 一起退回
-    assert!(report.take_gitignore_undo().is_none());
-    undo_config(&mut report);
-    for (file, bytes) in files.iter().zip(&before) {
-        assert_eq!(&fs::read(file).unwrap(), bytes, "{}", file.display());
-    }
-    assert!(!w.a.join(".gitignore").exists(), "新建的 .gitignore 删掉");
-    assert_eq!(
-        fs::read_to_string(w.b.join(".gitignore")).unwrap(),
-        "node_modules/\n"
-    );
-}
-
-#[cfg(unix)]
-#[test]
-fn keep_an_ignored_project_file_ignores_the_targets_by_itself() {
-    let Some(w) = World::new() else {
-        eprintln!("没有 git，跳过");
-        return;
-    };
-    // 选中 A 里被忽略的那一份：照搬到 B 的两个文件（共用 B 的一个 .gitignore）；用户级那一处不进仓库
-    write(&w.a.join(".gitignore"), ".cursor/mcp.json\n");
-    write(&w.a.join(".cursor/mcp.json"), &keyed());
-    write(&w.home.join(".cursor/mcp.json"), &plain());
-    write(&w.b.join(".cursor/mcp.json"), &plain());
-    write(&w.b.join(".mcp.json"), &plain());
-    let locations = w.locations();
-    let keep = World::id(&w.a, "cursor");
-    let b_cursor = World::id(&w.b, "cursor");
-    let b_team = World::id(&w.b, "claude-code");
-    let ids = [keep.as_str(), "cursor", &b_cursor, &b_team];
-
-    let hints = keep_key_hints(&keep_plan(&locations, &keep, &ids));
-    assert_eq!(hint_of(&hints, &b_cursor), KeyHint::AutoIgnore);
-    assert_eq!(hint_of(&hints, &b_team), KeyHint::AutoIgnore);
-    assert!(hints.iter().all(|h| h.target_id != "cursor"), "{hints:?}");
-
-    // 没勾也加（勾选只管第一次暴露）；提示条说「已加进 .gitignore」
-    let mut report =
-        execute_keep_minding_keys(keep_plan(&locations, &keep, &ids), false, backups());
-    assert_eq!(updated(&report), 3, "{:?}", report.entries);
-    assert_eq!(
-        fs::read_to_string(w.b.join(".gitignore")).unwrap(),
-        ".cursor/mcp.json\n/.mcp.json\n"
-    );
-    assert!(report.auto_ignored);
-    assert!(!report.key_exposed);
-    // 撤销一次全部退回，两行一起
-    undo_config(&mut report);
-    assert!(!w.b.join(".gitignore").exists());
-    assert_eq!(fs::read_to_string(w.b.join(".mcp.json")).unwrap(), plain());
-}
-
-#[cfg(unix)]
-#[test]
-fn keep_into_tracked_or_from_committed_never_appends() {
-    let Some(w) = World::new() else {
-        eprintln!("没有 git，跳过");
-        return;
-    };
-    // 选中 A 里提交过的那一份（密钥早在仓库里）：B 的 Cursor 来源已提交、什么都不说；
-    // B 的团队共享已被跟踪：.gitignore 管不住，只说一句
-    write(&w.a.join(".mcp.json"), &keyed());
-    git(&w.a, &["add", ".mcp.json"]);
-    git(&w.a, &["commit", "-q", "-m", "init"]);
-    write(&w.b.join(".mcp.json"), &plain());
-    git(&w.b, &["add", ".mcp.json"]);
-    git(&w.b, &["commit", "-q", "-m", "init"]);
-    write(&w.b.join(".cursor/mcp.json"), &plain());
-    let locations = w.locations();
-    let keep = World::id(&w.a, "claude-code");
-    let b_cursor = World::id(&w.b, "cursor");
-    let b_team = World::id(&w.b, "claude-code");
-    let ids = [keep.as_str(), &b_cursor, &b_team];
-
-    let hints = keep_key_hints(&keep_plan(&locations, &keep, &ids));
-    assert_eq!(hint_of(&hints, &b_cursor), KeyHint::SourceCommitted);
-    assert_eq!(hint_of(&hints, &b_team), KeyHint::Tracked);
-
-    // 就算勾了（确认框不会出勾选，这里防后端多做）也不加
-    let report = execute_keep_minding_keys(keep_plan(&locations, &keep, &ids), true, backups());
-    assert_eq!(updated(&report), 2, "{:?}", report.entries);
-    assert!(!w.b.join(".gitignore").exists());
-    assert!(report.key_tracked);
-    assert_eq!(
-        report.tracked_targets,
-        vec![b_team.clone()],
-        "提示条按目标比对"
-    );
-    assert!(!report.key_exposed);
-    assert!(!report.auto_ignored);
-
-    // 选中的用户级那一份（与 B 里此刻的不一样）第一次进 B，但 B 的目标已被跟踪：仍是只说一句
-    write(
-        &w.home.join(".cursor/mcp.json"),
-        &servers(json!({"github": {"command": "other", "env": {"GITHUB_TOKEN": TOKEN}}})),
-    );
-    let locations = w.locations();
-    let hints = keep_key_hints(&keep_plan(&locations, "cursor", &["cursor", &b_team]));
-    assert_eq!(hint_of(&hints, &b_team), KeyHint::Tracked);
-}
-
-#[cfg(unix)]
-#[test]
-fn keep_stays_quiet_without_keys_or_when_targets_are_ignored() {
-    let Some(w) = World::new() else {
-        eprintln!("没有 git，跳过");
-        return;
-    };
-    // 占位不算密钥
-    write(
-        &w.home.join(".cursor/mcp.json"),
-        &servers(json!({"github": {"command": "srv", "env": {"GITHUB_TOKEN": "${GITHUB_TOKEN}"}}})),
-    );
-    write(&w.a.join(".cursor/mcp.json"), &plain());
-    // B 的目标已被忽略：不会进仓库
-    write(&w.b.join(".gitignore"), ".cursor/\n");
-    write(&w.b.join(".cursor/mcp.json"), &plain());
-    let locations = w.locations();
-    let a_cursor = World::id(&w.a, "cursor");
-    let b_cursor = World::id(&w.b, "cursor");
-    let hints = keep_key_hints(&keep_plan(&locations, "cursor", &["cursor", &a_cursor]));
-    assert_eq!(hint_of(&hints, &a_cursor), KeyHint::Quiet);
-
-    write(&w.home.join(".cursor/mcp.json"), &keyed());
-    let locations = w.locations();
-    let hints = keep_key_hints(&keep_plan(&locations, "cursor", &["cursor", &b_cursor]));
-    assert_eq!(hint_of(&hints, &b_cursor), KeyHint::Quiet);
-    let report = execute_keep_minding_keys(
-        keep_plan(&locations, "cursor", &["cursor", &b_cursor]),
-        true,
-        backups(),
-    );
-    assert_eq!(updated(&report), 1, "{:?}", report.entries);
-    assert_eq!(
-        fs::read_to_string(w.b.join(".gitignore")).unwrap(),
-        ".cursor/\n"
-    );
-    assert!(!report.key_exposed && !report.auto_ignored && !report.key_tracked);
-}
-
-#[cfg(unix)]
-#[test]
-fn keep_that_does_not_go_through_appends_nothing() {
-    let Some(w) = World::new() else {
-        eprintln!("没有 git，跳过");
-        return;
-    };
-    write(&w.home.join(".cursor/mcp.json"), &keyed());
-    write(&w.a.join(".cursor/mcp.json"), &plain());
-    let locations = w.locations();
-    let a_cursor = World::id(&w.a, "cursor");
-    let ids = vec!["cursor".to_string(), a_cursor.clone()];
-    // 用户看过表之后这几份又被改过：整次不动，勾了也不加
-    let plan = prepare_keep_seen(&locations, "github", "cursor", &ids, "stale");
-    let report = execute_keep_minding_keys(plan, true, backups());
-    assert_eq!(updated(&report), 0, "{:?}", report.entries);
-    assert!(!w.a.join(".gitignore").exists());
-    assert!(!report.key_exposed);
 }

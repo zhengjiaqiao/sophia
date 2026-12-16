@@ -1,7 +1,7 @@
-//! 国产编程套餐（Kimi、智谱、Z.ai、MiniMax）额度的纯逻辑：认出提供商、给出请求的写法、解析返回。
-//! 不发请求（请求在 `sophia-gateway`）。
+//! 国产编程套餐（Kimi、智谱、Z.ai、MiniMax）额度与按量付费账户余额（DeepSeek、Kimi 开放平台、硅基流动，#351）
+//! 的纯逻辑：认出提供商、给出请求的写法、解析返回。不发请求（请求在 `sophia-gateway`）。
 //!
-//! 四家接口全部「未实测」（unverified）：形态取自竞品与官方命令行的源码，
+//! 各家接口全部「未实测」（unverified）：形态取自竞品与官方命令行的源码，
 //! 出处见 `docs/research/2026-10-08-cn-plan-quota.md` 与各测试夹具的注释。
 use super::model::{Severity, Window, WindowKind};
 use super::parse::{duration_key_and_kind, parse_rfc3339, severity_from_percent};
@@ -9,7 +9,7 @@ use serde_json::Value;
 
 // ---------------- 认出 ----------------
 
-/// 有额度接口的编程套餐提供商
+/// 读得到额度的提供商：前四家是编程套餐（额度窗口），后三家是按量付费（账户余额，#351）
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum PlanProvider {
     Kimi,
@@ -18,6 +18,12 @@ pub enum PlanProvider {
     /// Z.ai（api.z.ai，智谱国际站）
     Zai,
     MiniMax,
+    /// DeepSeek（api.deepseek.com）：余额
+    DeepSeek,
+    /// Kimi 开放平台（api.moonshot.cn，按量付费）：余额。编程套餐是另一个主机（api.kimi.com），套餐优先
+    Moonshot,
+    /// 硅基流动（api.siliconflow.cn）：余额
+    SiliconFlow,
 }
 
 /// 鉴权头的写法
@@ -93,9 +99,10 @@ fn get(url: String) -> PlanRequest {
     }
 }
 
-/// 由提供商的基址认出编程套餐；不是四家之一（或 Kimi 的路径里没有 `/coding`）返回 None。
-/// 请求地址一律 https，不带用户填的端口与用户信息（密钥只发往这四家的官方域名）。
-/// 未实测（unverified）。
+/// 由提供商的基址认出编程套餐或余额接口；都不是（或 Kimi 的路径里没有 `/coding`）返回 None。
+/// 请求地址一律 https，不带用户填的端口与用户信息（密钥只发往各家的官方域名）。
+/// 编程套餐与按量付费在不同主机上（Kimi 的 coding 路径在 api.kimi.com，开放平台在 api.moonshot.cn），
+/// 同一地址不会两样都认。未实测（unverified）。
 pub fn detect_plan_source(base_url: &str) -> Option<PlanSource> {
     let (host, path) = host_and_path(base_url)?;
     match host.as_str() {
@@ -136,18 +143,57 @@ pub fn detect_plan_source(base_url: &str) -> Option<PlanSource> {
                 auth: AuthStyle::Bearer,
             })
         }
+        // 余额（#351）：magpie `balance.go` 第 52–61 行、cc-switch `balance.rs` 第 71–78、206–208 行
+        "api.deepseek.com" => Some(balance(
+            PlanProvider::DeepSeek,
+            "https://api.deepseek.com/user/balance",
+        )),
+        "api.moonshot.cn" => Some(balance(
+            PlanProvider::Moonshot,
+            "https://api.moonshot.cn/v1/users/me/balance",
+        )),
+        "api.siliconflow.cn" => Some(balance(
+            PlanProvider::SiliconFlow,
+            "https://api.siliconflow.cn/v1/user/info",
+        )),
         _ => None,
+    }
+}
+
+fn balance(provider: PlanProvider, url: &str) -> PlanSource {
+    PlanSource {
+        provider,
+        candidates: vec![get(url.to_string())],
+        auth: AuthStyle::Bearer,
     }
 }
 
 // ---------------- 解析 ----------------
 
-/// 一个套餐窗口：通用的 [`Window`]，外加来源给了绝对数时的已用与上限（Kimi），给托盘写小字
-#[derive(Debug, Clone, PartialEq)]
+/// 一个套餐窗口：通用的 [`Window`]，外加来源给了绝对数时的已用与上限（Kimi），给托盘写小字。
+/// 存进 `usage-providers.json`（见 `ProviderRecord`）
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PlanWindow {
     pub window: Window,
     pub used: Option<f64>,
     pub limit: Option<f64>,
+}
+
+/// 按量付费账户的余额（#351）：一个币种的总额，外加来源给了时的赠送与充值明细。
+/// 存进 `usage-providers.json`（见 `ProviderReading::balance`）
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Balance {
+    /// 币种代码，大写（`CNY`、`USD`）
+    pub currency: String,
+    pub total: f64,
+    /// 赠送的部分（DeepSeek `granted_balance`、硅基流动 `balance`）
+    pub granted: Option<f64>,
+    /// 充值的部分（DeepSeek `topped_up_balance`、硅基流动 `chargeBalance`）
+    pub topped_up: Option<f64>,
+    /// 服务端说这个账户能不能用（DeepSeek `is_available`；别家没有这一项，按能用算）
+    pub available: bool,
 }
 
 /// 一次读额度的结果分类
@@ -155,7 +201,9 @@ pub struct PlanWindow {
 pub enum PlanOutcome {
     /// 有窗口
     Windows(Vec<PlanWindow>),
-    /// 没有套餐额度（按量付费、团队版等，返回里没有窗口）
+    /// 按量付费账户的余额（#351）
+    Balance(Balance),
+    /// 没有额度可读：没有套餐额度（按量付费、团队版等，返回里没有窗口），或这家的余额接口已经停用（硅基流动）
     NoPlanQuota,
     /// 密钥被拒
     KeyRejected,
@@ -266,6 +314,9 @@ pub fn parse_plan_response(
     if status == 401 || status == 403 {
         return PlanOutcome::KeyRejected;
     }
+    if provider == PlanProvider::SiliconFlow && siliconflow_retired(status, body) {
+        return PlanOutcome::NoPlanQuota;
+    }
     if !(200..300).contains(&status) {
         return failed(format!("http status {status}"));
     }
@@ -273,6 +324,9 @@ pub fn parse_plan_response(
         PlanProvider::Kimi => parse_kimi(body, now),
         PlanProvider::Zhipu | PlanProvider::Zai => parse_zhipu(body),
         PlanProvider::MiniMax => parse_minimax(body),
+        PlanProvider::DeepSeek => parse_deepseek(body),
+        PlanProvider::Moonshot => parse_moonshot(body),
+        PlanProvider::SiliconFlow => parse_siliconflow(body),
     }
 }
 
@@ -514,6 +568,92 @@ fn parse_minimax(body: &Value) -> PlanOutcome {
     PlanOutcome::Windows(out)
 }
 
+// ---- DeepSeek（余额） ----
+
+/// `{"is_available":true,"balance_infos":[{"currency":"CNY","total_balance":"110.00","granted_balance":…,
+/// "topped_up_balance":…}]}`。一个账户可能有人民币、美元两份、先后每次不同：取有钱的那份，
+/// 都有或都没有按币种代码排，读数不随返回的先后跳（同 magpie `readDeepSeek`）
+fn parse_deepseek(body: &Value) -> PlanOutcome {
+    let Some(infos) = body.get("balance_infos").and_then(Value::as_array) else {
+        return failed("no balance_infos in the reply");
+    };
+    let mut found: Vec<Balance> = infos
+        .iter()
+        .filter_map(|info| {
+            Some(Balance {
+                currency: info
+                    .get("currency")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim()
+                    .to_ascii_uppercase(),
+                total: info.get("total_balance").and_then(num)?,
+                granted: info.get("granted_balance").and_then(num),
+                topped_up: info.get("topped_up_balance").and_then(num),
+                available: true,
+            })
+        })
+        .collect();
+    found.sort_by(|a, b| {
+        (b.total > 0.0)
+            .cmp(&(a.total > 0.0))
+            .then_with(|| a.currency.cmp(&b.currency))
+    });
+    let Some(mut first) = found.into_iter().next() else {
+        return failed("no balance in the reply");
+    };
+    first.available = body
+        .get("is_available")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    PlanOutcome::Balance(first)
+}
+
+// ---- Kimi 开放平台（余额） ----
+
+/// `{"code":0,"data":{"available_balance":49.58,"voucher_balance":…,"cash_balance":…},"status":true}`：
+/// 只取可用余额。代金券与现金加起来不等于它（magpie 的夹具里就对不上），明细不取。api.moonshot.cn 记人民币
+fn parse_moonshot(body: &Value) -> PlanOutcome {
+    let Some(total) = body
+        .get("data")
+        .and_then(|d| d.get("available_balance"))
+        .and_then(num)
+    else {
+        return failed("no available_balance in the reply");
+    };
+    PlanOutcome::Balance(Balance {
+        currency: "CNY".to_string(),
+        total,
+        granted: None,
+        topped_up: None,
+        available: true,
+    })
+}
+
+// ---- 硅基流动（余额） ----
+
+/// 硅基流动 2026-08-14 起停用了 `/v1/user/info`：410，或 `{"code":20092,"message":"This endpoint is deprecated…"}`
+/// （magpie `balance.go` 第 325–341 行）
+fn siliconflow_retired(status: u16, body: &Value) -> bool {
+    status == 410 || body.get("code").and_then(num) == Some(20092.0)
+}
+
+/// `{"code":20000,"data":{"balance":"0.88","chargeBalance":"88.00","totalBalance":"88.88","status":"normal"}}`：
+/// balance 是赠送、chargeBalance 是充值。api.siliconflow.cn 记人民币
+fn parse_siliconflow(body: &Value) -> PlanOutcome {
+    let data = body.get("data").unwrap_or(&Value::Null);
+    let Some(total) = data.get("totalBalance").and_then(num) else {
+        return failed("no totalBalance in the reply");
+    };
+    PlanOutcome::Balance(Balance {
+        currency: "CNY".to_string(),
+        total,
+        granted: data.get("balance").and_then(num),
+        topped_up: data.get("chargeBalance").and_then(num),
+        available: true,
+    })
+}
+
 /// 严重程度的便捷读取（供测试与调用方不必再引 `Severity`）
 impl PlanWindow {
     pub fn severity(&self) -> Severity {
@@ -656,7 +796,8 @@ mod tests {
     fn detect_ignores_unrelated_and_lookalike_hosts_unverified() {
         for url in [
             "https://api.openai.com/v1",
-            "https://api.moonshot.cn/v1",
+            "https://api.moonshot.cn.evil.com/v1",
+            "https://api.deepseek.com.evil.com",
             "https://api.kimi.com.evil.com/coding/v1",
             "https://evil.com/api.kimi.com/coding",
             "https://api.kimi.com@evil.com/coding/v1",
@@ -671,6 +812,264 @@ mod tests {
         }
         // 用户信息在前、主机在后仍按真正的主机认
         assert!(det("https://user:pw@api.z.ai/x").is_some());
+    }
+
+    /// 按量付费的三家认成余额接口（#351）：DeepSeek、Kimi 开放平台、硅基流动。出处：magpie
+    /// `internal/provider/balance.go` 第 52–61 行（d1d4b7e）、cc-switch `services/balance.rs` 第 28–35 行（889b797）
+    #[test]
+    fn detect_balance_hosts_unverified() {
+        for (input, provider, url) in [
+            (
+                "https://api.deepseek.com",
+                PlanProvider::DeepSeek,
+                "https://api.deepseek.com/user/balance",
+            ),
+            (
+                "https://api.deepseek.com/v1",
+                PlanProvider::DeepSeek,
+                "https://api.deepseek.com/user/balance",
+            ),
+            (
+                "https://api.moonshot.cn/v1",
+                PlanProvider::Moonshot,
+                "https://api.moonshot.cn/v1/users/me/balance",
+            ),
+            (
+                "https://api.siliconflow.cn/v1",
+                PlanProvider::SiliconFlow,
+                "https://api.siliconflow.cn/v1/user/info",
+            ),
+        ] {
+            let s = det(input).unwrap_or_else(|| panic!("{input}"));
+            assert_eq!(s.provider, provider, "{input}");
+            assert_eq!(s.candidates, vec![get(url.to_string())], "{input}");
+            assert_eq!(s.auth, AuthStyle::Bearer, "{input}");
+        }
+        // 编程套餐与开放平台是两个主机：Kimi 的 coding 路径仍认成套餐（套餐优先）
+        assert_eq!(
+            det("https://api.kimi.com/coding/v1").map(|s| s.provider),
+            Some(PlanProvider::Kimi)
+        );
+    }
+
+    // ---------------- 余额（#351，unverified） ----------------
+
+    fn balance_of(o: PlanOutcome) -> Balance {
+        match o {
+            PlanOutcome::Balance(b) => b,
+            other => panic!("expected balance, got {other:?}"),
+        }
+    }
+
+    // DeepSeek 形态出处：cc-switch `services/balance.rs` 第 70–72 行的注释（889b797）、
+    // magpie `internal/provider/balance.go` 第 222 行（d1d4b7e）
+    fn deepseek_fixture() -> Value {
+        json!({
+            "is_available": true,
+            "balance_infos": [{
+                "currency": "CNY",
+                "total_balance": "23.50",
+                "granted_balance": "10.00",
+                "topped_up_balance": "13.50"
+            }]
+        })
+    }
+
+    #[test]
+    fn deepseek_normal_unverified() {
+        let b = balance_of(parse_plan_response(
+            PlanProvider::DeepSeek,
+            200,
+            &deepseek_fixture(),
+            NOW,
+        ));
+        assert_eq!(
+            b,
+            Balance {
+                currency: "CNY".into(),
+                total: 23.5,
+                granted: Some(10.0),
+                topped_up: Some(13.5),
+                available: true,
+            }
+        );
+    }
+
+    #[test]
+    fn deepseek_zero_and_unavailable_unverified() {
+        let zero = json!({"is_available": true, "balance_infos": [
+            {"currency": "CNY", "total_balance": "0.00", "granted_balance": "0.00", "topped_up_balance": "0.00"}
+        ]});
+        let b = balance_of(parse_plan_response(PlanProvider::DeepSeek, 200, &zero, NOW));
+        assert_eq!((b.total, b.available), (0.0, true));
+        let off = json!({"is_available": false, "balance_infos": [
+            {"currency": "CNY", "total_balance": "5.00"}
+        ]});
+        let b = balance_of(parse_plan_response(PlanProvider::DeepSeek, 200, &off, NOW));
+        assert_eq!((b.total, b.available, b.granted), (5.0, false, None));
+    }
+
+    /// 一个账户可能有人民币、美元两份，返回的先后每次不同（magpie `balance.go` 第 246–250 行）：
+    /// 取有钱的那份，都有钱或都没钱按币种代码，不随返回的先后跳
+    #[test]
+    fn deepseek_picks_one_currency_stably_unverified() {
+        let usd_first = json!({"is_available": true, "balance_infos": [
+            {"currency": "USD", "total_balance": "0.00"},
+            {"currency": "CNY", "total_balance": "8.00"}
+        ]});
+        let b = balance_of(parse_plan_response(
+            PlanProvider::DeepSeek,
+            200,
+            &usd_first,
+            NOW,
+        ));
+        assert_eq!((b.currency.as_str(), b.total), ("CNY", 8.0));
+        let both = json!({"is_available": true, "balance_infos": [
+            {"currency": "usd", "total_balance": 2},
+            {"currency": "CNY", "total_balance": 3}
+        ]});
+        let b = balance_of(parse_plan_response(PlanProvider::DeepSeek, 200, &both, NOW));
+        assert_eq!((b.currency.as_str(), b.total), ("CNY", 3.0));
+    }
+
+    #[test]
+    fn deepseek_key_rejected_and_missing_fields_unverified() {
+        let rejected = json!({"error": {"message": "Authentication Fails, Your api key is invalid", "type": "authentication_error"}});
+        assert_eq!(
+            parse_plan_response(PlanProvider::DeepSeek, 401, &rejected, NOW),
+            PlanOutcome::KeyRejected
+        );
+        for body in [
+            json!({"is_available": true}),
+            json!({"is_available": true, "balance_infos": []}),
+            json!({"is_available": true, "balance_infos": [{"currency": "CNY"}]}),
+            Value::Null,
+        ] {
+            assert!(
+                matches!(
+                    parse_plan_response(PlanProvider::DeepSeek, 200, &body, NOW),
+                    PlanOutcome::ParseFailed { .. }
+                ),
+                "{body}"
+            );
+        }
+    }
+
+    // Kimi 开放平台形态出处：magpie `internal/provider/balance_test.go` 第 28 行（d1d4b7e）。
+    // 代金券 + 现金加起来不等于 available_balance（46.5 + 3.0 ≠ 49.589），明细不取，只取总额
+    #[test]
+    fn moonshot_normal_zero_and_failures_unverified() {
+        let normal = json!({"code": 0, "data": {"available_balance": 49.58894, "voucher_balance": 46.5, "cash_balance": 3.0}, "status": true});
+        assert_eq!(
+            balance_of(parse_plan_response(
+                PlanProvider::Moonshot,
+                200,
+                &normal,
+                NOW
+            )),
+            Balance {
+                currency: "CNY".into(),
+                total: 49.58894,
+                granted: None,
+                topped_up: None,
+                available: true,
+            }
+        );
+        let zero = json!({"code": 0, "data": {"available_balance": "0"}, "status": true});
+        assert_eq!(
+            balance_of(parse_plan_response(PlanProvider::Moonshot, 200, &zero, NOW)).total,
+            0.0
+        );
+        let rejected = json!({"error": {"message": "Invalid Authentication", "type": "invalid_authentication_error"}});
+        assert_eq!(
+            parse_plan_response(PlanProvider::Moonshot, 401, &rejected, NOW),
+            PlanOutcome::KeyRejected
+        );
+        for body in [
+            json!({"code": 0, "data": {}}),
+            json!({"code": 0}),
+            Value::Null,
+        ] {
+            assert!(
+                matches!(
+                    parse_plan_response(PlanProvider::Moonshot, 200, &body, NOW),
+                    PlanOutcome::ParseFailed { .. }
+                ),
+                "{body}"
+            );
+        }
+    }
+
+    // 硅基流动形态出处：cc-switch `services/balance.rs` 第 208 行的注释（889b797）、
+    // magpie `balance_test.go` 第 32 行（d1d4b7e）：balance 是赠送、chargeBalance 是充值
+    #[test]
+    fn siliconflow_normal_and_failures_unverified() {
+        let normal = json!({"code": 20000, "message": "OK", "status": true,
+            "data": {"balance": "0.88", "chargeBalance": "88.00", "totalBalance": "88.88", "status": "normal"}});
+        assert_eq!(
+            balance_of(parse_plan_response(
+                PlanProvider::SiliconFlow,
+                200,
+                &normal,
+                NOW
+            )),
+            Balance {
+                currency: "CNY".into(),
+                total: 88.88,
+                granted: Some(0.88),
+                topped_up: Some(88.0),
+                available: true,
+            }
+        );
+        let zero = json!({"code": 20000, "data": {"balance": "0", "chargeBalance": "0", "totalBalance": "0"}});
+        assert_eq!(
+            balance_of(parse_plan_response(
+                PlanProvider::SiliconFlow,
+                200,
+                &zero,
+                NOW
+            ))
+            .total,
+            0.0
+        );
+        let rejected = json!({"code": 30014, "message": "Invalid token", "data": null});
+        assert_eq!(
+            parse_plan_response(PlanProvider::SiliconFlow, 401, &rejected, NOW),
+            PlanOutcome::KeyRejected
+        );
+        for body in [
+            json!({"code": 20000, "data": {"balance": "1"}}),
+            json!({"code": 20000}),
+            Value::Null,
+        ] {
+            assert!(
+                matches!(
+                    parse_plan_response(PlanProvider::SiliconFlow, 200, &body, NOW),
+                    PlanOutcome::ParseFailed { .. }
+                ),
+                "{body}"
+            );
+        }
+    }
+
+    /// 硅基流动 2026-08-14 起停用了这个查询（magpie `balance.go` 第 325–341 行、`balance_test.go`
+    /// 第 440–473 行，issue #1094）：410 或 code 20092 算「这家没有余额可读」，不出现、不反复请求
+    #[test]
+    fn siliconflow_retired_query_is_nothing_to_read_unverified() {
+        let gone = json!({"code": 20092, "message": "This endpoint is deprecated and is no longer available.", "data": null});
+        assert_eq!(
+            parse_plan_response(PlanProvider::SiliconFlow, 410, &gone, NOW),
+            PlanOutcome::NoPlanQuota
+        );
+        assert_eq!(
+            parse_plan_response(PlanProvider::SiliconFlow, 200, &gone, NOW),
+            PlanOutcome::NoPlanQuota
+        );
+        // 别家的 410 照旧算出错
+        assert!(matches!(
+            parse_plan_response(PlanProvider::DeepSeek, 410, &Value::Null, NOW),
+            PlanOutcome::ParseFailed { .. }
+        ));
     }
 
     // ---------------- Kimi（unverified） ----------------

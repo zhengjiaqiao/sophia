@@ -68,10 +68,37 @@ export function quitFailureText(failures: ReadonlyArray<QuitFailure>): QuitText 
   };
 }
 
-/// Codex、Claude 没做成的说明
+/// 「!」里的原文：没做成的每一家一行 `Codex: 原因`；都没有原因时为 null（#444）
+export function quitFailureDetail(failures: ReadonlyArray<QuitFailure>): string | null {
+  const lines = failures
+    .filter((f) => f.message !== "")
+    .map((f) => `${AGENT_NAME[f.agent]}: ${f.message}`);
+  return lines.length > 0 ? lines.join("\n") : null;
+}
+
+const AGENT_NAME: Record<QuitFailure["agent"], string> = {
+  codex: "Codex",
+  claude: "Claude",
+  workbuddy: "WorkBuddy",
+};
+
+/// Codex、Claude 没做成的说明。Codex 只有确知改回了、只是没重启（`restart`）才说「已改回」；
+/// 没改回（#444）照 Claude 那句说后果与恢复办法
 function restartFailureText(failures: ReadonlyArray<QuitFailure>): QuitText | null {
-  const codex = failures.some((f) => f.agent === "codex");
+  const codexFailure = failures.find((f) => f.agent === "codex");
+  const codex = codexFailure !== undefined;
   const claude = failures.some((f) => f.agent === "claude");
+  if (codex && codexFailure.step !== "restart") {
+    return claude
+      ? {
+          title: t("shell.quit.bothRestoreFailedTitle"),
+          body: t("shell.quit.bothRestoreFailedBody"),
+        }
+      : {
+          title: t("shell.quit.codexRestoreFailedTitle"),
+          body: t("shell.quit.codexRestoreFailedBody"),
+        };
+  }
   if (codex && claude) {
     return {
       title: t("shell.quit.bothFailedTitle"),

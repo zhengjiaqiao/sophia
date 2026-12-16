@@ -1,144 +1,263 @@
-/* 用量页（spec 2026-09-26-menubar-usage R11，线框 5A）：整页限宽 776、左沿＝机面内左沿（同模型页、设置页）。
-   靠标题与留白分组、不用卡片：页面头下 24；组间 48；组内行距 12，行与行之间不画线；行首标签列统一 92 对齐 */
+/* 用量页（DESIGN「用量 › 用量页」，画板 3ppRC731PkZLPejQYpnaRu 第 14 版，#352）：页面头「用量」+ 右端「剩余 ｜ 已用」；
+   三节「菜单栏 ｜ Agent ｜ 模型提供商」，节名 section 17 / 600、节名下不画线；页面头到第一节 24、节间 48。
+   每节里两列线框卡、卡间 12。宽随机面（到 --panel-w 为止） */
 .usage-page {
   max-width: var(--panel-w);
   padding-bottom: var(--space-huge);
 }
 
-/* 当前用量：页面头下 24；每个 agent 一栏（与下面的配置栏同一种左右并排） */
-.usage-page__now {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-sm);
-  padding-top: var(--space-xl);
-}
-
-.usage-page__now-col {
-  min-width: 0;
-}
-
-/* 栏头：16 的标志 + 名字（body 15 / 600，同托盘块头）；右边「N 分钟前更新」12 ink-mute */
-.usage-page__now-head {
-  display: flex;
-  align-items: center;
-  gap: var(--space-xs);
-  height: 30px;
-}
-
-.usage-page__agent-name {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-xs);
-  font-size: var(--size-body);
-  font-weight: 600;
-  line-height: var(--leading-body);
-}
-
-.usage-page__updated {
-  margin-left: auto;
-  font-size: var(--size-label);
-  line-height: var(--leading-label);
-  color: var(--ink-mute);
-}
-
-/* 「菜单栏显示用量」一节：组间 48（节头＝节名 + 开关，ui 的 Section；间距归页，节自己不带外距） */
-.usage-page__head {
-  padding-top: var(--space-huge);
-}
-
-/* 开关关着：节头下一句原因（13 ink-mute），下面整块调淡、点不了 */
-.usage-page__off {
-  margin: var(--space-xs) 0 0;
-  font-size: var(--size-caption);
-  line-height: var(--leading-caption);
-  color: var(--ink-mute);
-}
-
-/* 节里的预览、数字、刷新：节头下 16；关着时调淡 */
-.usage-page__menubar {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-sm);
-  margin-top: var(--space-md);
-}
-
-.usage-page__menubar.is-off {
-  opacity: 0.45;
-}
-
-/* 一组：组间 48 */
-.usage-page__group {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-sm);
+.usage-page__sec {
   margin-top: var(--space-huge);
 }
 
-/* 各 agent 左右并排两栏（776 里各 376，栏间 24）；小标的下线各自对齐到栏宽 */
-.usage-page__cols,
-.usage-page__agents {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: var(--space-huge) var(--space-xl);
+.usage-page__sec:first-child {
+  margin-top: var(--space-xl);
 }
 
-/* 配置栏是单独一组：组间 48（当前用量的两栏紧跟小标，不另加） */
-.usage-page__agents {
-  margin-top: var(--space-huge);
-}
-
-.usage-page__agent-col {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-sm);
-  min-width: 0;
-}
-
-/* 一行：92 的标签 + 控件（控件下可带一行说明） */
-.usage-page__row {
-  display: grid;
-  grid-template-columns: 92px minmax(0, 1fr);
-  align-items: start;
-}
-
-.usage-page__label {
-  display: flex;
-  align-items: center;
-  min-height: var(--control-h);
-  font-size: var(--size-body);
-  line-height: var(--leading-body);
+.usage-page__secname {
+  margin: 0 0 var(--space-sm);
+  font-family: var(--family-section);
+  font-size: var(--size-section);
+  font-weight: var(--weight-section);
+  line-height: 1.4;
   color: var(--ink);
 }
 
-.usage-page__control {
+.usage-page__cards {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-sm);
+}
+
+/* 线框卡（DESIGN-components「线框卡」）：1px hairline、不填面、不加影子、圆角 12、内边距 14 / 16；悬停边深一档 */
+.usage-card,
+.usage-mbcard {
   display: flex;
   flex-direction: column;
-  align-items: flex-start;
-  justify-content: center;
-  min-height: var(--control-h);
-  gap: var(--space-xxs);
+  gap: var(--space-sm);
+  min-width: 0;
+  padding: 14px var(--space-md);
+  border: var(--border-face);
+  border-radius: var(--radius-float);
+  transition: border-color var(--motion-fast) var(--ease-mech);
+}
+
+.usage-card:hover,
+.usage-mbcard:hover {
+  border-color: var(--ctl-edge);
+}
+
+/* 卡头：标志 + 名字（15 / 500）……… 更新时间（13 ink-faint，贴右端） */
+.usage-card__head,
+.usage-mbcard__head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-xs);
+  min-height: var(--control-h-compact);
+}
+
+.usage-card__name,
+.usage-mbcard__name {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-xs);
+  min-width: 0;
+  font-family: var(--family-card-name);
+  font-size: var(--size-card-name);
+  font-weight: var(--weight-card-name);
+  line-height: 1.4;
+  color: var(--ink);
+}
+
+.usage-card__updated {
+  margin-left: auto;
+  font-size: var(--size-count);
+  line-height: var(--leading-label);
+  color: var(--ink-faint);
+  white-space: nowrap;
+}
+
+/* 名字下一行的账号与来源（#606 画板 2A）：同更新时间的弱字，贴着卡头（抵掉卡里一档间距），长邮箱截断 */
+.usage-card__account {
+  margin: calc(-1 * var(--space-sm)) 0 0;
+  overflow: hidden;
+  font-size: var(--size-count);
+  line-height: var(--leading-label);
+  color: var(--ink-faint);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* 读不到新数：读数调淡，原因照常 */
+.usage-card.is-dim .usage-wins {
+  opacity: 0.45;
+}
+
+/* 菜单栏卡：整张可点（开关以外，点击由卡接）；卡身那颗按钮给键盘与读屏 */
+.usage-mbcard__switch {
+  margin-left: auto;
+}
+
+.usage-mbcard__open {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-sm);
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: default;
+}
+
+/* 焦点框画在整张卡上（键盘才画，同全应用的焦点规则） */
+.usage-mbcard__open:focus-visible {
+  outline: none;
+}
+
+html:not([data-input="pointer"]) .usage-mbcard:has(.usage-mbcard__open:focus-visible) {
+  outline: 1px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* `›`：说「进一页」，固定在卡身右端 */
+.usage-mbcard__chevron {
+  flex: none;
+  font-size: var(--size-body);
+  line-height: 1;
+  color: var(--ink-faint);
+}
+
+/* 菜单栏显示关着：小样整体调淡（画的仍是配好的那一截） */
+.usage-mbcard__preview.is-off,
+.usage-mbpage__preview.is-off {
+  opacity: 0.45;
 }
 
 .usage-page__hint {
   margin: 0;
-  font-size: var(--size-label);
-  line-height: var(--leading-label);
+  font-size: var(--size-caption);
+  line-height: var(--leading-caption);
   color: var(--ink-faint);
 }
 
-/* 每个 agent 一组的小标：14 的标志 + 名字 */
+/* ---- 推入页「菜单栏显示用量」（DESIGN「用量 › 推入页」，画板第 14 版布局 v2，#353） ----
+   页面头下一行：左边小样、右端「刷新」，在滚动区外（跟页面头一起不动）；下面是带渐隐的滚动区 */
+.usage-mbpage__bar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-xl);
+  padding-top: var(--space-md);
+}
+
+.usage-mbpage__refresh {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-xs);
+}
+
+.usage-mbpage__rlabel {
+  font-size: var(--size-body);
+  color: var(--ink);
+}
+
+.usage-mbpage__fade {
+  flex: 1 1 auto;
+}
+
+.usage-mbpage__scroll {
+  min-height: 0;
+  overflow-y: auto;
+  padding-bottom: calc(var(--space-huge) + var(--toast-stack-h, 0px));
+  transition: padding-bottom var(--dur-drawer) var(--ease-mech);
+}
+
+/* 第一节在固定行下 24；节间 48 */
+.usage-mbpage__sec {
+  padding-top: var(--space-xl);
+}
+
+.usage-mbpage__chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.usage-mbpage__max {
+  margin-top: var(--space-xs);
+}
+
+/* 每家一节：单列，节间 48 */
+.usage-mbpage__items {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-huge);
+  margin-top: var(--space-huge);
+}
+
+.usage-mbpage__item {
+  min-width: 0;
+}
+
+/* 节名（section 17 / 600，16 的标志）……… 右端「显示」或只有一个窗口时的灰字窗口名 */
+.usage-mbpage__ihead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-sm);
+  min-height: 30px;
+}
+
+.usage-mbpage__iname {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-xs);
+  min-width: 0;
+  margin: 0;
+  font-family: var(--family-section);
+  font-size: var(--size-section);
+  font-weight: var(--weight-section);
+  line-height: 1.4;
+  color: var(--ink);
+}
+
+.usage-mbpage__ival {
+  font-size: var(--size-body);
+  color: var(--ink-faint);
+  white-space: nowrap;
+}
+
+/* 设置行：名字左、控件右，上下 18；只在行与行之间画线（节名下、末行下都不画） */
+.usage-mbpage__row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-xl);
+  padding: var(--space-lg) 0;
+}
+
+.usage-mbpage__row + .usage-mbpage__row {
+  border-top: var(--border-row);
+}
+
+.usage-mbpage__rowname {
+  flex: none;
+  font-size: var(--size-body);
+  color: var(--ink);
+}
+
+/* 胶囊里：14 的标志 + 名字 */
 .usage-page__agent {
   display: inline-flex;
   align-items: center;
   gap: 6px;
 }
 
-/* 预览：菜单栏的一小截（recess 底、5 圆角、高 24），后面一句说明 */
-.usage-page__preview {
-  display: flex;
-  align-items: center;
-  gap: var(--space-sm);
-}
+/* 小样：菜单栏的一小截（recess 底、5 圆角、高 24） */
 
 .usage-preview {
   display: inline-flex;
@@ -155,9 +274,18 @@
   line-height: 1;
 }
 
+/* 模板图作蒙版、填字色（同菜单栏由系统着色）：浅色是墨、深色是浅墨 */
 .usage-preview__icon {
+  flex-shrink: 0;
   width: 16px;
   height: 16px;
+  background: currentColor;
+  -webkit-mask-size: contain;
+  mask-size: contain;
+  -webkit-mask-repeat: no-repeat;
+  mask-repeat: no-repeat;
+  -webkit-mask-position: center;
+  mask-position: center;
 }
 
 .usage-preview__seg {

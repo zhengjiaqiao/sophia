@@ -7,7 +7,7 @@
 /// 有了表格就不用它：表格页自己画（`Matrix`）
 import { useRef, useState, type ReactNode } from "react";
 import { LocationActions } from "./Matrix";
-import { Button, Empty, Note, PageHeadActions, TextField, type EmptyArt } from "./ui";
+import { Empty, Note, PageHeadActions, TextField, type EmptyArt } from "./ui";
 import { usePageCommand } from "./shell/menuBus";
 import { t } from "./i18n";
 import "./LocationFrame.css";
@@ -68,18 +68,16 @@ export function LocationFrame({
 }
 
 /// `发现` 一面（spec 2026-09-27-skill-mcp-market R4；DESIGN「发现与安装 › `发现` 的页面头与列表」）：
-/// 页面头右端是搜索框（定宽 320，`⌘F`）与 `粘贴链接`（SKILLS）/ `粘贴配置`（MCP）；没有筛选行，
-/// 不出 `管理来源`、`+ 来源`——发现里没有「位置」这回事，位置在安装时选。
-/// 列表（热门 / 搜索结果、精选 / 官方目录，`src/market/DiscoverPane`）由 `children` 放进来：给函数时拿到此刻的搜索词。
+/// 页面头右端只有搜索框（定宽 320，`⌘F`）：`从链接安装` / `从配置安装` 2026-11-12 #624 起挪到 `我的` 的页面头
+/// （`PasteInstall`，取代 #397 放在这里）；没有筛选行，不出 `存放位置` / `配置文件`——发现里没有「位置」这回事，
+/// 位置在安装时选。
+/// 列表（首屏两组榜单 / 搜索结果，`src/market/DiscoverPane`）由 `children` 放进来：给函数时拿到此刻的搜索词。
 /// 搜索词归这里（页面头的搜索框），推入介绍页再回来照旧
 export function DiscoverFrame({
   domain,
-  onPaste,
   children,
 }: {
   domain: "skills" | "mcp";
-  /// `粘贴链接` / `粘贴配置`；还没接上时按了什么都不做
-  onPaste?: () => void;
   children?: ReactNode | ((query: string) => ReactNode);
 }) {
   const [query, setQuery] = useState("");
@@ -104,9 +102,6 @@ export function DiscoverFrame({
           onChange={setQuery}
           inputRef={inputRef}
         />
-        <Button onClick={onPaste}>
-          {domain === "skills" ? t("skills.discover.pasteLink") : t("skills.discover.pasteConfig")}
-        </Button>
       </PageHeadActions>
       <div className="discover-frame">
         {typeof children === "function"

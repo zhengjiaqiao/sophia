@@ -1,10 +1,9 @@
-//! 菜单栏入口（docs/specs/2026-09-21-tray.md）：常驻图标、弹出面板、关窗不退出。
+//! 菜单栏入口（docs/specs/2026-09-21-tray.md）：常驻图标、弹出面板、关窗不退出（关窗直接藏到菜单栏，什么都不弹，#403）。
 //!
 //! 面板是应用自己的一个无边框小窗（标签 `tray`），和主窗口同一份前端产物，换成不激活应用的
 //! NSPanel（tauri-nspanel）：弹出不把 Sophia 切到前台，主窗口不跟着冒出来。左右键都弹这一个面板。
 //! 仅 macOS：模型注入本身只支持 macOS，别的系统上这个入口没有东西可放。
 use serde::Serialize;
-use std::path::Path;
 
 /// 主窗口与面板窗口的标签
 pub const MAIN: &str = "main";
@@ -19,12 +18,9 @@ const PANEL_MAX_HEIGHT: f64 = 640.0;
 /// 面板与屏幕边缘至少留这么多（点）
 const EDGE_MARGIN: f64 = 8.0;
 
-/// 第一次关窗时说一次「还在菜单栏里」；说过就在数据目录里留这个标记
-const CLOSE_HINT_MARKER: &str = ".close-hint-shown";
-
 #[derive(Debug, Clone, Serialize)]
 pub struct Navigate {
-    /// "models" / "settings"；None 表示只把窗口带到前面
+    /// "models" / "settings" / "usage"；None 表示只把窗口带到前面
     pub page: Option<String>,
     /// 面板里做不成的事，带到主窗口去说
     pub error: Option<String>,
@@ -58,21 +54,6 @@ pub fn clamp_panel_height(height: f64) -> f64 {
     } else {
         PANEL_MIN_HEIGHT
     }
-}
-
-/// 第一次调用返回 true 并留下标记，之后一律 false。标记写入失败时宁可每次都不提示，也不要每次都提示。
-/// 菜单栏图标没建成时提示无处可指：返回 false，也不留标记，等图标在的那次再说（#227）
-pub fn take_close_hint(store_dir: &Path, icon_built: bool) -> bool {
-    if !icon_built {
-        return false;
-    }
-    let marker = store_dir.join(CLOSE_HINT_MARKER);
-    if marker.exists() {
-        return false;
-    }
-    std::fs::create_dir_all(store_dir)
-        .and_then(|()| std::fs::write(&marker, b""))
-        .is_ok()
 }
 
 #[cfg(target_os = "macos")]
@@ -178,17 +159,13 @@ mod imp {
 
     /// 面板的原生窗口细节（DESIGN「托盘面板」；2026-09-30 起是 macOS 菜单风格，spec 2026-09-30-language-and-theme R14）：
     /// - 不要系统默认的出现动画——普通窗口 orderFront 时会从中心放大弹出，菜单栏面板应当直接出现在图标下
-    /// - 圆角 10（同系统菜单）：窗口本身透明，内容层按圆角裁切；带系统窗口投影
-    /// - 系统菜单材质（`NSVisualEffectView`，material Menu、垫在窗口后面的桌面上、常亮）垫在网页底下，网页不画底
-    ///   （WKWebView 的 `drawsBackground` 关掉；页面根背景透明见 TrayPanel.css）。磨砂与深浅色由系统给。
-    ///   不需要 Tauri 的 macOS 私有接口开关（2026-09-30 真机验证）
+    /// - 窗口本身透明，内容层按圆角裁切（同系统菜单）；带系统窗口投影
+    /// - 网页底下垫系统材质，网页不画底（WKWebView 的 `drawsBackground` 关掉；页面根背景透明见 TrayPanel.css）。
+    ///   磨砂与深浅色由系统给，「降低透明度」打开时也由系统换成不透明的底。不需要 Tauri 的 macOS 私有接口开关
+    ///   （2026-09-30 真机验证）。材质见 `backdrop`
     fn style_panel(panel: &tauri::WebviewWindow) {
         use objc2::MainThreadMarker;
-        use objc2_app_kit::{
-            NSAutoresizingMaskOptions, NSColor, NSVisualEffectBlendingMode, NSVisualEffectMaterial,
-            NSVisualEffectState, NSVisualEffectView, NSWindow, NSWindowAnimationBehavior,
-            NSWindowOrderingMode,
-        };
+        use objc2_app_kit::{NSColor, NSWindow, NSWindowAnimationBehavior, NSWindowOrderingMode};
         let Ok(ptr) = panel.ns_window() else {
             return;
         };
@@ -201,23 +178,15 @@ mod imp {
         let Some(view) = window.contentView() else {
             return;
         };
-        view.setWantsLayer(true);
-        if let Some(layer) = view.layer() {
-            layer.setCornerRadius(10.0);
-            layer.setMasksToBounds(true);
-        }
         let Some(mtm) = MainThreadMarker::new() else {
             return;
         };
-        let material =
-            NSVisualEffectView::initWithFrame(mtm.alloc::<NSVisualEffectView>(), view.bounds());
-        material.setMaterial(NSVisualEffectMaterial::Menu);
-        material.setBlendingMode(NSVisualEffectBlendingMode::BehindWindow);
-        material.setState(NSVisualEffectState::Active);
-        material.setAutoresizingMask(
-            NSAutoresizingMaskOptions::ViewWidthSizable
-                | NSAutoresizingMaskOptions::ViewHeightSizable,
-        );
+        let (material, radius) = backdrop(mtm, view.bounds());
+        view.setWantsLayer(true);
+        if let Some(layer) = view.layer() {
+            layer.setCornerRadius(radius);
+            layer.setMasksToBounds(true);
+        }
         view.addSubview_positioned_relativeTo(&material, NSWindowOrderingMode::Below, None);
         // 网页不画底：wry 的 WKWebView 子类。真机上类名是 `NSKVONotifying_wry::wkwebview::…::WryWebView…`，
         // 不含「WKWebView」原样，按小写的 webview 认（刚垫进去的材质层类名里没有它）
@@ -233,6 +202,42 @@ mod imp {
                 let _: () = objc2::msg_send![&*sub, setValue: &*no, forKey: &*key];
             }
         }
+    }
+
+    /// 垫在网页底下的系统材质与面板圆角（#618）：
+    /// - macOS 26 起是新玻璃（`NSGlassEffectView`，style regular，圆角 12，同原生菜单）。2026-11-12 真机并排比过：
+    ///   老菜单材质把背后的颜色抹成一片发白 / 发灰的雾，新玻璃和系统自己弹出的菜单一样，颜色透过来、只是被模糊
+    /// - 更早的系统没有这个类：照旧老菜单材质（`NSVisualEffectView` material Menu、垫在窗口后面的桌面上、常亮），圆角 10
+    ///
+    /// 按类在不在判断，不按系统版本号：类不在时直接用它会在运行时找不到类而崩
+    fn backdrop(
+        mtm: objc2::MainThreadMarker,
+        frame: objc2_foundation::NSRect,
+    ) -> (objc2::rc::Retained<objc2_app_kit::NSView>, f64) {
+        use objc2::rc::Retained;
+        use objc2_app_kit::{
+            NSAutoresizingMaskOptions, NSGlassEffectView, NSGlassEffectViewStyle, NSView,
+            NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectState,
+            NSVisualEffectView,
+        };
+        let fill = NSAutoresizingMaskOptions::ViewWidthSizable
+            | NSAutoresizingMaskOptions::ViewHeightSizable;
+        if objc2::runtime::AnyClass::get(c"NSGlassEffectView").is_some() {
+            const GLASS_RADIUS: f64 = 12.0;
+            let glass = NSGlassEffectView::initWithFrame(mtm.alloc::<NSGlassEffectView>(), frame);
+            glass.setStyle(NSGlassEffectViewStyle::Regular);
+            glass.setCornerRadius(GLASS_RADIUS);
+            glass.setAutoresizingMask(fill);
+            return (Retained::into_super(glass), GLASS_RADIUS);
+        }
+        const MENU_RADIUS: f64 = 10.0;
+        let material = NSVisualEffectView::initWithFrame(mtm.alloc::<NSVisualEffectView>(), frame);
+        material.setMaterial(NSVisualEffectMaterial::Menu);
+        material.setBlendingMode(NSVisualEffectBlendingMode::BehindWindow);
+        material.setState(NSVisualEffectState::Active);
+        material.setAutoresizingMask(fill);
+        let view: Retained<NSView> = Retained::into_super(material);
+        (view, MENU_RADIUS)
     }
 
     /// 把面板放到菜单栏下沿、点击处正下方（水平居中于点击处，夹在那块屏幕里）。
@@ -371,8 +376,9 @@ mod imp {
         Ok(())
     }
 
-    /// 关主窗口＝藏起来，不退出（R6）。返回 true 表示这次关闭已被接管
-    pub fn intercept_close(window: &tauri::Window, event: &WindowEvent, store_dir: &Path) -> bool {
+    /// 关主窗口＝藏到菜单栏，不退出（R6），什么都不弹（#403：常驻菜单栏的应用都这样，菜单栏图标本身就说明还在跑；
+    /// 「退出后第三方模型会停用」由退出前的确认说）。返回 true 表示这次关闭已被接管
+    pub fn intercept_close(window: &tauri::Window, event: &WindowEvent) -> bool {
         let WindowEvent::CloseRequested { api, .. } = event else {
             return false;
         };
@@ -381,19 +387,6 @@ mod imp {
         }
         api.prevent_close();
         let _ = window.hide();
-        if take_close_hint(store_dir, icon_built()) {
-            use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
-            // 按钮字自己给：rfd 把默认的 OK 写死成英文，不跟界面语言
-            window
-                .app_handle()
-                .dialog()
-                .message(sophia_core::t!("tray.closeHint.message"))
-                .title(sophia_core::t!("tray.closeHint.title"))
-                .buttons(MessageDialogButtons::OkCustom(sophia_core::t!(
-                    "tray.closeHint.ok"
-                )))
-                .show(|_| {});
-        }
         true
     }
 
@@ -510,26 +503,5 @@ mod tests {
         assert_eq!(clamp_panel_height(1e9), PANEL_MAX_HEIGHT);
         assert_eq!(clamp_panel_height(f64::NAN), PANEL_MIN_HEIGHT);
         assert_eq!(clamp_panel_height(f64::INFINITY), PANEL_MIN_HEIGHT);
-    }
-
-    /// AC7：第一次关窗提示一次，之后不再提示
-    #[test]
-    fn close_hint_is_given_exactly_once() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = dir.path().join("Sophia");
-        assert!(take_close_hint(&store, true));
-        assert!(!take_close_hint(&store, true));
-        assert!(!take_close_hint(&store, true));
-    }
-
-    /// 菜单栏图标没建成：那句「点菜单栏图标里的退出」无处可指，不说，也不算说过（#227）
-    #[test]
-    fn close_hint_waits_for_a_menu_bar_icon() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = dir.path().join("Sophia");
-        assert!(!take_close_hint(&store, false));
-        assert!(!take_close_hint(&store, false));
-        assert!(take_close_hint(&store, true));
-        assert!(!take_close_hint(&store, true));
     }
 }

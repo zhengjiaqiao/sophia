@@ -81,14 +81,17 @@ async fn router_error_sentences_follow_the_saved_ui_language() {
     );
     let res = send(address, bad_token()).await;
     assert!(res.starts_with("HTTP/1.1 401"), "{res}");
-    assert!(res.contains("Sophia's local relay token is wrong"), "{res}");
+    assert!(
+        res.contains("Sophia's local relay token is invalid"),
+        "{res}"
+    );
 
     // 路由运行中改成简体：下一个请求就换过来，不用重启路由
     set_language(&store_dir, "zh-Hans");
     let res = send(address, stray()).await;
     assert!(res.contains("Sophia 的本机转接地址要带 /claude"), "{res}");
     let res = send(address, bad_token()).await;
-    assert!(res.contains("Sophia 本机转接的令牌不对"), "{res}");
+    assert!(res.contains("Sophia 本机转接的令牌无效"), "{res}");
 
     // 跟随系统：按系统首选语言（这里是 zh-TW → 繁體）
     set_language(&store_dir, "system");

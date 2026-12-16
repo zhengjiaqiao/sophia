@@ -4,7 +4,8 @@ import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { api } from "../api";
-import { locale, t, tn } from "../i18n.ts";
+import { UpdatePending } from "./UpdatePending.tsx";
+import { locale, t, tn, tRich } from "../i18n.ts";
 import { errorSentence, type AppFault } from "../backendError.ts";
 import type { Appearance, HarnessList, BrandStatus, LanguageSetting, ProjectScope } from "../types";
 import {
@@ -19,16 +20,20 @@ import {
   NoticePanel,
   PageHead,
   PageTitle,
-  SectionLabel,
   Switch,
   Toast,
 } from "../ui";
 import { AbsentAgents } from "./AbsentAgents.tsx";
-import { brandIconId, brandProductsLine } from "../brandsView.ts";
+import {
+  brandIconId,
+  brandIncludesTip,
+  brandRefuseReason,
+  shownBrandCount,
+} from "../brandsView.ts";
 import { AppearanceRow } from "./AppearanceRow.tsx";
 import { LanguageRow } from "./LanguageRow.tsx";
 import { ScopeSection } from "./ScopeSection.tsx";
-import { ISSUES_URL, PRIVACY_URL, ReportRow } from "./ReportRow.tsx";
+import { FeedbackRow, ISSUES_URL, PRIVACY_URL, ReportRow } from "./ReportRow.tsx";
 import {
   FeedbackSentNote,
   openFeedback,
@@ -44,6 +49,7 @@ import {
   retryLabel,
   websiteDownloadUrl,
   type NetProblem,
+  type UpdateProblem,
   type UpdateScene,
 } from "../netFailure.ts";
 import { appUpdates, useAppUpdate } from "../useAppUpdate.ts";
@@ -58,19 +64,23 @@ import "./SettingsPage.css";
 /// **一个品牌一个勾**（#251）：勾上 Claude＝Claude Code 与 Claude Desktop 都显示，名额按品牌算。
 ///
 /// 三节（2026-10-06 并节）：`通用`（界面语言、外观、开机启动）→ `Skills 和 MCP` → `关于`（版本｜`检查更新`，
-/// 应用内查，不跳 GitHub；`使用统计和错误报告`｜开关，这份构建能上报才有）。
+/// 应用内查，不跳 GitHub；`使用统计和错误报告`｜开关，这份构建能上报才有；`反馈问题`｜`写反馈`，有接收服务才有，#313 R17）。
+/// 灰字一律是短句，不用「 · 」串几段短语（#313 R18）；「 · 」只留在句后外链前（DESIGN-components「句后浅键」）。
 /// `Skills 和 MCP` 一节三块，每块是一条设置行，名单紧跟在行下，设置行连同名单是一块，块间一道行线：
-/// - `skill 和 MCP 页显示的 agent` + 灰字「最多显示 4 个 · MCP 页只显示其中支持 MCP 的 · 模型页不受这里影响」：
-///   勾选框列表，三列等分、按行读，一格＝一个品牌的勾选行 `CheckRow`（14px 勾选框 + 10 + 16px 图标 + 10 + 品牌名，
-///   装了不止一个产品时名字下一行小字列它们），行高 36；默认只列已安装的品牌，其余收在一行展开
-///   「未安装的 N 个 ›」里（字在前、拉手在后）。**最多显示 4 个**（上限来自 core，`list_harnesses` 带回）：勾满时其余已安装项禁用，
-///   按下即出「最多显示 4 个，先取消一个」。「取消勾选只是不在列表里显示，已建好的链接原样留着」不常驻——
-///   **取消勾选那一刻浮在那一项正下方**，约 4 秒淡出。
+/// - `显示哪些 agent` + 灰字「最多显示 5 个，MCP 页只显示其中支持 MCP 的」，
+///   右端 `已选 N / 4`（#313 R13：名单那一行右端也有东西，右端控件列从上到下不断）：
+///   勾选框列表，三列等分、按行读，一格＝一个品牌的勾选行 `CheckRow`（14px 勾选框 + 10 + 16px 图标 + 10 + 品牌名），
+///   行高 36、网格等高——装了不止一个产品时停上去提示框 `包括 Claude Code、Claude 桌面应用`（R14，原为名字下一行小字）；
+///   默认只列已安装的品牌，其余收在一行展开「未安装的 N 个 ›」里（字在前、拉手在后）。
+///   **最多显示 5 个**（上限来自 core，`list_harnesses` 带回；数字一律读它，不写死）：勾满时其余已安装项照常墨字、正常的框，
+///   按下不勾上、当即说「最多显示 5 个，先取消一个」（R15，DESIGN「Patterns › 名额满了」）。
+///   「取消勾选只是不在列表里显示，已建好的链接原样留着」不常驻——**取消勾选那一刻浮在那一项正下方**，约 4 秒淡出。
 /// - `生效范围`（项目勾不勾，`ScopeSection`），右端 `+ 项目`。
-/// - `自动检查 skill 更新` + 灰字何时查与上次的时刻｜查到了的 `看 N 个更新`、`立即检查`、开关。
+/// - `自动检查 skill 更新` + 灰字何时查与上次的时刻｜查到了的 `查看 N 个更新`、`立即检查`、开关。
 ///   查 skill 更新的结果与 SKILLS 页同一份（`useSkillUpdates`）。
 /// 每一行都是设置行（`SettingRow`，2026-10-04 画板 B，照 Claude 的设置页）：名字与一句灰字在左，
-/// 控件在右端一列，行与行之间一条行线；节小标下不画线，节间 32；宽度同各页，随窗口变宽。
+/// 控件在右端一列，行上下 18、行与行之间一条行线；节名（`section` 17 / 600）下不画线，节间 48（#313 R12）；
+/// 宽度同各页，随窗口变宽。
 /// 应用菜单「关于 Sophia」「检查更新…」停在 `关于`（`aboutRequest`）。`开机启动`（spec 2026-10-03-gateway-in-app R15、R16）
 /// 开没开以系统登录项为准、不另存。
 ///
@@ -86,12 +96,12 @@ import "./SettingsPage.css";
 /// 其余收在「未安装的 N 个 ›」展开里。
 type AgentOption = BrandStatus;
 
-/// 检查或下载更新失败（spec #248，画板「国产 agent 与国内网络」第 7 屏）：主句按场景与四类说，
+/// 检查或下载更新失败（spec #248，画板「国产 agent 与国内网络」第 7 屏）：主句按场景与四类说（装这一步另有没权限、磁盘满），
 /// 原文从左端的 `!` 看（停上去出悬浮卡）；`到官网下载 ↗` 跟在句后（离开 Sophia 的退路，官网下载区对国内访客走国内线路），
 /// 键区只放留在 Sophia 里的再试一次——连不上时写「开着代理再试一次」，限流与别的不给（再试也没用）
 function UpdateFailure(props: {
   scene: UpdateScene;
-  problem: NetProblem;
+  problem: UpdateProblem;
   onRetry: () => void;
   onClose?: () => void;
 }) {
@@ -127,7 +137,7 @@ export interface SettingsPageProps {
   aboutRequest?: { at: number; check: boolean };
   /// SKILLS 页「装了 N 个 agent」灰面板的 `去设置`（issue #109）：停在 `Skills 和 MCP` 一节（第一块就是 `显示的 agent`）
   agentsRequest?: { at: number };
-  /// `自动检查 skill 更新` 那一行的 `看 N 个更新`：到 SKILLS · 我的 · 全部，打开 `只看这些`
+  /// `自动检查 skill 更新` 那一行的 `查看 N 个更新`：到 SKILLS · 我的 · 全部，打开 `只看这些`
   onShowUpdates?: () => void;
   /// 壳每扫完一轮加一：应用菜单「添加项目…」加了项目、文件夹没了，`生效范围` 跟着重读
   refreshKey?: number;
@@ -193,36 +203,14 @@ export function SettingsPage({
           );
         return null;
       case "available":
-      case "downloading": {
-        const version = update.version;
-        const busy =
-          update.kind === "downloading"
-            ? t("settings.update.downloading", { version }) +
-              (update.percent === null ? "" : " · " + update.percent + "%")
-            : undefined;
-        return (
-          <NoticePanel
-            scope="section"
-            message={t("settings.update.available", { version })}
-            busy={busy}
-            action={{
-              label: t("settings.update.install"),
-              onClick: () => void appUpdates.install(),
-            }}
-            secondary={{ label: t("settings.update.later"), onClick: () => setLater(true) }}
-          />
-        );
-      }
+      case "downloading":
       case "installed":
         return (
-          <NoticePanel
-            scope="section"
-            message={t("settings.update.installed", { version: update.version })}
-            action={{
-              label: t("settings.update.restart"),
-              onClick: () => void appUpdates.relaunch(),
-            }}
-            secondary={{ label: t("settings.update.later"), onClick: () => setLater(true) }}
+          <UpdatePending
+            update={update}
+            onInstall={() => void appUpdates.install()}
+            onRelaunch={() => void appUpdates.relaunch()}
+            onLater={() => setLater(true)}
           />
         );
       case "failed":
@@ -420,7 +408,7 @@ export function SettingsPage({
     }
   };
   // ── 使用统计和错误报告（spec 2026-10-04-reporting-feedback R6）──
-  /// 读不回来（内部版没有这个命令）就当不能上报，整行不画、不报错。与出错页、意外退出提示共用一份
+  /// 读不回来就当不能上报，整行不画、不报错。与出错页、意外退出提示共用一份
   /// （`useReportSettings`）：这里拨了开关，那两处给不给 `报告这个问题` 跟着变
   const report = useReportSettings();
   /// 当场生效：先画出来再写，写不成读回原样并说原因
@@ -491,10 +479,9 @@ export function SettingsPage({
   const updateCount = skillUpdates.loaded ? skillUpdates.updates.length : null;
   const autoCheckLine = autoCheckNote(skillUpdates.checkedAt ?? lastCheck, updateCount);
 
-  /// 一格一个勾选行（`CheckRow size="grid"`，行高 36）：整行是命中区，方框只是记号。勾满上限时没勾的行禁用，
-  /// 原因提示框悬停出、按下当即出（组件自己包 `ReasonTip`）
+  /// 一格一个勾选行（`CheckRow size="grid"`，行高 36）：整行是命中区，方框只是记号。品牌下的产品进悬停提示框（R14）；
+  /// 勾满上限时没勾的行照常画、按下不勾上，原因悬停出、按下当即出（`refuseReason`，R15）
   const row = (agent: AgentOption) => {
-    const blocked = full && !agent.enabled;
     const products = list?.harnesses ?? [];
     return (
       <div key={agent.id} className="settings-page__cell">
@@ -503,8 +490,8 @@ export function SettingsPage({
           checked={agent.enabled}
           onChange={(next) => void toggle(agent.id, next)}
           icon={<AgentIcon id={brandIconId(agent, products)} name={agent.name} />}
-          sub={brandProductsLine(agent, products) ?? undefined}
-          disabledReason={blocked ? fullReason : undefined}
+          tip={brandIncludesTip(agent, products) ?? undefined}
+          refuseReason={brandRefuseReason(agent, agents ?? [], maxShown) ?? undefined}
           highlighted={unchecked?.id === agent.id}
         >
           {agent.name}
@@ -523,7 +510,7 @@ export function SettingsPage({
     );
   };
 
-  /// 三列等分、按行读（与 agent 表的先后一致：默认显示的前 4 个就是第一行起的前 4 个）
+  /// 三列等分、按行读（与 agent 表的先后一致：默认显示的前 5 个就是第一行起的前 5 个）
   const grid = (items: AgentOption[]) => (
     <div className="settings-page__grid">{items.map(row)}</div>
   );
@@ -531,9 +518,6 @@ export function SettingsPage({
   const present = (agents ?? []).filter((a) => a.installed);
   const absent = (agents ?? []).filter((a) => !a.installed);
   const maxShown = list?.maxShown ?? 0;
-  /// 已显示满上限：其余已安装项不能再勾
-  const full = list !== null && present.filter((a) => a.enabled).length >= maxShown;
-  const fullReason = t("settings.agents.fullReason", { max: maxShown });
 
   const notice = updateNotice();
   return (
@@ -542,7 +526,7 @@ export function SettingsPage({
         {/* 通用（页面头下 24，第一节）：界面语言、外观、开机启动三行（2026-10-04 画板 B 把原「界面」「启动」两节并成一节）。
             每一行是设置行：名字与灰字在左、控件在右端一列，行与行之间一条行线 */}
         <div className="settings-page__section">
-          <SectionLabel>{t("settings.general.section")}</SectionLabel>
+          <h2 className="settings-page__secname">{t("settings.general.section")}</h2>
         </div>
         <LanguageRow value={language} onChange={(next) => void changeLanguage(next)} />
         <AppearanceRow value={appearance} onChange={(next) => void changeAppearance(next)} />
@@ -562,18 +546,28 @@ export function SettingsPage({
           </SettingRow>
         ) : null}
 
-        {/* Skills 和 MCP（节间 32，2026-10-06 由原来 agent 名单、生效范围、skill 更新三节并成）：三块，
+        {/* Skills 和 MCP（节间 48，#313 R12；2026-10-06 由原来 agent 名单、生效范围、skill 更新三节并成）：三块，
             每块一条设置行、名单紧跟在行下，设置行连同名单是一块，块间一道行线 */}
         <div ref={agentsRef} className="settings-page__section settings-page__section--later">
-          <SectionLabel>{t("settings.skillsMcp.section")}</SectionLabel>
+          <h2 className="settings-page__secname">{t("settings.skillsMcp.section")}</h2>
         </div>
 
-        {/* 显示的 agent：灰字说上限与 MCP 页只显示其中支持 MCP 的（上限读回来之前不写灰字）；右端没有控件 */}
+        {/* 显示的 agent：灰字说上限与 MCP 页只显示其中支持 MCP 的；右端 `已选 N / 上限`（R13，计数 13 ink-faint、
+            数字 500 ink-mute）。上限读回来之前灰字与计数都不写 */}
         <div className="settings-page__block">
           <SettingRow
             label={t("settings.agents.label")}
             note={list ? t("settings.agents.note", { max: maxShown }) : undefined}
-          />
+          >
+            {list ? (
+              <span className="settings-page__count">
+                {tRich("settings.agents.count", {
+                  n: <b>{shownBrandCount(list.brands)}</b>,
+                  max: maxShown,
+                })}
+              </span>
+            ) : null}
+          </SettingRow>
           {/* 读回来之前什么都不画：本机读取很快，闪一下忙碌只是噪音（后台例行读取不显示忙碌） */}
           {agents === null ? null : agents.length === 0 ? (
             <Note>{t("settings.agents.none")}</Note>
@@ -631,8 +625,8 @@ export function SettingsPage({
           onDismissAddNotice={dismissAddNotice}
         />
 
-        {/* 自动检查 skill 更新（2026-10-06 由「自动检查」「上次检查」两行并成一行）：灰字何时查 · 上次的时刻
-            （这一程查过且没有更新时接「，没有更新」）；右端一列依次是查到了才有的 `看 N 个更新`、`立即检查`、开关。
+        {/* 自动检查 skill 更新（2026-10-06 由「自动检查」「上次检查」两行并成一行）：灰字何时查。上次的时刻
+            （这一程查过且没有更新时接「，没有更新」）；右端一列依次是查到了才有的 `查看 N 个更新`、`立即检查`、开关。
             页面头不放检查键——结果在 `我的` 的提示条上说 */}
         <SettingRow label={t("settings.skillUpdates.auto")} note={autoCheckLine}>
           {/* 查到了就给一条直达路：设置里看不到是哪几个（2026-09-27 产品负责人）；数量写在键上，灰字不写 */}
@@ -671,7 +665,7 @@ export function SettingsPage({
         </SettingRow>
 
         <div ref={aboutRef} className="settings-page__section settings-page__section--later">
-          <SectionLabel>{t("settings.about.section")}</SectionLabel>
+          <h2 className="settings-page__secname">{t("settings.about.section")}</h2>
         </div>
         <SettingRow label={t("settings.about.version")} note={<Mono>{current ?? "…"}</Mono>}>
           <span className="settings-page__check">
@@ -702,9 +696,13 @@ export function SettingsPage({
           onChange={(next) => void toggleReport(next)}
           // 打不开浏览器就走页面的错误横幅（Codex 复审：兜底入口失败不能没声）
           onPrivacy={() => void openUrl(PRIVACY_URL).catch((e) => onError(String(e)))}
-          onGithub={() => void openUrl(ISSUES_URL).catch((e) => onError(String(e)))}
-          // 反馈问题（R12、R13）：小窗是应用级的一份；发出去时键还在就把提示条锚在键下（右对齐键，不越出内容右沿）
+        />
+        {/* 反馈问题（#313 R17）：单独一行，右端 `写反馈`；小窗是应用级的一份，发出去时键还在就把提示条锚在键下
+            （右对齐键，不越出内容右沿）；灰字后 `在 GitHub 提 ↗` */}
+        <FeedbackRow
+          settings={report}
           onFeedback={() => openFeedback("settings")}
+          onGithub={() => void openUrl(ISSUES_URL).catch((e) => onError(String(e)))}
           feedbackNote={<FeedbackSentNote source="settings" align="end" />}
         />
       </div>

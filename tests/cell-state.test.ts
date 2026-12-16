@@ -46,7 +46,7 @@ test("broken：格里画虚线环，不可点，算要拿主意的问题", () =>
   assert.deepEqual(view("broken"), {
     dot: "broken",
     clickable: false,
-    reason: "Codex 下这条链接指向一个不存在的地方，先清掉它",
+    reason: "Codex 下这条软链接指向一个不存在的地方，先清掉它",
     issue: "brokenLink",
   });
 });
@@ -80,11 +80,11 @@ test("duplicate：是用户自己放的东西，只在点击时说一次，不�
   assert.equal(v.issue, undefined);
 });
 
-test("wholeLinked：整个文件夹是链接，画环内箭头，文案里必须有「拆开」这条出路", () => {
+test("wholeLinked：整个文件夹是软链接，画环内箭头，文案里必须有「拆开」这条出路", () => {
   assert.deepEqual(view("wholeLinked", target("/Users/me/skills")), {
     dot: "wholeLinked",
     clickable: false,
-    reason: "Codex 的 skills 文件夹整个链接到了 /Users/me/skills，拆开后才能逐个开关",
+    reason: "Codex 的 skills 文件夹整个是软链接，指向 /Users/me/skills，拆开后才能逐个开关",
     issue: "wholeLinkedTarget",
   });
 });
@@ -92,7 +92,7 @@ test("wholeLinked：整个文件夹是链接，画环内箭头，文案里必须
 test("wholeLinked：不知道链到哪儿时也要成句", () => {
   assert.equal(
     view("wholeLinked").reason,
-    "Codex 的 skills 文件夹整个链接到了别处，拆开后才能逐个开关",
+    "Codex 的 skills 文件夹整个是软链接，指向别处，拆开后才能逐个开关",
   );
 });
 
@@ -169,4 +169,13 @@ test("副本格进前端就按已链画，别的格原样", () => {
   // 没有副本时原样返回同一个对象
   const plain: Overview = { domains: [], sources: [] };
   assert.equal(showCopiesAsLinked(plain), plain);
+});
+
+/// #487：经它读的另一个文件夹里的链接读到——对用户是「有」，画 ●；点了移除那个文件夹里的那一条（会让别的 agent
+/// 一起失去它时先确认，SkillsTab 按 core 的 `unlinkLoses`）
+test("linkedVia：实心（同已加上），可点，不自带文案", () => {
+  assert.deepEqual(view("linkedVia", target(), "/Users/me/skills/obsidian-cli"), {
+    dot: "linked",
+    clickable: true,
+  });
 });

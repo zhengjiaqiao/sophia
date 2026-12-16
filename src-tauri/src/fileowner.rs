@@ -3,6 +3,7 @@
 //! 只给 Sophia 管的文件用（`App::managed_file` 先按字面白名单核对），有权限的那条命令里再核对一遍
 //! （见 [`admin_script`]）；路径在脚本里两层转义：shell 单引号、再 AppleScript 字符串字面量，
 //! 路径里有空格、引号、`$` 都不会变成命令。
+use sophia_gateway::app::AppError;
 use std::path::Path;
 use std::process::Command;
 
@@ -51,6 +52,43 @@ pub fn admin_script(path: &Path, uid: u32, privileged: bool) -> Option<String> {
     Some(script)
 }
 
+/// 文件本来就归 `uid`、只是本人读写权限不对（例如 000）：不用管理员授权，直接给本人加上读写，返回 true。
+/// 不归 `uid`、是软链、不是普通文件的不动，返回 false（交给密码框那条路，那边同样拒绝软链）
+#[cfg(unix)]
+pub fn fix_own(path: &Path, uid: u32) -> std::io::Result<bool> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let meta = std::fs::symlink_metadata(path)?;
+    if !meta.file_type().is_file() || meta.uid() != uid {
+        return Ok(false);
+    }
+    let mode = meta.permissions().mode() | 0o600;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))?;
+    Ok(true)
+}
+
+/// 不是 Unix 的系统没有属主与权限位：一律交给另一条路
+#[cfg(not(unix))]
+pub fn fix_own(_path: &Path, _uid: u32) -> std::io::Result<bool> {
+    Ok(false)
+}
+
+/// 没做成时交给界面的错误：主句只说修复权限失败，系统原文去隐私后进「!」
+pub fn failed_error(raw: &str) -> AppError {
+    let error = AppError::new("internal", sophia_core::t!("models.unreadable.fixFailed"));
+    match raw.trim() {
+        "" => error,
+        raw => error.with_detail(sophia_core::redact::redact(raw)),
+    }
+}
+
+/// osascript 没做成时的原文：它说了什么就是什么；什么都没说（被结束）时写它是怎么退出的
+fn failure_text(stderr: &str, status: std::process::ExitStatus) -> String {
+    match stderr.trim() {
+        "" => format!("osascript: {status}"),
+        said => said.to_owned(),
+    }
+}
+
 /// 用户取消了系统密码框（`User canceled. (-128)`）
 fn cancelled(stderr: &str) -> bool {
     stderr.contains("(-128)")
@@ -66,11 +104,11 @@ pub fn run(script: &str) -> Result<(), FixError> {
     if output.status.success() {
         return Ok(());
     }
-    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+    let stderr = String::from_utf8_lossy(&output.stderr);
     if cancelled(&stderr) {
         Err(FixError::Cancelled)
     } else {
-        Err(FixError::Failed(stderr))
+        Err(FixError::Failed(failure_text(&stderr, output.status)))
     }
 }
 
@@ -138,6 +176,58 @@ mod tests {
         let via = alias.join(path.file_name().unwrap());
         assert!(run(&admin_script(&via, uid, false).unwrap()).is_err());
         assert_eq!(mode(&path), 0o000);
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+
+    /// #447 U07-09：没做成时主句只说修复权限失败（没有原因就不留「 · 」），原文去隐私后进「!」；
+    /// osascript 什么都没说（被结束）时原文写它是怎么退出的，「!」照样有东西可看
+    #[cfg(unix)]
+    #[test]
+    fn failure_keeps_the_raw_text_out_of_the_sentence() {
+        use std::os::unix::process::ExitStatusExt;
+        let error =
+            failed_error("execution error: chown: /Users/someone/x: Operation not permitted (1)");
+        assert_eq!(
+            error.message,
+            sophia_core::t!("models.unreadable.fixFailed")
+        );
+        assert!(!error.message.contains(" · "), "{}", error.message);
+        assert_eq!(
+            error.detail.as_deref(),
+            Some("execution error: chown: ~/x: Operation not permitted (1)")
+        );
+        let killed = failure_text("", std::process::ExitStatus::from_raw(9));
+        assert!(!killed.is_empty());
+        assert_eq!(
+            failure_text(" said \n", std::process::ExitStatus::from_raw(256)),
+            "said"
+        );
+    }
+
+    /// #447 U07-09：文件本来归自己、只是权限不对（000）：直接改回本人可读写，不弹管理员密码框；
+    /// 不归自己、是软链、不是普通文件的不动，交给密码框那条路
+    #[cfg(unix)]
+    #[test]
+    fn an_own_file_is_fixed_without_asking_for_a_password() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let path = root.join("config.toml");
+        std::fs::write(&path, b"x").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let uid = std::fs::metadata(&path).unwrap().uid();
+        assert!(fix_own(&path, uid).unwrap());
+        assert_eq!(mode(&path), 0o600);
+
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        assert!(!fix_own(&path, uid.wrapping_add(1)).unwrap(), "不归自己");
+        assert_eq!(mode(&path), 0o000);
+        let link = root.join("link.toml");
+        std::os::unix::fs::symlink(&path, &link).unwrap();
+        assert!(!fix_own(&link, uid).unwrap(), "软链");
+        assert_eq!(mode(&path), 0o000);
+        assert!(!fix_own(&root, uid).unwrap(), "文件夹");
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
     }
 }

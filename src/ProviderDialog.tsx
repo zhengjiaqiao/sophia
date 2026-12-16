@@ -1,74 +1,54 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { api } from "./api.ts";
+import { bodyLayer } from "./bodyLayer.tsx";
 import { t } from "./i18n.ts";
 import { copyDetails } from "./diagnostics.ts";
 import { parseBackendError } from "./backendError.ts";
-import { contextLabel } from "./modelsView.ts";
-import { ManualModelRow } from "./ManualModelRow.tsx";
 import { PresetPicker } from "./PresetPicker.tsx";
 import { usePresets } from "./presets.ts";
 import type { Proceed } from "./shell/leaveGuard.ts";
 import { keysLink, pickedName, presetHost } from "./presetView.ts";
+import { providerIconId } from "./providerBrand.ts";
 import {
   customNamePlaceholder,
-  defaultNameFor,
-  dialogRuleText,
   draftDirty,
-  filterProviderModels,
   keyChecksNow,
   keyHintText,
   nameTakenText,
-  previewKey,
   saveBlocked,
-  saveErrorRepeats,
-  searchPlaceholder,
-  toggleChosen,
 } from "./providersView.ts";
-import type {
-  PreviewModel,
-  ProviderAdded,
-  ProviderPreset,
-  ProviderPreview,
-  ProviderRow,
-} from "./types.ts";
+import type { ProviderAdded, ProviderPreset, ProviderRow } from "./types.ts";
 import {
+  AddButton,
+  AgentIcon,
   BusySlot,
   Button,
-  CheckRow,
+  Confirm,
+  FloatingToast,
   FormDialog,
-  Mono,
-  Note,
   NoticePanel,
-  SectionLabel,
-  Spinner,
   TextField,
+  Toast,
 } from "./ui/index.ts";
 
 /// 添加 / 编辑模型提供商的弹窗（画板 9UGdeLt4rvg2dm8SpStvHo 第 9 屏；DESIGN「页面还是弹层」填短表单、
-/// 「模型提供商页 › 加一家」）。外壳是 `FormDialog`（宽 480、点遮罩不收起、Esc 与 `取消` 收起）。
+/// 「模型提供商页 › 加一家」）。外壳是 `FormDialog`（宽 480；点遮罩、Esc 与 `取消` 收起，有改动先问）。
+/// 只有连接信息（2026-10-08，spec models-rework R2、R4）：没有模型列表、没有「试一下再启用」。
 ///
 /// - 添加：先在弹窗里选预设（或 `自定义地址…`），选了换成 `提供商 名字 主机名 · 换一家`（自定义写 `自定义地址`，
-///   不带省略号）；名称、地址、密钥标签在上。填好密钥就用表单里的值拉模型列表（不落盘），下半出现「启用的模型」：
-///   按默认规则先勾好、写明规则，可搜索、增减、框底手填 id（先试一次，结果写在那一行下面）。拉不到：灰面板 + `!` 原文，
-///   仍可保存。保存一次加上并启用（交给后端的是勾定的列表）
-/// - 密钥不像密钥（含空白、不到 8 位）：框下就地一句（粘贴当场说，手打等离开密钥框或停手 0.4 秒），不拉列表，
+///   不带省略号）；名称、地址、密钥三栏。保存时先获取一次模型列表（`正在保存`）：密钥被拒不存，锚在 `保存` 下的
+///   提示条说「输入的密钥无效」（只改了地址、拿存着的试的说「已保存的密钥无效」）（会自己走），弹窗不关；别的原因拿不到照样存（那一行说原因）
+/// - 密钥不像密钥（含空白、不到 8 位）：框下就地一句（粘贴当场说，手打等离开密钥框或停手 0.4 秒），
 ///   `保存` 禁用并说同一句（禁用照旧实时）
-/// - 编辑：只有名称、地址、密钥（留空＝不改）；启用模型仍在行尾 `启用模型 ▾` 里改
-/// - 有没保存的改动时 Esc / `取消`（或壳要换页，`ask`）先在键区左边问一句 `模型提供商还没保存`，键换成 `丢弃` 与 `保存`；
-///   再按一次 Esc 或 `丢弃` 才收起
+/// - 编辑：只有名称、地址、密钥（留空＝不改）；改了地址或密钥，同上先获取一次
+/// - 有没保存的改动时 Esc / `取消` / 点遮罩（或壳要换页、退出，`ask`）：弹窗先藏起来，只留一个确认框
+///   `放弃对 X 的修改？`（添加时 `放弃添加模型提供商？`），`继续编辑`（默认键）把弹窗原样放回来、焦点回到原来那一栏，
+///   `放弃` 一起收起（2026-10-08 画板 v58，参照 Claude）。改了又改回原样不算改动，直接收起
 /// - 底部给以后的「高级设置」留一行位置，本次没有内容（#252）
 
 const describe = (error: unknown) => parseBackendError(String(error));
 
-/// 拉模型列表的进度：拉哪一份（`previewKey`）、拉到没有
-export type PreviewState =
-  | { status: "loading" }
-  | { status: "ok"; preview: ProviderPreview }
-  | { status: "failed"; message: string; detail?: string };
-
-/// 粘贴、打字时等一会儿再拉，免得每敲一个字拉一次
-const PREVIEW_DELAY_MS = 400;
 /// 手打密钥时停手多久再判断形状（粘贴当场判断）
 const KEY_CHECK_DELAY_MS = 400;
 
@@ -77,13 +57,20 @@ export interface ProviderDialogProps {
   row: ProviderRow | null;
   rows: ProviderRow[];
   onClose: () => void;
-  onSaved: (rows: ProviderRow[], added?: ProviderAdded) => void;
+  /// 保存成了：新的名单（获取到的模型已并入）；`added` 是刚加的那一家，`total` 是获取到几个模型（没拿到为 null）
+  onSaved: (rows: ProviderRow[], next: { added?: ProviderAdded; total?: number | null }) => void;
   /// 有没保存的改动（页面据此登记换页前先问）
   onDirty?: (dirty: boolean) => void;
   /// 壳要换页、弹窗里有没保存的改动：问完（保存成了或丢弃了）之后继续走的那一下
   ask?: Proceed | null;
   /// 问出来后用户继续编辑、取消了待定的退出：页面把登记的那一下收掉（弹窗里的那一问由弹窗自己收起）
   onWithdraw?: () => void;
+  /// 一家提供商都没有时点 `选模型` 直接打开的（2026-10-08 画板 v60）：这个 agent 的显示名。标题换成
+  /// `先加一家模型提供商`，下一句接上用户点的那一下（`给 Codex 选第三方模型，要先接上一家模型提供商。加好后接着选。`）
+  firstFor?: string;
+  /// 从选模型浮层里打开的（`+ 提供商`，或一家都没有时点 `选模型`）：密钥框下那句说保存后回到浮层接着选，
+  /// 不说「到各 agent 的『选模型』里挑」——人已经在选模型里了（画板 v61「添加 · 选预设」、v60）
+  inPicker?: boolean;
 }
 
 export function ProviderDialog({
@@ -94,6 +81,8 @@ export function ProviderDialog({
   onDirty,
   ask = null,
   onWithdraw,
+  firstFor,
+  inPicker = false,
 }: ProviderDialogProps) {
   const presets = usePresets();
   const fieldId = useId();
@@ -117,22 +106,15 @@ export function ProviderDialog({
   };
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<{ message: string; detail?: string } | null>(null);
+  /// 「密钥无效」提示条：第几次（0＝没有，同一句再出一次时换 key 重新出现）；`typed`＝被拒的是这次填的，
+  /// 否则是只改了地址、拿存着的密钥试的
+  const [keyToast, setKeyToast] = useState<{ n: number; typed: boolean }>({ n: 0, typed: true });
   /// Esc / 取消时有没保存的改动：问过一次了
   const [asking, setAsking] = useState(false);
-  const [preview, setPreview] = useState<{ key: string; state: PreviewState } | null>(null);
-  const [chosen, setChosen] = useState<string[]>([]);
-  /// 框底手填、试通了的 id（列表里没有的），排在列表后面
-  const [extra, setExtra] = useState<PreviewModel[]>([]);
-  const [modelQuery, setModelQuery] = useState("");
   const errorRef = useRef<HTMLDivElement>(null);
-  /// 「启用的模型」那一块：保存失败的原因它已经说了时，滚到它
-  const modelsRef = useRef<HTMLDivElement>(null);
-  /// 保存失败的原因与上面「拉不到模型列表」说的是同一句：不再另出一块，同一原因只说一处（走查 2026-10-08）
-  const repeated = error !== null && saveErrorRepeats(preview?.state ?? null, error);
   useEffect(() => {
-    if (error === null) return;
-    (repeated ? modelsRef : errorRef).current?.scrollIntoView({ block: "nearest" });
-  }, [error, repeated]);
+    if (error !== null) errorRef.current?.scrollIntoView({ block: "nearest" });
+  }, [error]);
 
   const adding = row === null;
   const dirty = draftDirty(row, preset, { name, baseUrl, key });
@@ -147,42 +129,7 @@ export function ProviderDialog({
     setAsking(false);
   };
 
-  // 填好地址与密钥就拉列表（只在添加时）：等一会儿再拉；地址或密钥又变了，旧的那份回来也不用
   const presetId = preset !== null && preset !== "custom" ? preset.id : undefined;
-  const draftKey = adding && preset !== null ? previewKey(baseUrl, key) : null;
-  /// 拉哪一份：地址、密钥、预设（推荐模型跟着预设）任一变了就是另一份
-  const wanted = draftKey === null ? null : `${draftKey}\n${presetId ?? ""}`;
-  const current = useRef(wanted);
-  current.current = wanted;
-  useEffect(() => {
-    if (wanted === null) {
-      setPreview(null);
-      return;
-    }
-    setPreview({ key: wanted, state: { status: "loading" } });
-    const timer = window.setTimeout(() => {
-      void api
-        .providersPreview({ baseUrl: baseUrl.trim(), key: key.trim(), preset: presetId })
-        .then(
-          (data): PreviewState => ({ status: "ok", preview: data }),
-          (e): PreviewState => {
-            const parsed = describe(e);
-            return { status: "failed", message: parsed.message, detail: parsed.detail };
-          },
-        )
-        .then((state) => {
-          if (current.current !== wanted) return;
-          setPreview({ key: wanted, state });
-          if (state.status === "ok") {
-            setChosen(state.preview.enabled);
-            setExtra([]);
-          }
-        });
-    }, PREVIEW_DELAY_MS);
-    return () => window.clearTimeout(timer);
-    // 只看拉哪一份：wanted 里已经有地址、密钥与预设
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [wanted]);
 
   const close = () => {
     onDirty?.(false);
@@ -215,32 +162,80 @@ export function ProviderDialog({
     setAsking(false);
   };
 
-  const title = adding
-    ? t("models.providers.formTitle")
-    : t("models.providers.editTitle", { name: row.name });
+  const title =
+    firstFor !== undefined
+      ? t("models.providers.firstTitle")
+      : adding
+        ? t("models.providers.formTitle")
+        : t("models.providers.editTitle", { name: row.name });
+  const lede =
+    firstFor !== undefined ? (
+      <p className="provider-dialog__lede">
+        {t("models.providers.firstLede", { agent: firstFor })}
+      </p>
+    ) : null;
+
+  // hook 都在这里：下面「选预设」那一步提前 return（2026-10-08 真机 React #310：写在 return 后面，选了预设 hook 数就变了）
+  const asked = askingNow && !saving;
+  // 那一问出来时记下焦点在哪一栏（弹窗随即藏起来），`继续编辑` 之后放回去。记的是弹窗里最后得到焦点的那一个：
+  // 点遮罩时按下那一刻输入框就失焦了，问出来时 activeElement 已经是 body（2026-10-08 真机）
+  const lastFocus = useRef<Element | null>(null);
+  const focusBack = useRef<Element | null>(null);
+  useLayoutEffect(() => {
+    if (asked) focusBack.current = lastFocus.current;
+  }, [asked]);
+  useEffect(() => {
+    if (asked) return;
+    const back = focusBack.current;
+    focusBack.current = null;
+    if (back instanceof HTMLElement && back.isConnected) back.focus();
+  }, [asked]);
+  /// `继续编辑`：收起那一问；问的是换页、退出（`ask`）就取消那一次
+  const keepEditing = () => {
+    setAsking(false);
+    if (ask !== null) {
+      ask.cancel?.();
+      onWithdraw?.();
+    }
+  };
+  const discard = () => {
+    close();
+    ask?.();
+  };
 
   if (preset === null) {
     return (
       <FormDialog
         title={title}
         onEscape={cancel}
+        onVeil={cancel}
         onDismiss={close}
         stretch
         foot={
-          <Button size="row" onClick={close}>
-            {t("models.form.cancel")}
-          </Button>
+          <>
+            {/* `+ 自定义地址` 吸底、在键区左端，`取消` 在右：看完名单、没有要的再自己填（同选模型浮层左栏底的
+                `+ 提供商`；2026-10-08 产品负责人，画板 v64） */}
+            <span className="provider-dialog__footlead">
+              <AddButton
+                noun={t("models.preset.custom")}
+                label={t("models.preset.customLabel")}
+                onClick={() => setPreset("custom")}
+              />
+            </span>
+            <Button size="row" onClick={close}>
+              {t("models.form.cancel")}
+            </Button>
+          </>
         }
       >
         <div className="provider-dialog provider-dialog--stretch">
+          {lede}
           <div className="provider-dialog__field">
             <PresetPicker
               presets={presets}
               query={presetQuery}
               onQuery={setPresetQuery}
               onPick={pick}
-              onCustom={() => setPreset("custom")}
-              label={t("models.providers.presetLabel")}
               search={t("models.providers.presetSearch")}
               empty={t("models.providers.presetEmpty")}
             />
@@ -255,7 +250,6 @@ export function ProviderDialog({
   const blocked = saveBlocked({ adding, baseUrl, key, taken });
   const keyShape = keyHintText(key, keyChecked);
   const keysUrl = fromPreset ? keysLink(preset) : null;
-  const loaded = preview?.state.status === "ok" ? preview.state.preview : null;
 
   const save = async () => {
     setSaving(true);
@@ -267,296 +261,234 @@ export function ProviderDialog({
           baseUrl: baseUrl.trim(),
           key,
           preset: presetId,
-          enabled: loaded ? chosen : undefined,
         });
         onDirty?.(false);
-        onSaved(result.providers, result.added);
+        onSaved(result.providers, {
+          added: result.added,
+          total: result.fetched ? result.added.total : null,
+        });
       } else {
-        let next = await api.providersEdit({
+        const next = await api.providersEdit({
           id: row.id,
           name: name.trim(),
           baseUrl: baseUrl.trim(),
           key: key === "" ? undefined : key,
         });
-        // 只改了地址、用已存的密钥：接着重拉一次
-        if (key === "" && baseUrl.trim() !== row.baseUrl) next = await api.providersRefetch(row.id);
         onDirty?.(false);
-        onSaved(next);
+        onSaved(next, {});
       }
       ask?.();
     } catch (e) {
       const parsed = describe(e);
-      setError({ message: parsed.message, detail: parsed.detail });
+      // 密钥被拒：刚点完的结果，锚在 `保存` 下的提示条（会自己走），填的都留着、改了再存（2026-10-08 画板 v56）
+      if (parsed.code === "auth") {
+        setKeyToast((was) => ({ n: was.n + 1, typed: key !== "" }));
+      } else {
+        setError({ message: parsed.message, detail: parsed.detail });
+      }
       setSaving(false);
     }
   };
 
-  const saveKey = saving ? (
-    <BusySlot busy label={t("models.form.fetching")}>
-      <Button variant="primary" size="row">
-        {t("models.form.save")}
-      </Button>
+  // BusySlot 常驻、busy 走 prop：键忙闲都是同一颗，焦点不丢（#440）
+  const saveKey = (
+    <BusySlot busy={saving} label={t("models.form.saving")}>
+      {blocked !== null && !saving ? (
+        <Button variant="primary" size="row" disabled disabledReason={blocked}>
+          {t("models.form.save")}
+        </Button>
+      ) : (
+        <Button variant="primary" size="row" onClick={() => !saving && void save()}>
+          {t("models.form.save")}
+        </Button>
+      )}
     </BusySlot>
-  ) : blocked !== null ? (
-    <Button variant="primary" size="row" disabled disabledReason={blocked}>
-      {t("models.form.save")}
-    </Button>
-  ) : (
-    <Button variant="primary" size="row" onClick={() => void save()}>
-      {t("models.form.save")}
-    </Button>
   );
 
-  const asked = askingNow && !saving;
+  // 提示条锚在 `保存` 上（同「填模型 id」锚在 `添加` 上），右沿对齐
+  const saveSlot = (
+    <span className="provider-dialog__save">
+      {keyToast.n > 0 ? (
+        <FloatingToast key={keyToast.n} align="end">
+          <Toast
+            kind="cannot"
+            message={
+              keyToast.typed
+                ? t("models.providers.keyRejected")
+                : t("models.providers.savedKeyRejected")
+            }
+            onDismiss={() => setKeyToast((was) => ({ ...was, n: 0 }))}
+          />
+        </FloatingToast>
+      ) : null}
+      {saveKey}
+    </span>
+  );
+
   return (
-    <FormDialog
-      title={title}
-      onEscape={cancel}
-      onDismiss={close}
-      status={asked ? t("models.providers.unsaved") : undefined}
-      foot={
-        <>
-          <Button size="row" onClick={cancel}>
-            {asked ? t("models.form.discard") : t("models.form.cancel")}
-          </Button>
-          {saveKey}
-        </>
-      }
-    >
-      <div className="provider-dialog">
-        {adding ? (
-          <div className="provider-dialog__field">
-            <span className="gw-form__label">{t("models.providers.presetLabel")}</span>
-            <div className="gw-preset__picked">
-              <span>
-                {pickedName(preset)}
-                {fromPreset ? <span className="gw-preset__host">{presetHost(preset)}</span> : null}
-              </span>
-              <span className="gw-preset__change">
-                <Button size="compact" onClick={change}>
-                  {t("models.providers.presetChange")}
-                </Button>
-              </span>
-            </div>
-          </div>
-        ) : null}
-        <div className="provider-dialog__field">
-          <label
-            className="gw-form__label"
-            id={`${fieldId}-name-label`}
-            htmlFor={`${fieldId}-name`}
-          >
-            {t("models.providers.nameLabel")}
-          </label>
-          <TextField
-            id={`${fieldId}-name`}
-            labelledBy={`${fieldId}-name-label`}
-            value={name}
-            spellCheck={false}
-            placeholder={fromPreset ? undefined : customNamePlaceholder(baseUrl)}
-            onChange={(v) => {
-              edited();
-              setName(v);
-            }}
-          />
-          {/* 自定义的不再写「会显示在哪」：不复述界面上看得见的东西（走查 2026-10-08） */}
-          {taken !== null || fromPreset ? (
-            <p className="gw-form__hint" role={taken ? "status" : undefined}>
-              {taken ?? t("models.providers.namePresetHint")}
-            </p>
-          ) : null}
-        </div>
-        <div className="provider-dialog__field">
-          <label className="gw-form__label" id={`${fieldId}-url-label`} htmlFor={`${fieldId}-url`}>
-            {t("models.form.urlLabel")}
-          </label>
-          <TextField
-            id={`${fieldId}-url`}
-            labelledBy={`${fieldId}-url-label`}
-            value={baseUrl}
-            spellCheck={false}
-            autoFocus={!fromPreset && adding}
-            placeholder="https://example.com/openai/v1"
-            onChange={(v) => {
-              edited();
-              setBaseUrl(v);
-            }}
-          />
-        </div>
-        <div className="provider-dialog__field">
-          <label className="gw-form__label" id={`${fieldId}-key-label`} htmlFor={`${fieldId}-key`}>
-            {t("models.form.keyLabel")}
-          </label>
-          <TextField
-            id={`${fieldId}-key`}
-            labelledBy={`${fieldId}-key-label`}
-            type="password"
-            value={key}
-            autoFocus={fromPreset}
-            autoComplete="off"
-            placeholder={row?.key === "set" ? t("models.form.keySaved") : t("models.form.keyNew")}
-            onChange={editKey}
-            onBlur={() => setKeyChecked(key)}
-          />
-          {/* 不像密钥：框下就地一句（同名称下的同名那一句），不拉列表，保存禁用并说同一句（禁用照旧实时）。
-              这一句粘贴当场出，手打等离开密钥框或停手 0.4 秒，不边打边报（2026-10-08） */}
-          {keyShape !== null ? (
-            <p className="gw-form__hint" role="status">
-              {keyShape}
-            </p>
-          ) : null}
-        </div>
-        {keysUrl !== null && fromPreset ? (
-          <div>
-            <Button variant="quiet" onClick={() => void openUrl(keysUrl)}>
-              {t("models.preset.keys", { name: preset.name })}
+    <>
+      <FormDialog
+        title={title}
+        onEscape={cancel}
+        onVeil={cancel}
+        hidden={asked}
+        onDismiss={close}
+        foot={
+          <>
+            <Button size="row" onClick={cancel}>
+              {t("models.form.cancel")}
             </Button>
-          </div>
-        ) : null}
-        {adding && preview !== null ? (
-          <div ref={modelsRef} className="provider-dialog__reveal">
-            <DialogModels
-              name={name.trim() || (fromPreset ? preset.name : (defaultNameFor(baseUrl) ?? ""))}
-              state={preview.state}
-              chosen={chosen}
-              extra={extra}
-              query={modelQuery}
-              onQuery={setModelQuery}
-              onToggle={(id, on) => {
+            {saveSlot}
+          </>
+        }
+      >
+        <div className="provider-dialog" onFocus={(event) => (lastFocus.current = event.target)}>
+          {lede}
+          {adding ? (
+            <div className="provider-dialog__field">
+              <span className="gw-form__label">{t("models.providers.presetLabel")}</span>
+              <div className="gw-preset__picked">
+                {fromPreset ? (
+                  <AgentIcon
+                    id={providerIconId(preset.id, presetHost(preset))}
+                    name={preset.name}
+                  />
+                ) : null}
+                <span>
+                  {pickedName(preset)}
+                  {fromPreset ? (
+                    <span className="gw-preset__host">{presetHost(preset)}</span>
+                  ) : null}
+                </span>
+                <span className="gw-preset__change">
+                  <Button size="compact" onClick={change}>
+                    {t("models.providers.presetChange")}
+                  </Button>
+                </span>
+              </div>
+            </div>
+          ) : null}
+          <div className="provider-dialog__field">
+            <label
+              className="gw-form__label"
+              id={`${fieldId}-name-label`}
+              htmlFor={`${fieldId}-name`}
+            >
+              {t("models.providers.nameLabel")}
+            </label>
+            <TextField
+              id={`${fieldId}-name`}
+              labelledBy={`${fieldId}-name-label`}
+              value={name}
+              spellCheck={false}
+              placeholder={fromPreset ? undefined : customNamePlaceholder(baseUrl)}
+              onChange={(v) => {
                 edited();
-                setChosen((prev) => toggleChosen(prev, id, on));
+                setName(v);
               }}
-              onTyped={async (model) => {
-                const id = model.trim();
-                await api.providersProbeDraft({
-                  apiBase: loaded?.apiBase ?? baseUrl.trim(),
-                  key: key.trim(),
-                  preset: presetId,
-                  model: id,
-                });
-                const listed = loaded?.models.some((m) => m.id === id) ?? false;
+            />
+            {/* 自定义的不再写「会显示在哪」：不复述界面上看得见的东西（走查 2026-10-08） */}
+            {taken !== null || fromPreset ? (
+              <p className="gw-form__hint" role={taken ? "status" : undefined}>
+                {taken ?? t("models.providers.namePresetHint")}
+              </p>
+            ) : null}
+          </div>
+          <div className="provider-dialog__field">
+            <label
+              className="gw-form__label"
+              id={`${fieldId}-url-label`}
+              htmlFor={`${fieldId}-url`}
+            >
+              {t("models.form.urlLabel")}
+            </label>
+            <TextField
+              id={`${fieldId}-url`}
+              labelledBy={`${fieldId}-url-label`}
+              value={baseUrl}
+              spellCheck={false}
+              autoFocus={!fromPreset && adding}
+              placeholder="https://example.com/openai/v1"
+              onChange={(v) => {
                 edited();
-                if (!listed)
-                  setExtra((prev) => (prev.some((m) => m.id === id) ? prev : [...prev, { id }]));
-                setChosen((prev) => toggleChosen(prev, id, true));
-                return id;
+                setBaseUrl(v);
               }}
             />
           </div>
-        ) : null}
-        {/* 以后的「高级设置」（请求头、单家代理、并发、价格倍率，默认收起）放在这一行；本次没有内容（#252） */}
-        <div className="providers__advanced" data-slot="advanced" />
-        {/* 保存失败：满弹窗内容宽、放不下折行（`section`；随内容宽的 row 档一句不折，曾伸出弹窗右沿，走查 2026-10-08），
+          <div className="provider-dialog__field">
+            <label
+              className="gw-form__label"
+              id={`${fieldId}-key-label`}
+              htmlFor={`${fieldId}-key`}
+            >
+              {t("models.form.keyLabel")}
+            </label>
+            <TextField
+              id={`${fieldId}-key`}
+              labelledBy={`${fieldId}-key-label`}
+              type="password"
+              revealable
+              value={key}
+              autoFocus={fromPreset}
+              autoComplete="off"
+              placeholder={row?.key === "set" ? t("models.form.keySaved") : t("models.form.keyNew")}
+              onChange={editKey}
+              onBlur={() => setKeyChecked(key)}
+            />
+            {/* 不像密钥：框下就地一句（同名称下的同名那一句），不拉列表，保存禁用并说同一句（禁用照旧实时）。
+              这一句粘贴当场出，手打等离开密钥框或停手 0.4 秒，不边打边报（2026-10-08） */}
+            {keyShape !== null ? (
+              <p className="gw-form__hint" role="status">
+                {keyShape}
+              </p>
+            ) : adding ? (
+              <p className="gw-form__hint">
+                {inPicker ? t("models.providers.saveHintPicker") : t("models.providers.saveHint")}
+              </p>
+            ) : null}
+          </div>
+          {keysUrl !== null && fromPreset ? (
+            <div>
+              <Button variant="quiet" onClick={() => void openUrl(keysUrl)}>
+                {t("models.preset.keys", { name: preset.name })}
+              </Button>
+            </div>
+          ) : null}
+          {/* 以后的「高级设置」（请求头、单家代理、并发、价格倍率，默认收起）放在这一行；本次没有内容（#252） */}
+          <div className="providers__advanced" data-slot="advanced" />
+          {/* 保存失败：满弹窗内容宽、放不下折行（`section`；随内容宽的 row 档一句不折，曾伸出弹窗右沿，走查 2026-10-08），
             出现时滚到看得见的地方——它在滚动层的末尾，列表长时会在下沿外面。原因与上面「拉不到模型列表」那块一样时不出，
             滚到那一块（同一原因只说一处） */}
-        {error !== null && !repeated ? (
-          <div ref={errorRef} className="provider-dialog__reveal">
-            <NoticePanel
-              scope="section"
-              message={error.message}
-              technical={error.detail}
-              onCopy={(text) => copyDetails(text)}
-              onClose={() => setError(null)}
-            />
-          </div>
-        ) : null}
-      </div>
-    </FormDialog>
-  );
-}
-
-/// 添加弹窗下半「启用的模型」（画板第 9 屏 ②③④）：区块小标；正在拉——刻度 + `正在拉模型`；拉到——规则一句、搜索、
-/// 勾选列表（不限高，跟着弹窗一起滚）、框底手填 id；拉不到——灰面板（原因 + `!` 原文）+ 一句仍可保存。只画，状态归弹窗
-export function DialogModels({
-  name,
-  state,
-  chosen,
-  extra,
-  query,
-  onQuery,
-  onToggle,
-  onTyped,
-}: {
-  /// 提供商名（搜索框占位）
-  name: string;
-  state: PreviewState;
-  chosen: readonly string[];
-  /// 手填试通、列表里没有的
-  extra: readonly PreviewModel[];
-  query: string;
-  onQuery: (next: string) => void;
-  onToggle: (id: string, on: boolean) => void;
-  /// 框底手填一个 id：试通了返回它（ManualModelRow 写在那一行下面），不通抛原因
-  onTyped: (model: string) => Promise<string>;
-}) {
-  const all = state.status === "ok" ? [...state.preview.models, ...extra] : [];
-  const shown = filterProviderModels(all, query);
-  return (
-    <div className="provider-dialog__models">
-      <SectionLabel rule>{t("models.providers.dialogModels")}</SectionLabel>
-      {state.status === "loading" ? (
-        <Note>
-          <span className="provider-dialog__busy" role="status">
-            <Spinner size={14} label={t("models.form.fetching")} />
-            {t("models.form.fetching")}
-          </span>
-        </Note>
-      ) : state.status === "failed" ? (
-        <>
-          <NoticePanel
-            scope="section"
-            message={t("models.providers.dialogFetchFailed")}
-            reason={state.message}
-            technical={state.detail}
-            onCopy={(text) => copyDetails(text)}
-          />
-          <p className="provider-dialog__rule">{t("models.providers.dialogFetchFailedNote")}</p>
-        </>
-      ) : (
-        <>
-          <p className="provider-dialog__rule">{dialogRuleText(state.preview, chosen)}</p>
-          <TextField
-            search
-            label={searchPlaceholder({ name, total: all.length })}
-            value={query}
-            spellCheck={false}
-            placeholder={searchPlaceholder({ name, total: all.length })}
-            onChange={onQuery}
-          />
-          {/* 不限高、不自己滚：全部展开，跟着弹窗内容一起滚（弹窗里只留一层滚动，2026-10-08） */}
-          <div className="provider-dialog__list">
-            {all.length === 0 ? (
-              <p className="provider-dialog__rule">{t("models.providers.noModels")}</p>
-            ) : shown.length === 0 ? (
-              <p className="provider-dialog__rule">{t("models.list.noMatch")}</p>
-            ) : (
-              shown.map((model) => {
-                const context = contextLabel(model.contextWindow);
-                return (
-                  <CheckRow
-                    key={model.id}
-                    checked={chosen.includes(model.id)}
-                    label={model.id}
-                    trailing={context ? <Mono>{context}</Mono> : undefined}
-                    onChange={(next) => onToggle(model.id, next)}
-                  >
-                    {model.displayName ?? model.id}
-                  </CheckRow>
-                );
-              })
-            )}
-          </div>
-          <div className="provider-dialog__manual">
-            <ManualModelRow
-              placeholder={t("models.providers.typedPlaceholder")}
-              addLabel={t("models.providers.typedAdd")}
-              doneText={(model) => t("models.providers.typedChecked", { model })}
-              onAdd={onTyped}
-              inline
-            />
-          </div>
-        </>
-      )}
-    </div>
+          {error !== null ? (
+            <div ref={errorRef} className="provider-dialog__reveal">
+              <NoticePanel
+                scope="section"
+                message={error.message}
+                technical={error.detail}
+                onCopy={(text) => copyDetails(text)}
+                onClose={() => setError(null)}
+              />
+            </div>
+          ) : null}
+        </div>
+      </FormDialog>
+      {asked
+        ? bodyLayer(
+            <Confirm
+              title={
+                adding
+                  ? t("models.providers.discardAddTitle")
+                  : t("models.providers.discardEditTitle", { name: row.name })
+              }
+              confirmLabel={t("models.providers.discardLabel")}
+              onConfirm={discard}
+              cancelLabel={t("models.providers.keepEditing")}
+              onCancel={keepEditing}
+            >
+              {t("models.providers.discardBody")}
+            </Confirm>,
+          )
+        : null}
+    </>
   );
 }

@@ -122,6 +122,25 @@ describe("/admin", () => {
     expect(html).toContain("外部原因");
   });
 
+  it("两层异常与各类异常的合计是写入时累加的：同一台电脑当天再报按最新的算，补报算在它那天", async () => {
+    const day = (o: number) => new Date(Date.now() + o * 86_400_000).toISOString().slice(0, 10);
+    const kinds = async () =>
+      (await env.DB.prepare("SELECT layer, kind, n FROM daily_kind WHERE day = ?1 ORDER BY layer, kind").bind(day(-2)).all()).results;
+    const before = await kinds();
+    const a = dailyBody({ day: day(-2), counts: { self: { panic: 5 }, external: { auth: 1 } } });
+    await postJson("/v1/daily", a);
+    await postJson("/v1/daily", { ...a, counts: { self: { panic: 2, internal: 4 }, external: {} } });
+    const n = (rows: Record<string, unknown>[], layer: string, kind: string) => Number(rows.find((r) => r.layer === layer && r.kind === kind)?.n ?? 0);
+    const after = await kinds();
+    expect(n(after, "self", "panic") - n(before, "self", "panic")).toBe(2);
+    expect(n(after, "self", "internal") - n(before, "self", "internal")).toBe(4);
+    expect(n(after, "external", "auth") - n(before, "external", "auth")).toBe(0);
+    const html = await (await call("/admin", { headers: adminAuth() })).text();
+    const self = n(after, "self", "panic") + n(after, "self", "internal") + n(after, "self", "pageFault") + n(after, "self", "uncaught");
+    expect(html).toMatch(new RegExp(`<tr><td>${day(-2)}</td><td>\\d+</td><td>${self}</td>`));
+    expect(html).toContain("<td>Sophia 自身</td><td>internal</td>");
+  });
+
   it("只认 GET：POST /admin 405", async () => {
     const res = await call("/admin", { method: "POST", headers: adminAuth() });
     expect(res.status).toBe(405);

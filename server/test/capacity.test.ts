@@ -35,8 +35,15 @@ async function fill(n: number, key: string, post: () => Promise<Response>) {
 }
 
 describe("容量记账不少于实际占用", () => {
-  it("各预算之和留够余量：≤ 350 MB", () => {
-    expect(L.DAILY_STORE_BUDGET_BYTES + L.EVENT_STORE_BUDGET_BYTES + L.OTHER_TABLES_RESERVE_BYTES).toBeLessThanOrEqual(350 * 1024 * 1024);
+  it("Worker：各预算之和留够余量：≤ 350 MB（D1 免费档单库 500 MB）", () => {
+    const b = L.WORKER_BUDGETS;
+    expect(b.daily + b.event + b.reserve).toBeLessThanOrEqual(350 * 1024 * 1024);
+  });
+
+  it("服务器版：两个实例的库连同 7 天备份（备份当天多一份）最坏也不超过 24 GiB（盘空 35G，留给系统、日志与官网）", () => {
+    const b = L.SERVER_BUDGETS;
+    const perInstance = b.daily + b.event + b.reserve + b.shot + b.feedback;
+    expect(2 * (1 + 8) * perInstance).toBeLessThanOrEqual(24 * 1024 ** 3);
   });
 
   it("每日上报：每行都是新电脑、字段全部最长", { timeout: 120_000 }, async () => {
@@ -78,8 +85,8 @@ async function fbFill(n: number, key: string, post: () => Promise<void>) {
 }
 
 describe("反馈库的容量记账不少于实际占用", () => {
-  it("两项预算之和留够余量：≤ 450 MB", () => {
-    expect(L.SHOT_STORE_BUDGET_BYTES + L.FEEDBACK_STORE_BUDGET_BYTES).toBeLessThanOrEqual(450 * 1000 * 1000);
+  it("Worker：两项预算之和留够余量：≤ 450 MB", () => {
+    expect(L.WORKER_BUDGETS.shot + L.WORKER_BUDGETS.feedback).toBeLessThanOrEqual(450 * 1000 * 1000);
   });
 
   // 存的大小（base64 原文的字节）决定它在叶子页里还是溢出页里、末页剩多少；每张都挂到反馈上（多一个索引项）

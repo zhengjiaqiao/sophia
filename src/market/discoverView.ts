@@ -5,13 +5,15 @@ import { relativeTime } from "../dateText.ts";
 import { listText, locale, t, tn } from "../i18n.ts";
 import { fieldText } from "./installView.ts";
 import type {
+  BoardRepo,
+  InstallState,
   LocationKey,
   MarketFallback,
   McpDefinitionInput,
   McpFieldSpec,
   McpRow,
+  RepoMember,
   SkillRow,
-  SkillList,
 } from "../types.ts";
 
 /// GitHub 限流时在触发处说的那一句（R16）
@@ -38,7 +40,7 @@ function installsParts(n: number, lang: string): { text: string; wan: boolean } 
   return { text, wan: true };
 }
 
-/// 来历行的「装过的人」：`6.2 万人装过` / `812 人装过`。数字文本是格式化后的，`count` 传原数以选单复数
+/// 来历行的「安装过的人」：`6.2 万人安装过` / `812 人安装过`。数字文本是格式化后的，`count` 传原数以选单复数
 export function installsText(n: number, lang: string = locale()): string {
   const { text, wan } = installsParts(n, lang);
   const count = Number.isFinite(n) && n > 0 ? Math.round(n) : 0;
@@ -65,22 +67,6 @@ export const MIN_SKILL_QUERY = 2;
 export function skillQuery(query: string): string {
   const q = query.trim();
   return [...q].length < MIN_SKILL_QUERY ? "" : q;
-}
-
-/// skill 列表的表头：没输入（或不到 2 个字）时 `热门 N`，输入后 `搜索结果 N`（R5）
-export function skillHeader(query: string, count: number): { label: string; count: number } {
-  return {
-    label: t(skillQuery(query) === "" ? "market.header.popular" : "market.header.results"),
-    count,
-  };
-}
-
-/// 热门列表上方那一句：取自哪、多久前（旧缓存不冒充刚更新的榜单）。
-/// `热门排行 · 3 分钟前更新`（2026-09-30 产品负责人真机：不写「来自 skills.sh」）；还没取到过在线榜单时 `随包附带的列表`
-export function popularText(popular: SkillList["popular"], now: Date = new Date()): string {
-  if (popular?.source !== "online") return t("market.popular.bundled");
-  if (popular.updatedAt == null) return t("market.popular.online");
-  return t("market.popular.updatedAt", { time: relativeTime(popular.updatedAt * 1000, now, true) });
 }
 
 /// 一行的身份：列表刷新后介绍页据它找回同一条（装完 `installedIn` 会变）
@@ -114,7 +100,7 @@ export function placeName(key: LocationKey): string {
   return parts.length > 0 ? parts[parts.length - 1] : path;
 }
 
-/// 介绍页来历行下的那一句：`装在 用户级、CardBox`；没装过为 null。用户级排最前，其余按原先后
+/// 介绍页来历行下的那一句：`安装在 用户级、CardBox`；没装过为 null。用户级排最前，其余按原先后
 export function installedLine(keys: ReadonlyArray<LocationKey>): string | null {
   if (keys.length === 0) return null;
   const ordered = [...keys.filter((k) => k === "global"), ...keys.filter((k) => k !== "global")];
@@ -175,6 +161,11 @@ export function isRemote(def: Pick<McpDefinitionInput, "transport">): boolean {
   return def.transport !== "stdio";
 }
 
+/// 要先装好 Docker 才跑得起来（Registry 里 `oci` 包翻成 `docker run …`，#695）
+export function needsDocker(def: Pick<McpDefinitionInput, "transport" | "command">): boolean {
+  return def.transport === "stdio" && def.command === "docker";
+}
+
 /// 命令行：`npx -y @playwright/mcp@latest`
 export function commandLine(def: Pick<McpDefinitionInput, "command" | "args">): string {
   return [def.command ?? "", ...(def.args ?? [])].filter((part) => part !== "").join(" ");
@@ -205,9 +196,10 @@ export function mcpFieldFacts(
   });
 }
 
-/// 来历行末尾那个标记：精选 / 官方目录
+/// 介绍页来历行末尾的署名（#695）：数据来自哪一份目录。榜单与搜索里 GitHub 收录的写 `github`，
+/// 只在官方 Registry 里的写 `official`
 export function mcpSourceLabel(source: string): string {
-  return source === "registry" ? t("market.mcp.sourceRegistry") : t("market.mcp.sourceCurated");
+  return source === "official" ? t("market.mcp.sourceOfficial") : t("market.mcp.sourceGithub");
 }
 
 // ── 离开键 ──
@@ -218,3 +210,339 @@ export function githubUrl(repo: string, path: string | null, branch?: string | n
   if (!path) return base;
   return `${base}/tree/${branch ?? "HEAD"}/${path.replace(/^\/+/, "")}`;
 }
+
+// ── 货架与榜单（2026-10-09 #390；DESIGN「发现与安装 › skill：首屏是货架」） ──
+
+/// 来历各段之间的分隔
+const META_SEP = " · ";
+
+/// 热度（安装次数）的一句：近一周 `近一周 9.9 万人安装`；总榜 `6.2 万人安装过`（复用 `installsText`）
+export function heatText(n: number, week: boolean, lang: string = locale()): string {
+  if (!week) return installsText(n, lang);
+  const { text, wan } = installsParts(n, lang);
+  const count = Number.isFinite(n) && n > 0 ? Math.round(n) : 0;
+  return tn(wan ? "market.heat.weekWan" : "market.heat.week", count, { value: text });
+}
+
+/// 榜单行读数下面的单位：`近一周安装` / `人安装过`；读数本身是 `formatInstalls`
+export function heatUnit(week: boolean): string {
+  return t(week ? "market.heat.unitWeek" : "market.heat.unitTotal");
+}
+
+/// 一个合集（仓库）装了多少：`installed` 是已装的 skill 个数
+export interface RepoInstall {
+  state: InstallState;
+  installed: number;
+}
+
+/// 卡 / 榜单行来历里 `官方 · N 个 skill`（装了一部分时 `N 个 skill` 换成 `已安装 k / N`）和热度两段。
+/// 只有 1 个 skill 或不知道个数时不写 `N 个 skill`；不重复 `owner/repo`。
+/// 多个 skill 的热度悬停出 `其中安装最多的一个`（`multi` 告诉调用方要不要挂）
+export function repoMeta(
+  repo: Pick<BoardRepo, "official" | "skillCount" | "heat">,
+  install: RepoInstall,
+  week: boolean,
+  lang: string = locale(),
+): { lead: string; heat: string; multi: boolean; text: string } {
+  const total = repo.skillCount;
+  const multi = total !== null && total > 1;
+  const parts: string[] = [];
+  if (repo.official) parts.push(t("market.meta.official"));
+  if (multi) {
+    parts.push(
+      install.state === "partial"
+        ? t("market.meta.partial", { installed: install.installed, total })
+        : tn("market.meta.skills", total),
+    );
+  }
+  const lead = parts.join(META_SEP);
+  const heat = heatText(repo.heat, week, lang);
+  return { lead, heat, multi, text: [lead, heat].filter(Boolean).join(META_SEP) };
+}
+
+/// 悬停多个 skill 的读数时说的：这个数是成员里最高的那个
+export const topOneTip = () => t("market.meta.topOne");
+
+/// 搜索结果行的来历：`官方 · owner/repo`（`官方` 在来历行开头，同卡与榜单行，R39）
+export function searchMeta(repo: string, official: boolean): string {
+  return official ? [t("market.meta.official"), repo].join(META_SEP) : repo;
+}
+
+/// 卡、榜单行、搜索结果行那颗整卡键的读屏名：名字 + 来历（`anthropics/skills，官方 · 17 个 skill · 31.2 万人安装过`）
+export const rowLabel = (name: string, meta: string) =>
+  meta ? t("market.row.metaLabel", { name, meta }) : name;
+
+/// 合集介绍页的一个成员 → skill 介绍页要的那一行（#479）。成员没有各自的安装数，写 0（介绍页不写「0 人安装过」）
+export function memberRow(repo: string, member: RepoMember, official: boolean): SkillRow {
+  return {
+    name: member.name,
+    repo,
+    path: member.path,
+    installs: 0,
+    skillId: null,
+    installedIn: member.installedIn,
+    official,
+  };
+}
+
+/// MCP 卡来历末尾的 star（#695）：近一周 `近一周新增 1.2 万 star`，总榜 `3.4 万 star`（数字同 `formatInstalls`）；
+/// 没有 star（GitHub 收录里没有这个仓库）为 null，不写
+export function starText(
+  row: Pick<McpRow, "stars" | "weekly">,
+  week: boolean,
+  lang: string = locale(),
+): string | null {
+  const n = week ? row.weekly : row.stars;
+  if (n == null) return null;
+  return t(week ? "market.mcp.starsWeek" : "market.mcp.stars", { value: formatInstalls(n, lang) });
+}
+
+/// 榜单行与搜索结果右列的读数（#695）：数字 + 单位（`近一周新增 star` / `GitHub star`）；没有 star 写 `—` + `暂无 star`
+export function starFigure(
+  row: Pick<McpRow, "stars" | "weekly">,
+  week: boolean,
+  lang: string = locale(),
+): { value: string; unit: string } {
+  const n = week ? row.weekly : row.stars;
+  if (n == null) return { value: "—", unit: t("market.mcp.noStars") };
+  return {
+    value: formatInstalls(n, lang),
+    unit: t(week ? "market.mcp.unitWeek" : "market.mcp.unitTotal"),
+  };
+}
+
+/// 卡与榜单行的整卡键读屏名：名字 + 发布方（+ 要填密钥 / 需要登录）（+ star，`heat` 给了时）
+export function mcpRowLabel(
+  row: Pick<McpRow, "name" | "publisher" | "fields" | "signIn">,
+  heat?: string | null,
+): string {
+  const needs = mcpNeeds(row);
+  const base = needs
+    ? t("market.row.mcpNeedsLabel", { name: row.name, publisher: row.publisher, needs })
+    : t("market.row.mcpLabel", { name: row.name, publisher: row.publisher });
+  return heat ? rowLabel(base, heat) : base;
+}
+
+/// 列表上方灰面板这一次说哪一句：几路读取都出错时只说排在前面的一句（每页顶部的提示一次只露一条），
+/// 一颗 `再试一次` 重读出错的那几路；都没出错为 null
+export function shownError(errors: ReadonlyArray<string | null | undefined>): string | null {
+  return errors.find((m) => !!m) ?? null;
+}
+
+/// 介绍页 `同一个仓库里还有 N 个 skill`（N＝仓库全部减去这一个）
+export const siblingsText = (n: number) => tn("market.siblings", n);
+
+/// 货架组名：`近一周热门` / `总榜`
+export const shelfTitle = (week: boolean) => t(week ? "market.shelf.week" : "market.shelf.total");
+/// 完整榜单页当前组的行：两组各有完整数据；没有就空
+export const boardRows = <T>(
+  board: { weekFull?: T[] | null; totalFull?: T[] | null } | null,
+  week: boolean,
+): T[] => (week ? board?.weekFull : board?.totalFull) ?? [];
+/// 节头右端的整句键 `全部 ›`（#658）：可见的字只说「全部」（› 由组件画），读屏名说全是哪一组的全部
+export const viewAllLabel = () => t("market.shelf.viewAll");
+export const viewAllName = (week: boolean) =>
+  t("market.shelf.viewAllName", { shelf: shelfTitle(week) });
+export const viewCollectionLabel = () => t("market.shelf.viewCollection");
+
+/// 搜索结果表头：`搜索结果 N`（计数 13 ink-faint 由页面画）
+export const searchHeader = (count: number) => ({ label: t("market.header.results"), count });
+
+/// 完整榜单页头右端：`3 分钟前更新`；还没取到过在线榜单为 null
+export function boardUpdated(updatedAt: number | null, now: Date = new Date()): string | null {
+  return updatedAt == null
+    ? null
+    : t("market.board.updatedAt", { time: relativeTime(updatedAt * 1000, now, true) });
+}
+
+/// 完整榜单页头右端那一句：`3 分钟前更新`；随包快照（还没取到过在线榜单）写 `随包附带的列表`
+export function boardStatus(updatedAt: number | null, now: Date = new Date()): string {
+  return boardUpdated(updatedAt, now) ?? t("market.popular.bundled");
+}
+
+/// 卡 / 榜单行的说明（R40）：有就用；为空时写前几个成员名；都没有为 null（不占位）
+export function repoDesc(repo: Pick<BoardRepo, "description" | "memberNames">): string | null {
+  const text = repo.description?.trim();
+  if (text) return text;
+  const names = repo.memberNames.slice(0, 3);
+  return names.length > 0 ? listText(names, "enum") : null;
+}
+
+/// 合集的已装状态（R42）：全装了 `all`，装了一部分 `partial`，一个没装 `none`（成员为 0 时算 none）
+export function membersState(installed: number, total: number): InstallState {
+  if (total > 0 && installed >= total) return "all";
+  return installed > 0 ? "partial" : "none";
+}
+
+/// 合集成员的先后（R41）：能装的在前、已装的沉底，各自保持仓库里的先后。不改入参
+export function memberOrder<T extends { installedIn: ReadonlyArray<unknown> }>(
+  members: ReadonlyArray<T>,
+): T[] {
+  return [
+    ...members.filter((m) => m.installedIn.length === 0),
+    ...members.filter((m) => m.installedIn.length > 0),
+  ];
+}
+
+/// 合集介绍页的一节（#651）：节头 + 成员（能装的在前、已装的沉底）
+export interface MemberGroup<T> {
+  /// 节名；不分节（平的列表）时为 null，不画节头
+  name: string | null;
+  /// 有作者的推荐清单、这一节一个都不在里面时为 false：默认不勾、排在后面（不再因此先收起）
+  recommended: boolean;
+  members: T[];
+  /// 这一节还能装的（路径，按成员的先后）
+  installable: string[];
+  /// 这一节全装了：节头换成绿色对勾、写 `全部已安装`、默认收起、沉到最后
+  done: boolean;
+  /// 插件节的说明（插件的 `description`）；没有为 null
+  description: string | null;
+}
+
+/// 成员按节摆（#651，DESIGN「发现与安装 › 合集介绍页」）：`sections` 为空时整张列表是一节（null，不画节头）；
+/// 否则照后端给的先后（推荐的节在前），全装了的节沉到最后；节内能装的在前、已装的沉底。
+/// 没落进任何一节的成员（不该有）排进最后一节，不丢
+export function memberGroups<T extends { path: string; installedIn: ReadonlyArray<unknown> }>(
+  members: ReadonlyArray<T>,
+  sections: ReadonlyArray<{
+    name: string;
+    recommended: boolean;
+    paths: ReadonlyArray<string>;
+    description?: string | null;
+  }>,
+): MemberGroup<T>[] {
+  const group = (
+    name: string | null,
+    recommended: boolean,
+    list: T[],
+    description: string | null,
+  ): MemberGroup<T> => {
+    const ordered = memberOrder(list);
+    const installable = ordered.filter((m) => m.installedIn.length === 0).map((m) => m.path);
+    return {
+      name,
+      recommended,
+      members: ordered,
+      installable,
+      done: installable.length === 0,
+      description,
+    };
+  };
+  if (sections.length === 0) return [group(null, true, [...members], null)];
+  const byPath = new Map(members.map((m) => [m.path, m]));
+  const seen = new Set<string>();
+  const groups = sections.map((s) => {
+    const list = s.paths.flatMap((p) => {
+      const m = byPath.get(p);
+      if (!m || seen.has(p)) return [];
+      seen.add(p);
+      return [m];
+    });
+    return { s, list };
+  });
+  const left = members.filter((m) => !seen.has(m.path));
+  if (left.length > 0 && groups.length > 0) groups[groups.length - 1].list.push(...left);
+  const built = groups
+    .filter((g) => g.list.length > 0)
+    .map((g) => group(g.s.name, g.s.recommended, g.list, g.s.description ?? null));
+  return [...built.filter((g) => !g.done), ...built.filter((g) => g.done)];
+}
+
+/// 合集默认勾哪些（#651）：能装的里作者推荐的；没有推荐清单时成员都算推荐的，就是能装的全部
+export function defaultPicks<
+  T extends { path: string; installedIn: ReadonlyArray<unknown>; recommended?: boolean },
+>(members: ReadonlyArray<T>): string[] {
+  return members
+    .filter((m) => m.installedIn.length === 0 && m.recommended !== false)
+    .map((m) => m.path);
+}
+
+/// 节头那一行的第二行：全装了 `全部已安装`；否则插件节写插件的说明，文件夹节没有。清单外的节不另写一句
+/// （「推荐清单」是 plugin.json 里的东西，用户看不到；默认不勾已经说明了，2026-12-02 产品负责人）
+export function groupNote(g: Pick<MemberGroup<unknown>, "done" | "description">): string | null {
+  return g.done ? t("market.collection.groupDone") : g.description;
+}
+
+/// 节多于这么多时一律先收起：九十多个插件的仓库（wshobson/agents）打开先是一张节的目录
+export const FOLD_AT = 6;
+
+/// 一节默认拉开没有（DESIGN「合集介绍页 › 节」）：节多于 `FOLD_AT` 时全部先收起（节名后出拉手，勾选框照样管整节）；
+/// 否则节都摊开，长的节先显示 `PEEK` 个（`peekCount`）。`count` 是这一页有几节
+export function groupStartsOpen(count: number): boolean {
+  return count <= FOLD_AT;
+}
+
+/// 长的节先显示几个（2026-12-04 产品负责人选的不垫底版，参照 Claude 插件页）
+export const PEEK = 5;
+
+/// 一节开页时先显示几个，不截时为 null：多于 `PEEK + 1` 个、而且后面那些里没有默认勾上的才截——
+/// 勾上的不藏（藏起来的会被装上却看不见）；只多 1 个不截（不写「其余 1 个」）。
+/// 按默认勾选算、不按当前勾选：开页时定下，之后勾单行不改哪几行看得见（只有点 `其余 N 个`、勾整节或勾上标题行的全选才全显示）
+export function peekCount(
+  members: ReadonlyArray<{ path: string }>,
+  picks: ReadonlySet<string>,
+): number | null {
+  if (members.length <= PEEK + 1) return null;
+  return members.slice(PEEK).some((m) => picks.has(m.path)) ? null : PEEK;
+}
+
+/// 截过的长节点 `收起` 时藏哪些（路径，按成员的先后）：前 `PEEK` 个之后、当时没勾上的——拉开时勾上的收起后照样看得见
+/// （同「后面有默认勾的不截」：勾上的不藏）。藏不到 2 个时一个都不藏、不出 `收起`（不写「其余 1 个」）
+export function foldedOut(
+  members: ReadonlyArray<{ path: string }>,
+  kept: ReadonlySet<string>,
+): string[] {
+  const out = members
+    .slice(PEEK)
+    .filter((m) => !kept.has(m.path))
+    .map((m) => m.path);
+  return out.length >= 2 ? out : [];
+}
+
+/// 截过的长节的开合（按节名记）：拉开，或收着（`kept`：点 `收起` 时勾着的，收起后照样显示）。没动过的节没有记录
+export type Fold = { open: true } | { open: false; kept: string[] };
+
+/// 一节此刻藏哪些行：开页时截了的长节（`peekCount`）没拉开时藏 `foldedOut`。只看开页时的默认勾选与收起时的勾选，
+/// 不看此刻的勾选——去勾不把行藏回去（行不会从指针下消失、焦点不丢）
+export function hiddenRows(
+  members: ReadonlyArray<{ path: string }>,
+  picks: ReadonlySet<string>,
+  fold: Fold | undefined,
+): ReadonlySet<string> {
+  if (peekCount(members, picks) === null || fold?.open) return new Set();
+  return new Set(foldedOut(members, fold ? new Set(fold.kept) : picks));
+}
+
+/// 标题行的全选勾上时：每个截过的长节都记成拉开（同勾整节顺带拉开）——勾上的都看得见，之后去勾也不藏回去
+export function openTruncated(
+  groups: ReadonlyArray<{ name: string | null; members: ReadonlyArray<{ path: string }> }>,
+  picks: ReadonlySet<string>,
+  folds: Readonly<Record<string, Fold>>,
+): Record<string, Fold> {
+  const next: Record<string, Fold> = { ...folds };
+  for (const g of groups) {
+    if (peekCount(g.members, picks) !== null) next[g.name ?? ""] = { open: true };
+  }
+  return next;
+}
+
+/// 合集介绍页头 / 合集卡 `安装` 键的三态（R42）：全装了＝状态 `已全部安装`；一个都没勾＝键不可按、
+/// 按下说 `先勾选要安装的`；否则 `安装 N 个`
+export function collectionAction(
+  checked: number,
+  state: InstallState,
+): { kind: "done" | "none" | "install"; label: string; reason: string | null } {
+  if (state === "all")
+    return { kind: "done", label: t("market.collection.allInstalled"), reason: null };
+  if (checked <= 0)
+    return {
+      kind: "none",
+      label: t("market.install.label"),
+      reason: t("market.collection.pickFirst"),
+    };
+  return { kind: "install", label: tn("market.install.labelMany", checked), reason: null };
+}
+
+/// 安装页一次装多个：页面名 `安装 anthropics/skills`；第一块同从链接安装的勾选列表（`安装哪几个 · 3 个里选了 2`，#511），
+/// 装完那一窗用 `toast.count.skills`
+export const installManyTitle = (repo: string) => t("market.install.title", { name: repo });

@@ -1,0 +1,191 @@
+name: MCP data
+
+# MCP `发现` 的每日数据（#695，决策记录 docs/decisions/2026-12-15-695-mcp-discover-data.md）：
+#   1. 取 GitHub MCP Registry 全量与官方 MCP Registry（全量或 updated_since 增量）的原文（scripts/mcp-board-fetch.mjs）
+#   2. 按 core 的规则过滤、排好、裁剪（crates/core/src/bin/mcp-board.rs）：
+#      榜单快照 mcp-board.json（带近一周新增 star）、搜索用的官方索引 mcp-index.json.zst、当天的累计 star 存档
+#   3. 用数据专用的 minisign 私钥签名（npx tauri signer sign → <文件>.sig），客户端用 src-tauri/mcp-data.pub 验过才用。
+#      不用应用更新那把：它能让所有用户自动装上更新，不放进每天处理外部数据的任务；数据这把泄露了发一版换公钥就能补救
+#   4. 发到两处：GitHub 预发布 Release `mcp-data`（不是 releases/latest，应用更新的 latest.json 不受影响）
+#      与 COS 桶的 mcp/ 目录（国内线路）。客户端两处依次取（src-tauri/src/market/mcp_board.rs 的 BASES）
+#
+# 近一周 = 今天的累计 star 减 7 天前的。每天的累计 star 存成 Release 上的一个文件 mcp-stars-<日期>.json，
+# 保留 14 天（漏跑几天也有 6–9 天前的可比）；过期的由这里删。上线头 7 天没有可比的，快照不带近一周，首屏只出总榜。
+# 官方索引平时增量（从上一份的 syncedAt 起），每周日、手动勾 full、或 Release 上还没有上一份时全量。
+#
+# 只在公开仓库跑：签名私钥与 COS 密钥只配在那里（同 release.yml、cos-sync.yml）。
+# 要配的（缺了第一步就说清缺什么）：
+#   secrets  MCP_DATA_SIGNING_KEY、MCP_DATA_SIGNING_KEY_PASSWORD（npx tauri signer generate -w ~/.tauri/sophia-mcp-data.key 生成的私钥原文与口令；
+#            同时生成的 .pub 原样放进 src-tauri/mcp-data.pub）
+#            COS_SECRET_ID、COS_SECRET_KEY（要能写桶里的 mcp/ 目录；cos-sync.yml 那一对的权限若只到 v*/、latest*，要放宽）
+#   vars     COS_BUCKET、COS_REGION（同 cos-sync.yml）
+on:
+  schedule:
+    # 每天 UTC 01:17（北京时间 09:17）。避开整点：GitHub 的定时任务整点最挤、最容易被推迟
+    - cron: "17 1 * * *"
+  workflow_dispatch:
+    inputs:
+      full:
+        description: 官方 Registry 全量重取（默认增量；每周日自动全量）
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    if: github.repository == 'zhengjiaqiao/sophia'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    # 同一时间只有一次往 Release 与桶里写
+    concurrency:
+      group: mcp-data
+      cancel-in-progress: false
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: zhengjiaqiao/sophia
+      TAG: mcp-data
+      COS_BUCKET: ${{ vars.COS_BUCKET }}
+      COS_REGION: ${{ vars.COS_REGION }}
+      COSCLI_VERSION: v1.0.9
+      COSCLI_SHA256: a07de5ba2800147a700ed29036b0c76a4229088cee68e1682d0eae19b638a915
+    steps:
+      - name: 签名私钥与 COS 的密钥、桶名都已配好
+        env:
+          SIGNING_KEY: ${{ secrets.MCP_DATA_SIGNING_KEY }}
+          COS_SECRET_ID: ${{ secrets.COS_SECRET_ID }}
+          COS_SECRET_KEY: ${{ secrets.COS_SECRET_KEY }}
+        run: |
+          bad=0
+          if [ -z "$SIGNING_KEY" ]; then
+            echo "::error::缺少 secret MCP_DATA_SIGNING_KEY（数据专用的签名私钥；客户端用 src-tauri/mcp-data.pub 验签）。"
+            bad=1
+          fi
+          for name in COS_SECRET_ID COS_SECRET_KEY; do
+            if [ -z "${!name}" ]; then echo "::error::缺少 secret ${name}。"; bad=1; fi
+          done
+          for name in COS_BUCKET COS_REGION; do
+            if [ -z "${!name}" ]; then echo "::error::缺少 variable ${name}。"; bad=1; fi
+          done
+          if [ "$bad" = 1 ]; then
+            echo "::error::数据签名私钥怎么生成见本文件开头；COS 的密钥与变量由向导 scripts/setup-cos.sh 写进 ${REPO}（「5. 腾讯云 COS」）。"
+            exit 1
+          fi
+
+      - uses: actions/checkout@v4
+      - name: 客户端验签的公钥已换上
+        run: |
+          if grep -q REPLACE-WITH-MCP-DATA-PUBLIC-KEY src-tauri/mcp-data.pub; then
+            echo "::error::src-tauri/mcp-data.pub 还是占位值：换成与 MCP_DATA_SIGNING_KEY 成对的公钥，否则客户端什么都验不过。"
+            exit 1
+          fi
+
+      - uses: dtolnay/rust-toolchain@1.98.0
+      - uses: swatinem/rust-cache@v2
+        with:
+          key: mcp-board
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      # 只为 tauri signer：装 package.json 里钉好的 @tauri-apps/cli，不跑装包脚本
+      - run: npm ci --ignore-scripts
+
+      - name: Release mcp-data 在（没有就建一个预发布）
+        run: |
+          if ! gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+            gh release create "$TAG" --repo "$REPO" --prerelease --title "MCP data" \
+              --notes "MCP 发现的每日数据（.github/workflows/mcp-board.yml 自动更新，不是应用版本）。数据来自 GitHub MCP Registry 与 Official MCP Registry。"
+          fi
+
+      - name: 取上一次的存档与官方索引
+        run: |
+          mkdir -p prev raw out
+          # 只有「Release 上还没有这类文件」（头一回）不算错。取清单、下载出错都让这一步失败：
+          # 吞掉的话网络一抖，当天快照就没了近一周、索引退成全量，还照常签名发布
+          names=$(gh release view "$TAG" --repo "$REPO" --json assets -q '.assets[].name')
+          patterns=()
+          if grep -qx 'mcp-index.json.zst' <<<"$names"; then patterns+=(-p 'mcp-index.json.zst'); fi
+          if grep -qE '^mcp-stars-.*[.]json$' <<<"$names"; then patterns+=(-p 'mcp-stars-*.json'); fi
+          if [ ${#patterns[@]} -gt 0 ]; then
+            gh release download "$TAG" --repo "$REPO" -D prev "${patterns[@]}"
+          else
+            echo "Release 上还没有存档与索引：头一回，官方索引全量、快照不带近一周"
+          fi
+          ls -l prev
+
+      - run: cargo build --release -p sophia-core --bin mcp-board
+
+      - name: 取两份目录的原文
+        env:
+          FULL: ${{ inputs.full }}
+        run: |
+          node scripts/mcp-board-fetch.mjs github raw/github.json
+          if [ "$FULL" = "true" ] || [ "$(date -u +%u)" = 7 ] || [ ! -f prev/mcp-index.json.zst ]; then
+            echo "官方 Registry：全量"
+            node scripts/mcp-board-fetch.mjs official raw/official.json
+            rm -f prev/mcp-index.json.zst
+          else
+            since=$(target/release/mcp-board since prev/mcp-index.json.zst)
+            echo "官方 Registry：从 ${since} 起的增量"
+            node scripts/mcp-board-fetch.mjs official raw/official.json --since "$since"
+          fi
+
+      - name: 生成榜单快照、官方索引与当天的存档
+        run: |
+          today=$(date -u +%F)
+          echo "TODAY=${today}" >> "$GITHUB_ENV"
+          target/release/mcp-board board --github raw/github.json --stars-dir prev --today "$today" --out out
+          previous=()
+          if [ -f prev/mcp-index.json.zst ]; then previous=(--previous prev/mcp-index.json.zst); fi
+          target/release/mcp-board index --official raw/official.json "${previous[@]}" --out out
+          zstd -19 -q out/mcp-index.json -o out/mcp-index.json.zst
+          rm out/mcp-index.json
+          target/release/mcp-board inspect out/mcp-board.json --top 10
+          ls -l out
+
+      - name: 签名
+        env:
+          # tauri signer 只认这两个环境变量名；值是数据专用的那把，不是发版的
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.MCP_DATA_SIGNING_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.MCP_DATA_SIGNING_KEY_PASSWORD }}
+        run: |
+          for f in out/mcp-board.json out/mcp-index.json.zst; do
+            npx tauri signer sign "$f"
+            test -s "$f.sig"
+          done
+
+      # 数据在前、签名在后：客户端在两者之间取到的是旧签名，验不过就照用缓存，10 分钟后再试
+      - name: 发到 GitHub Release
+        run: |
+          gh release upload "$TAG" --repo "$REPO" --clobber \
+            out/mcp-board.json out/mcp-index.json.zst "out/mcp-stars-${TODAY}.json"
+          gh release upload "$TAG" --repo "$REPO" --clobber out/mcp-board.json.sig out/mcp-index.json.zst.sig
+          for name in $(target/release/mcp-board expired --stars-dir prev --today "$TODAY"); do
+            echo "删掉过期的存档 ${name}"
+            gh release delete-asset "$TAG" "$name" --repo "$REPO" --yes || true
+          done
+
+      - name: 装 coscli
+        run: |
+          curl -fsSL -o coscli \
+            "https://github.com/tencentyun/coscli/releases/download/${COSCLI_VERSION}/coscli-${COSCLI_VERSION}-linux-amd64"
+          echo "${COSCLI_SHA256}  coscli" | sha256sum -c -
+          chmod +x coscli
+
+      - name: 发到 COS 并核对
+        env:
+          COS_SECRET_ID: ${{ secrets.COS_SECRET_ID }}
+          COS_SECRET_KEY: ${{ secrets.COS_SECRET_KEY }}
+        run: |
+          put() {
+            ./coscli cp "$1" "cos://${COS_BUCKET}/mcp/$(basename "$1")" \
+              -i "$COS_SECRET_ID" -k "$COS_SECRET_KEY" -e "cos.${COS_REGION}.myqcloud.com" \
+              --meta "Cache-Control:no-cache"
+          }
+          for f in out/mcp-board.json out/mcp-index.json.zst out/mcp-board.json.sig out/mcp-index.json.zst.sig; do
+            put "$f"
+          done
+          base="https://${COS_BUCKET}.cos.${COS_REGION}.myqcloud.com/mcp"
+          curl -fsS --max-time 60 -o fetched.json "${base}/mcp-board.json"
+          cmp fetched.json out/mcp-board.json || { echo "::error::从公网取回的 ${base}/mcp-board.json 和刚传的不一样"; exit 1; }

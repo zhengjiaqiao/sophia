@@ -3,7 +3,7 @@
 /// - 默认从触发控件下方 `gap` 展开；只有下方放不下、上方放得下时才往上翻；
 ///   两边都放不下时选空间大的一侧，浮层内部滚动。
 /// - 最大高度取「朝向那一侧剩余的可用空间」与 `cap`（约 360）中较小的；「放得下」按这个上限比，
-///   内容再多也只要求放下 `cap` 那么高。装长列表的对话框浮层（选模型、启用模型）`cap` 480、给 `slide`：
+///   内容再多也只要求放下 `cap` 那么高。装长列表、锚在键上的对话框浮层 `cap` 480、给 `slide`：
 ///   朝向那一侧不够高时沿窗口往回挪到够高为止（可以盖住触发控件）。
 /// - 左右：左沿对齐触发控件；右边越界时改为右沿对齐触发控件；仍越界就贴着窗口边距。
 
@@ -26,8 +26,21 @@ export const LAYER_GAP = 6;
 /// 离窗口边缘至少留这么多
 export const LAYER_MARGIN = 16;
 export const LAYER_CAP = 360;
-/// 装长列表的对话框浮层（选模型、启用模型）的最高：标题、搜索、底栏钉住之后，中间还要露得出六七行（走查 2026-10-08）
+/// 装长列表、锚在键上的对话框浮层的最高（选模型浮层 2026-10-08 起改为窗口正中，见 `centerLayer`）
 export const LIST_LAYER_CAP = 480;
+
+/// 触发控件是否已整个滚出窗口（上沿到下沿、左沿到右沿都在可视区外）：浮层锚着的东西看不见了，才没有再留着的意义
+export function anchorOutOfView(
+  anchor: AnchorRect,
+  view: { width: number; height: number },
+): boolean {
+  return (
+    anchor.bottom <= 0 ||
+    anchor.top >= view.height ||
+    anchor.right <= 0 ||
+    anchor.left >= view.width
+  );
+}
 
 export function placeLayer(
   anchor: AnchorRect,
@@ -74,6 +87,23 @@ export function placeLayer(
   }
   left = Math.max(margin, Math.min(left, right - size.width));
   return { top, left, maxHeight, side };
+}
+
+/// 大浮层放在窗口正中（选模型浮层，同填短表单的弹窗 `FormDialog` 的放法）：最高＝窗口高减上下各 `margin`（24），
+/// 水平、垂直都居中；窗口比它窄时贴左边距。不看触发控件——它大、背后有遮罩，锚在键上会被窗口边挤矮（2026-10-08 真机）
+export function centerLayer(
+  size: { width: number; height: number },
+  viewport: { width: number; height: number },
+  margin = 24,
+): LayerPlacement {
+  const maxHeight = Math.max(0, viewport.height - 2 * margin);
+  const height = Math.min(size.height, maxHeight);
+  return {
+    top: Math.round((viewport.height - height) / 2),
+    left: Math.max(margin, Math.round((viewport.width - size.width) / 2)),
+    maxHeight,
+    side: "below",
+  };
 }
 
 // ===== 浮起的提示小窗（DESIGN「反馈的两种形态」「浮起小窗的位置」） =====

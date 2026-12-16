@@ -2,7 +2,14 @@ import { t } from "./i18n.ts";
 import { agentGateway, codexGateway, withAgentGateway } from "./types.ts";
 import type { AgentState } from "./shell/agentRegistry.ts";
 import type { GatewayState, UsageView } from "./types.ts";
-import { pickCounts, thirdPartyCount } from "./pickView.ts";
+import { listCounts, thirdPartyCount } from "./pickView.ts";
+
+/// 模型页各控件没做成的原因：后端那一句跟在主句后，技术原文（端口、系统报错、返回原文）进左端的「!」
+/// （spec 2026-10-08-models-rework 四：原文一律进 `!`，#344；灰面板见 `modelsFailure.tsx`）
+export interface Failure {
+  reason: string;
+  detail?: string;
+}
 
 /**
  * 页面上的一个**工具**（Codex、以后可能还有别的）。
@@ -57,7 +64,7 @@ export function contextLabel(tokens: number | null | undefined): string | null {
   return `${trim(kilo)}K`;
 }
 
-/// 一个第三方模型都没选时开关按下即出的那一句：选模型就在这一行上（`已选 N 个模型 ▾`）
+/// 一个第三方模型都没选时开关按下即出的那一句（只选了官方模型时按钮写着「已选 2 个模型」，所以说「第三方」，R5）
 export const enableNeedsModels = () => t("models.pick.needsModels");
 
 /**
@@ -176,18 +183,29 @@ export function gatewaySwitchText(
       };
 }
 
-/// 开关的提示框：先说拨下去的结果；`withFile` 时再说改的是哪个文件（Codex 页；托盘面板窄，只说结果）。
-/// 新手提示只说结果，机制留给悬停（DESIGN 2026-09-25 评审第二轮）
-export function gatewaySwitchTip(on: boolean, tool: ModelsTool = CODEX, withFile = true): string {
-  const result = on
-    ? withFile
-      ? t("models.switch.onTipFile", { tool: tool.name, path: tool.configPath })
-      : t("models.switch.onTip", { tool: tool.name })
-    : withFile
-      ? t("models.switch.offTipFile", { tool: tool.name, path: tool.configPath })
-      : t("models.switch.offTip", { tool: tool.name });
-  // 末尾再说一句「要开着」（spec 2026-10-05-keep-running R3）：网关跟着 Sophia，Sophia 退出就没了
-  return `${result}${t("models.switch.keepRunning")}`;
+/// 开关的提示框：一行拨下去的结果（关着时末尾说「需保持 Sophia 运行」，spec 2026-10-05-keep-running R3），
+/// 第二行（墨面上的次字）说改哪个文件的哪几项（`TipLines`）。`withFile` 为假时只有第一行（托盘面板窄）。
+/// 原句见 spec #239 第 13、14 条（#344）
+export interface SwitchTip {
+  main: string;
+  detail: string | null;
+}
+
+export function gatewaySwitchTip(
+  on: boolean,
+  tool: ModelsTool = CODEX,
+  withFile = true,
+): SwitchTip {
+  const vars = { tool: tool.name, path: tool.configPath };
+  return on
+    ? {
+        main: t("models.switch.onTip", vars),
+        detail: withFile ? t("models.switch.onTipDetail", vars) : null,
+      }
+    : {
+        main: t("models.switch.offTip", vars),
+        detail: withFile ? t("models.switch.offTipDetail", vars) : null,
+      };
 }
 
 export interface GatewaySwitchIo {
@@ -293,9 +311,15 @@ export function codexKeyKind(state: GatewayState, phase: RestartPhase): CodexKey
   return null;
 }
 
+/// 开关画成开着：Codex 设置指着路由，或用户开着、设置被别的程序改出了冲突（#445，关掉能拿掉 Sophia 写的其余内容）
+export function codexSwitchOn(state: GatewayState): boolean {
+  const codex = codexGateway(state);
+  return codex.enabled || codex.codex.overridden;
+}
+
 /// 开关按不动的原因（能按为 null）：开着时永远能关——停用不依赖密钥和模型还在不在。Codex 页与托盘同一句
 export function switchDisabledReason(state: GatewayState): string | null {
-  return codexGateway(state).enabled ? null : enableDisabledReason(state);
+  return codexSwitchOn(state) ? null : enableDisabledReason(state);
 }
 
 /// `启动 Codex` 的提示框：点击的结果，不打断任何东西，所以不确认。名字同 `codexAppName`
@@ -326,7 +350,7 @@ export function predictEnabled(state: GatewayState, enabled: boolean): GatewaySt
   const next = withAgentGateway(state, {
     ...codex,
     enabled,
-    codex: { ...codex.codex, wanted: enabled },
+    codex: { ...codex.codex, wanted: enabled, overridden: false },
   });
   // 关掉时：另一家还开着，路由留着（spec 2026-09-29 R8 R46：两家都关才停）
   const router = enabled
@@ -337,16 +361,14 @@ export function predictEnabled(state: GatewayState, enabled: boolean): GatewaySt
   return { ...next, router };
 }
 
-/// 模型页里 Codex 那一行的第二行（画板第 1 屏）：被 agents-manager 管着时 `由 agents-manager 管理`；
-/// 关着 `没接第三方模型`；开着按提供商计数 `官方 2 · Kimi 2 · DeepSeek 1`，一个第三方模型都没选时
-/// `还没选第三方模型`。注册表 `listRow.status` 读它；状态还没读回来是空串
+/// 模型页里 Codex 那一行的第二行（R5）：被 agents-manager 管着时 `由 agents-manager 管理`；否则按提供商计数
+/// `官方 2 · Kimi 2 · DeepSeek 1`（开着关着同一句，关着由行变淡；只选了官方也照写），一个都没选 `还没选模型`。
+/// 注册表 `listRow.status` 读它；状态还没读回来是空串
 export function codexListStatus(s: AgentState): string {
   if (s.gateway === null) return "";
   const codex = codexGateway(s.gateway);
   if (codex.codex.takeover !== null) return t("models.listRow.managed");
-  if (thirdPartyCount(codex.models) === 0) return t("models.row.noThirdParty");
-  if (!codex.enabled) return t("models.row.off");
-  return pickCounts(codex.models.picked) ?? t("models.row.none");
+  return listCounts(codex.models);
 }
 
 /// 行上 Codex 开关按不动的原因（选模型、接管都在这一行上，说法同托盘）。开着永远能关
@@ -360,7 +382,7 @@ export function showRouterTodo(state: GatewayState, healAttempted: boolean): boo
   return routerTodo(state, healAttempted, null) !== null;
 }
 
-/// 路由自动换端口的范围（core `PORT_RANGE`，spec 2026-10-03-gateway-in-app R4）：只用来写进那一句原因
+/// 路由自动换端口的范围（core `PORT_RANGE`，spec 2026-10-03-gateway-in-app R4）：只用来写进「!」里的原文
 export const PORT_FIRST = 47328;
 export const PORT_LAST = 47339;
 
@@ -368,6 +390,8 @@ export const PORT_LAST = 47339;
 export interface RouterTodo {
   message: string;
   reason: string | null;
+  /// 「!」里的原文：端口、系统报错（spec #239 第 12、17 条）；没有为 null
+  detail: string | null;
   label: string;
   busy: string;
 }
@@ -378,7 +402,7 @@ export interface RouterTodo {
 export function routerTodo(
   state: GatewayState,
   healAttempted: boolean,
-  failure: string | null,
+  failure: Failure | null,
 ): RouterTodo | null {
   const busy = t("models.todo.routerRestarting");
   switch (state.portNotice?.code) {
@@ -386,13 +410,16 @@ export function routerTodo(
       return {
         message: t("models.todo.anotherSophia"),
         reason: t("models.todo.anotherSophiaReason"),
+        detail: null,
         label: t("models.todo.retry"),
         busy,
       };
     case "ports_busy":
       return {
         message: t("models.todo.portsBusy"),
-        reason: t("models.todo.portsBusyReason", { from: PORT_FIRST, to: PORT_LAST }),
+        // 第一层只说结果，端口范围进「!」
+        reason: t("models.todo.portsBusyReason"),
+        detail: t("models.todo.portsBusyDetail", { from: PORT_FIRST, to: PORT_LAST }),
         label: t("models.todo.retry"),
         busy,
       };
@@ -400,7 +427,8 @@ export function routerTodo(
   if (!healAttempted || !routerUnavailable(state)) return null;
   return {
     message: t("models.todo.routerDown"),
-    reason: failure,
+    reason: failure?.reason ?? null,
+    detail: failure?.detail ?? null,
     label: t("models.todo.routerRestart"),
     busy,
   };

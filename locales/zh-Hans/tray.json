@@ -1,7 +1,18 @@
 {
   "tray.menu.open": "打开 Sophia",
   "tray.menu.quit": "退出",
-  "tray.closeHint.title": "Sophia 还在菜单栏里",
-  "tray.closeHint.message": "要退出，点菜单栏图标里的「退出」。退出后第三方模型会停用。",
-  "tray.closeHint.ok": "好"
+  "tray.usage.title": "用量",
+  "tray.usage.all": "查看全部用量",
+  "tray.usage.more": "还有 {count} 项 ›",
+  "tray.models.title": "第三方模型",
+  "tray.models.unreadable": "无法读取状态",
+  "tray.models.view": "查看",
+  "tray.models.viewName": "在 Sophia 中查看",
+  "tray.key.launch": "启动",
+  "tray.key.restart": "重启",
+  "tray.router.restartName": "重启第三方模型的连接",
+  "tray.key.restartName": "重启{app}",
+  "tray.connect.signIn": "登录",
+  "tray.connect.which": "会用浏览器里当前登录的 claude.ai 账号",
+  "tray.connect.whichLast": "会用浏览器里当前登录的 claude.ai 账号。上次登录的是{email}"
 }

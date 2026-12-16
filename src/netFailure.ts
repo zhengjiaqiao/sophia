@@ -17,6 +17,19 @@ export interface NetProblem {
 /// 更新的两个场景：检查与下载分开说
 export type UpdateScene = "checkUpdate" | "downloadUpdate";
 
+/// 装这一步（下载、验签之后把新版换上去）的失败：不是网络问题，后端按本机原因分（`app_update::install_failed`；
+/// #192、#224，issue #411）。分不出的照旧是「别的」
+export type InstallKind = "noPermission" | "diskFull";
+
+/// 更新失败的一类：网络四类，或装这一步的本机原因
+export type UpdateFailureKind = NetKind | InstallKind;
+
+/// 更新的一次失败：哪一类 + 原文
+export interface UpdateProblem {
+  kind: UpdateFailureKind;
+  detail: string;
+}
+
 /// 主句与出口。`retry`：留在 Sophia 里再试一次（`proxy` 时键上写「开着代理再试一次」，连不上时给）；
 /// 句后的「到官网下载 ↗」四类都有，不在这里
 export interface NetFailureText {
@@ -36,7 +49,7 @@ const KIND_OF_CODE = new Map<string, NetKind>([
 function parsed(error: unknown) {
   const text = error instanceof Error ? error.message : String(error);
   const { code, message, detail } = parseBackendError(text);
-  return { text, message, detail, kind: KIND_OF_CODE.get(code) ?? "other" };
+  return { text, message, detail, code, kind: KIND_OF_CODE.get(code) ?? "other" };
 }
 
 const UPDATE_KEY: Record<UpdateScene, Record<NetKind, MessageKey>> = {
@@ -54,6 +67,18 @@ const UPDATE_KEY: Record<UpdateScene, Record<NetKind, MessageKey>> = {
   },
 };
 
+/// 装这一步的两类：没权限（再试会再弹一次管理员授权）、磁盘满（腾出空间再试），都给「再试一次」
+const INSTALL_KEY: Record<InstallKind, MessageKey> = {
+  noPermission: "settings.update.installFailed.noPermission",
+  diskFull: "settings.update.installFailed.diskFull",
+};
+
+/// 命令错误前缀里的类名 → 装这一步的类（后端 `app_update::install_failed`）
+const INSTALL_OF_CODE = new Map<string, InstallKind>([
+  ["no_permission", "noPermission"],
+  ["disk_full", "diskFull"],
+]);
+
 /// 下载 skill 只分三类说；别的（仓库不在、太大）用后端那一句
 const SKILL_KEY: Record<Exclude<NetKind, "other">, MessageKey> = {
   unreachable: "common.net.download.unreachable",
@@ -62,8 +87,10 @@ const SKILL_KEY: Record<Exclude<NetKind, "other">, MessageKey> = {
 };
 
 /// 更新失败的主句与出口（画板第 7 屏的表）：连不上给「开着代理再试一次」，超时给「再试一次」，
-/// 限流与别的再试也没用、只给「到官网下载 ↗」
-export function netFailureText(scene: UpdateScene, kind: NetKind): NetFailureText {
+/// 限流与别的再试也没用、只给「到官网下载 ↗」；装这一步的没权限、磁盘满给「再试一次」
+export function netFailureText(scene: UpdateScene, kind: UpdateFailureKind): NetFailureText {
+  if (kind === "noPermission" || kind === "diskFull")
+    return { message: t(INSTALL_KEY[kind]), retry: "plain" };
   return {
     message: t(UPDATE_KEY[scene][kind]),
     retry: kind === "unreachable" ? "proxy" : kind === "timeout" ? "plain" : null,
@@ -79,6 +106,13 @@ export function retryLabel(retry: "plain" | "proxy"): string {
 export function netProblemOf(error: unknown): NetProblem {
   const { text, detail, kind } = parsed(error);
   return { kind, detail: detail ?? text };
+}
+
+/// 下载并安装更新时抛出来的值 → 一次失败：先认装这一步的类，其余同 `netProblemOf`
+export function updateProblemOf(error: unknown): UpdateProblem {
+  const { text, detail, code } = parsed(error);
+  const install = INSTALL_OF_CODE.get(code);
+  return install ? { kind: install, detail: detail ?? text } : netProblemOf(error);
 }
 
 /// 下载 skill 失败给界面的样子：网络三类换成场景主句、给「开着代理再试一次」；别的照后端那一句。`detail` 进「!」

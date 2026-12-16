@@ -28,7 +28,7 @@ pub use crate::router_host::{Occupant, StartError};
 pub use claude::{
     claude_routing_file, ClaudeAgentView, DesktopView, ProfileModel, MIN_DESKTOP_VERSION,
 };
-pub use lifecycle::{AttachReport, FamilyError, PortNotice, QuitPreview, QuitStep};
+pub use lifecycle::{AttachReport, FamilyError, FamilyStep, PortNotice, QuitPreview, QuitStep};
 pub use picks::ProbeTarget;
 pub use workbuddy::{workbuddy_routing_file, WorkBuddyAgentView};
 
@@ -105,6 +105,14 @@ impl fmt::Display for AppError {
 
 impl std::error::Error for AppError {}
 
+/// 读不出一家提供商的密钥（文件没有读取权限、格式损坏等）：`reason` 是说得出的人话原因（当前语言），
+/// 分不出的为 None，一句话里只写主句；`detail` 是系统原文（未去隐私），不进一句话，由调用方去隐私后放进 `AppError::detail`
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct KeyReadError {
+    pub reason: Option<String>,
+    pub detail: Option<String>,
+}
+
 type Op<A, R> = Box<dyn Fn(A) -> R + Send + Sync>;
 type Get<R> = Box<dyn Fn() -> R + Send + Sync>;
 /// 参数按引用传入的操作
@@ -138,8 +146,8 @@ pub struct Deps {
     /// 运行 `codex debug models --bundled`
     pub bundled: Get<io::Result<Vec<u8>>>,
     /// 按提供商 id 读密钥（密钥文件 `secrets.json` 的 `providers.global`，所有 agent 共用）：没有为 `Ok(None)`；
-    /// 读不出（文件权限、格式损坏）为 `Err(原因)`，原因是当前语言的一句话
-    pub get_key: StrOp<Result<Option<String>, String>>,
+    /// 读不出（文件权限、格式损坏）为 `Err(KeyReadError)`：说得出的原因是当前语言的一句话，原文另带
+    pub get_key: StrOp<Result<Option<String>, KeyReadError>>,
     /// 按提供商 id 写密钥（接管 agents-manager 时）
     pub set_key: KeyWrite,
     /// 全局模型提供商名单与各 agent 的「已选」（settings.json 的 `modelProviders`）
@@ -245,6 +253,9 @@ pub struct CodexAgentView {
     /// 用户开着 Codex 的第三方模型（模型页开关的选择）。`AgentGatewayView.enabled` 是 Codex 设置现在
     /// 指着路由；两者不同只在打开 Sophia 时没接上（见 `GatewayState.port_notice`）
     pub wanted: bool,
+    /// 用户开着，Codex 设置却被别的程序改出了冲突（如改了本功能写的 `openai_base_url`，#445）：
+    /// `AgentGatewayView.enabled` 为假，开关仍画开、能关，原因在 `conflict`
+    pub overridden: bool,
     pub needs_restart: bool,
     pub app: CodexView,
     pub takeover: Option<TakeoverOffer>,
@@ -309,6 +320,91 @@ fn fingerprint(bytes: &[u8]) -> String {
 
 fn internal(e: impl fmt::Display) -> AppError {
     AppError::new("internal", e.to_string())
+}
+
+/// 外部命令 / 系统调用没成（退出、打开应用）：主句是 `sentence`，系统原文去隐私后进详情，不当原因说
+fn system_failed(sentence: String, raw: &io::Error) -> AppError {
+    internal(sentence).with_detail(sophia_core::redact::redact(&raw.to_string()))
+}
+
+/// 打开应用没成：等不到它在运行（`TimedOut`）的那一句是我们自己定的，原样作一句；别的是系统的话，主句是 `sentence()`，原文进详情
+fn open_failed(raw: &io::Error, sentence: impl FnOnce() -> String) -> AppError {
+    if raw.kind() == io::ErrorKind::TimedOut {
+        internal(raw)
+    } else {
+        system_failed(sentence(), raw)
+    }
+}
+
+/// 两件事都没成时合并详情：前一个错误已有的原文在前，系统原文（去隐私）接在后面
+fn merged_detail(first: Option<&str>, raw: &io::Error) -> String {
+    let raw = sophia_core::redact::redact(&raw.to_string());
+    match first {
+        Some(first) => format!("{first}\n{raw}"),
+        None => raw,
+    }
+}
+
+/// 「写入 {path} 失败」一句：说得出原因的带「 · 原因」
+fn file_write_sentence(path: &Path, reason: Option<String>) -> String {
+    match reason {
+        Some(reason) => sophia_core::t!(
+            "models.app.fileWriteFailedReason",
+            path = path.display(),
+            reason = reason
+        ),
+        None => sophia_core::t!("models.app.fileWriteFailed", path = path.display()),
+    }
+}
+
+/// 读写文件没成：`reason` 是说得出的人话原因（磁盘满、没权限、只读），一句话由 `sentence(reason)` 定；
+/// 分不出原因时 `reason` 为 None，只有主句，系统原文去隐私后进详情，不当原因说
+fn write_failed(
+    reason: Option<String>,
+    raw: &io::Error,
+    sentence: impl FnOnce(Option<String>) -> String,
+) -> AppError {
+    let detail = reason
+        .is_none()
+        .then(|| sophia_core::redact::redact(&raw.to_string()));
+    let error = internal(sentence(reason));
+    match detail {
+        Some(detail) => error.with_detail(detail),
+        None => error,
+    }
+}
+
+/// 建 Sophia 自己的文件（路由清单）所在的文件夹没成：主句「写入 {path} 失败」，说得出原因的带「 · 原因」，
+/// 分不出的系统原文进详情
+fn folder_failed(path: &Path, raw: &io::Error) -> AppError {
+    write_failed(atomicfile::write_failure_reason(path, raw), raw, |reason| {
+        file_write_sentence(path, reason)
+    })
+}
+
+/// 读 Sophia 自己的设置（settings.json 里的各家设置、全局名单）没成：core 说好的一句（`Said`，如新版本写的设置）原样作主句；
+/// 别的主句是「Sophia 的数据读取失败」，系统原文去隐私后进详情
+fn data_unread(raw: io::Error) -> AppError {
+    match sophia_core::i18n::Said::of(&raw) {
+        Some(text) => AppError::new("invalid", text),
+        None => system_failed(sophia_core::t!("common.data.readFailed"), &raw),
+    }
+}
+
+/// 写 Sophia 自己的设置没成：`Said` 原样作主句；说得出原因的（没权限、磁盘满、只读）带「 · 原因」，
+/// 分不出的只有主句，系统原文进详情（`write_failed`）
+fn data_unsaved_at(settings_file: &Path, raw: io::Error) -> AppError {
+    if let Some(text) = sophia_core::i18n::Said::of(&raw) {
+        return AppError::new("invalid", text);
+    }
+    write_failed(
+        atomicfile::write_failure_reason(settings_file, &raw),
+        &raw,
+        |reason| match reason {
+            Some(reason) => sophia_core::t!("common.data.saveFailedReason", reason = reason),
+            None => sophia_core::t!("common.data.saveFailed"),
+        },
+    )
 }
 
 /// 路由没就绪时，告诉用户哪一家的配置没动
@@ -429,11 +525,16 @@ impl App {
     }
 
     fn load(&self) -> Result<GatewaySettings, AppError> {
-        (self.deps.load_settings)().map_err(internal)
+        (self.deps.load_settings)().map_err(data_unread)
     }
 
     fn save(&self, settings: &GatewaySettings) -> Result<(), AppError> {
-        (self.deps.save_settings)(settings).map_err(internal)
+        (self.deps.save_settings)(settings).map_err(|e| self.data_unsaved(e))
+    }
+
+    /// 写 settings.json 没成（各家设置、全局名单共用这一份文件）
+    pub(super) fn data_unsaved(&self, raw: io::Error) -> AppError {
+        data_unsaved_at(&self.deps.data_dir.join("settings.json"), raw)
     }
 
     fn read_config(&self) -> Result<ConfigSnapshot, AppError> {
@@ -460,35 +561,37 @@ impl App {
             &self.config_path(),
             &snapshot.state,
             text.as_bytes(),
-            |error| sophia_core::t!("models.app.configWriteFailed", error = error),
+            |reason| match reason {
+                Some(reason) => {
+                    sophia_core::t!("models.app.configWriteFailedReason", reason = reason)
+                }
+                None => sophia_core::t!("models.app.configWriteFailed"),
+            },
             || sophia_core::t!("models.app.configChanged"),
         )
     }
 
     /// 改用户的文件（Codex 设置、WorkBuddy 的 models.json）：`state` 是算新内容时读到的那一份。在的先备份，再原子替换。
-    /// 写前写后发现被别的程序改过 → `changed`（`changed()` 那一句，什么都没动）；别的没写成 → `internal`（`failed(原因)`）
+    /// 写前写后发现被别的程序改过 → `changed`（`changed()` 那一句，什么都没动）；别的没写成 → `internal`
+    /// （`failed(说得出的原因)` 那一句：磁盘满、没权限、只读有原因；分不出原因的 `failed(None)` 只有主句，系统原文进详情）
     pub(super) fn replace_user_file(
         &self,
         path: &Path,
         state: &FileState,
         bytes: &[u8],
-        failed: impl Fn(String) -> String,
+        failed: impl Fn(Option<String>) -> String,
         changed: impl FnOnce() -> String,
     ) -> Result<(), AppError> {
         if let FileState::Present(existing) = state {
             atomicfile::backup(path, existing, BACKUP_SUFFIX, &self.backups_dir()).map_err(
-                |e| {
-                    internal(failed(
-                        atomicfile::backup_failure_text(path, &e).unwrap_or_else(|| e.to_string()),
-                    ))
-                },
+                |e| write_failed(atomicfile::backup_failure_text(path, &e), &e, &failed),
             )?;
         }
         atomicfile::atomic_write(path, bytes, state).map_err(|e| {
             if atomicfile::write_failure(&e) == atomicfile::WriteFailure::Changed {
                 AppError::new("changed", changed())
             } else {
-                internal(failed(atomicfile::write_error_text(path, &e)))
+                write_failed(atomicfile::write_failure_reason(path, &e), &e, &failed)
             }
         })
     }
@@ -684,8 +787,8 @@ impl App {
     /// 按「已选」写 Codex 目录下的合并目录与路由清单；返回此刻写进去的第三方模型
     fn write_catalogs(&self, settings: &mut GatewaySettings) -> Result<Vec<Published>, AppError> {
         let before = std::fs::read(self.catalog_path()).ok();
-        let native =
-            catalog::load_native(&self.deps.codex_home, || self.bundled()).map_err(internal)?;
+        let native = catalog::load_native(&self.deps.codex_home, || self.bundled())
+            .map_err(|e| internal(&e).with_detail(sophia_core::redact::redact(&e.detail())))?;
         let (order, models) = self.codex_order(&native.models)?;
         for published in &models {
             if !settings.published_slugs.contains(&published.slug) {
@@ -732,11 +835,9 @@ impl App {
             return Ok(());
         }
         atomicfile::atomic_write(path, bytes, &state).map_err(|e| {
-            internal(sophia_core::t!(
-                "models.app.fileWriteFailed",
-                path = path.display(),
-                error = atomicfile::write_error_text(path, &e)
-            ))
+            write_failed(atomicfile::write_failure_reason(path, &e), &e, |reason| {
+                file_write_sentence(path, reason)
+            })
         })
     }
 
@@ -835,7 +936,7 @@ impl App {
         (self.deps.router_stop)();
         warnings.extend(self.remove_codex_files(&[]));
         warnings.push(error.to_string());
-        log::warn!("改回 Codex 设置时网关设置读不出，设置文件没动：{error}");
+        log::warn!("gateway settings unreadable while restoring Codex settings, settings file untouched: {error}");
         Ok(warnings)
     }
 
@@ -861,10 +962,7 @@ impl App {
                 if e.kind() == io::ErrorKind::TimedOut {
                     AppError::new("desktop_busy", codex_desktop::busy_message(&app))
                 } else {
-                    AppError::new(
-                        "internal",
-                        sophia_core::t!("models.desktop.quitFailed", app = app, error = e),
-                    )
+                    system_failed(sophia_core::t!("models.desktop.quitFailed", app = app), &e)
                 }
             })?;
         }
@@ -873,29 +971,45 @@ impl App {
             return ended;
         }
         // 结束后台进程失败也照样把桌面应用打开：刚才是我们让它退出的，不能把它关着丢给用户
-        let opened = (self.deps.codex_app_open)().map_err(|e| {
+        let opened = (self.deps.codex_app_open)();
+        let open_error = |e: &io::Error| {
             if e.kind() == io::ErrorKind::TimedOut {
-                AppError::new("internal", codex_desktop::open_timeout_message(&app))
+                internal(codex_desktop::open_timeout_message(&app))
             } else {
-                // 失败时原样转述 `open` 的话，不编
-                AppError::new("internal", e.to_string())
+                system_failed(sophia_core::t!("models.desktop.openFailed", app = app), e)
             }
-        });
+        };
         match (ended, opened) {
             (Ok(report), Ok(())) => Ok(RestartReport {
                 reopened: true,
                 ..report
             }),
-            (Ok(_), Err(error)) | (Err(error), Ok(())) => Err(error),
-            (Err(error), Err(open)) => Err(AppError::new(
-                error.code,
-                sophia_core::t!(
-                    "models.desktop.alsoNotReopened",
-                    reason = error.message,
-                    app = app,
-                    error = open.message
-                ),
-            )),
+            (Ok(_), Err(e)) => Err(open_error(&e)),
+            (Err(error), Ok(())) => Err(error),
+            (Err(error), Err(e)) => {
+                // 等不到它在运行（我们定好的一句，没有系统原文）：那一句接在后面；否则只说没能重新打开，原文进详情
+                let timed_out = e.kind() == io::ErrorKind::TimedOut;
+                let message = if timed_out {
+                    sophia_core::t!(
+                        "models.desktop.alsoNotReopenedBecause",
+                        reason = error.message,
+                        app = app,
+                        because = open_error(&e).message
+                    )
+                } else {
+                    sophia_core::t!(
+                        "models.desktop.alsoNotReopened",
+                        reason = error.message,
+                        app = app
+                    )
+                };
+                let combined = AppError::new(error.code, message);
+                Err(if timed_out {
+                    combined.with_detail(error.detail.unwrap_or_default())
+                } else {
+                    combined.with_detail(merged_detail(error.detail.as_deref(), &e))
+                })
+            }
         }
     }
 
@@ -943,9 +1057,12 @@ impl App {
 
     /// 打开 Codex 桌面应用。只发出打开请求、不等它起来——界面自己轮询 `codex.running`，
     /// 刚起来的 Codex 读的就是现在的设置。不读写 `~/.codex/config.toml`，所以不取 `self.lock`。
-    /// 失败时原样转述系统的话，不编
+    /// 失败时一句话只说启动失败，系统的话去隐私后进详情
     pub fn launch_codex(&self) -> Result<(), AppError> {
-        (self.deps.launch_codex)().map_err(|e| AppError::new("internal", e.to_string()))
+        (self.deps.launch_codex)().map_err(|e| {
+            let app = self.codex_app_display_name();
+            system_failed(sophia_core::t!("models.desktop.openFailed", app = app), &e)
+        })
     }
 
     /// 接管 agents-manager 的现有配置：地址、模型、显示名、密钥、启用前默认模型原样带过来
@@ -970,7 +1087,7 @@ impl App {
 
         let mut settings = self.load()?;
         // 对方只有一家网关：带进全局名单（同一地址的那一家重复接管时换掉它的模型列表；用户自己加的
-        // 即使同名、只要地址不同就绝不覆盖——另起一家），勾着的启用并选进 Codex
+        // 即使同名、只要地址不同就绝不覆盖——另起一家），勾着的选进 Codex
         let base_url = clean_base_url(&old.base_url)?;
         let before = self.load_models()?;
         let brought: Vec<(Model, bool)> = old
@@ -983,7 +1100,10 @@ impl App {
                         display_name: Some(m.display_name.trim().to_owned())
                             .filter(|n| !n.is_empty()),
                         context_window: m.context_window,
-                        vision: m.vision,
+                        // agents-manager 的 `vision` 是没勾就 false，说明不了「只收文字」
+                        text_only: false,
+                        // 同理：agents-manager 没有「支持思考强度」的记录
+                        reasoning: false,
                         manual: false,
                     },
                     m.selected,
@@ -1219,6 +1339,7 @@ impl App {
             ..Default::default()
         };
         let mut codex_points = false;
+        let mut codex_conflicted = false;
 
         match self.read_config() {
             Ok(snapshot) => {
@@ -1238,6 +1359,7 @@ impl App {
                             if let Some(written) = inspection.mode {
                                 extra.mode = written;
                             }
+                            codex_conflicted = inspection.conflict.is_some();
                             codex.conflict = inspection.conflict.unwrap_or_default();
                         }
                         Err(e) => {
@@ -1319,12 +1441,10 @@ impl App {
             });
         }
         extra.wanted = settings.enabled.unwrap_or(codex_points);
+        extra.overridden = extra.wanted && codex_conflicted;
         codex.installed = !extra.app.version.is_empty();
         // 官方模型此刻用不用得了：按登录状态（没登录时接法是独立服务商，官方模型发不出去）
-        let signed_in = self
-            .read_config()
-            .map(|snapshot| self.decide_mode(&snapshot.text).0.is_builtin())
-            .unwrap_or(true);
+        let signed_in = self.codex_signed_in();
         // 没装 Codex 时模型页不列这一行：不去读官方目录（缓存不在时要起一个进程）
         if codex.installed {
             codex.models = self.models_view(Agent::Codex, signed_in);

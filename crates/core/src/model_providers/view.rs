@@ -1,6 +1,6 @@
-//! 提供商页要的样子（命令 `providers_list` 返回它）：每家一行，带密钥状态、已启用 / 总数、谁在用。纯函数。
-use super::defaults::DefaultRule;
-use super::{agents_using, agents_using_model, EnabledBy, ModelProviders, ModelRef};
+//! 提供商页要的样子（命令 `providers_list` 返回它）：每家一行，带名称、地址、获取到几个模型、拿不到列表的原因、
+//! 密钥状态、谁在用。纯函数。
+use super::{agents_using, ModelProviders, ModelRef};
 use crate::keystore::KeyStoreError;
 use serde::Serialize;
 
@@ -13,21 +13,6 @@ pub enum KeyState {
     Unreadable,
 }
 
-/// 「启用模型」浮层里的一行
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ModelRow {
-    pub id: String,
-    pub display_name: Option<String>,
-    pub context_window: Option<u32>,
-    /// 用户手填的
-    pub manual: bool,
-    /// 已启用时谁启用的；没启用为 None
-    pub enabled_by: Option<EnabledBy>,
-    /// 选了这个模型的 agent（取消启用前的确认据它点名）
-    pub agents: Vec<String>,
-}
-
 /// 提供商页的一行
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -38,15 +23,12 @@ pub struct ProviderRow {
     pub protocol: String,
     pub preset: Option<String>,
     pub key: KeyState,
-    /// 读不出密钥时的原因（当前语言）
+    /// 读不出密钥时的一句话（当前语言；说得出原因时带「 · 原因」，分不出只有主句）
     pub key_problem: Option<String>,
-    pub models: Vec<ModelRow>,
-    /// 已启用几个
-    pub enabled: usize,
-    /// 列表里的对话模型共几个（手填的也算）
+    /// 读不出密钥且分不出原因时的系统原文（已去隐私），界面放进「!」悬浮卡
+    pub key_problem_detail: Option<String>,
+    /// 获取到的对话模型共几个（手填的也算）
     pub total: usize,
-    /// 还停在添加时的默认启用上：用了哪条规则（用户改过就是 None）
-    pub default_rule: Option<DefaultRule>,
     /// 选了这一家模型的 agent（「N 个 agent」与删除确认点名用），按 `picks` 的顺序
     pub agents: Vec<String>,
     /// 上次拉模型失败的原因（当前语言）；没失败为 None
@@ -65,10 +47,14 @@ pub fn rows(
     list.providers
         .iter()
         .map(|p| {
-            let (key, key_problem) = match key(&p.id) {
-                Ok(Some(_)) => (KeyState::Set, None),
-                Ok(None) => (KeyState::Missing, None),
-                Err(e) => (KeyState::Unreadable, Some(e.to_string())),
+            let (key, key_problem, key_problem_detail) = match key(&p.id) {
+                Ok(Some(_)) => (KeyState::Set, None, None),
+                Ok(None) => (KeyState::Missing, None, None),
+                Err(e) => (
+                    KeyState::Unreadable,
+                    Some(e.to_string()),
+                    e.detail().map(crate::redact::redact),
+                ),
             };
             ProviderRow {
                 id: p.id.clone(),
@@ -78,30 +64,8 @@ pub fn rows(
                 preset: p.preset.clone(),
                 key,
                 key_problem,
-                models: p
-                    .models
-                    .iter()
-                    .map(|m| ModelRow {
-                        id: m.model.id.clone(),
-                        display_name: m.model.display_name.clone(),
-                        context_window: m.model.context_window,
-                        manual: m.model.manual,
-                        enabled_by: m.enabled.map(|e| e.by),
-                        agents: agents_using_model(
-                            &ModelRef {
-                                provider: p.id.clone(),
-                                model: m.model.id.clone(),
-                            },
-                            picks.iter().copied(),
-                        )
-                        .into_iter()
-                        .map(str::to_owned)
-                        .collect(),
-                    })
-                    .collect(),
-                enabled: p.enabled_count(),
+                key_problem_detail,
                 total: p.models.len(),
-                default_rule: p.default_rule,
                 agents: agents_using(&p.id, picks.iter().copied())
                     .into_iter()
                     .map(str::to_owned)
@@ -131,7 +95,6 @@ mod tests {
                 name: name.into(),
                 base_url: url.into(),
                 protocol: "chat".into(),
-                recommended: vec!["k1".into()],
                 fetched: fetched.into_iter().map(Model::from).collect(),
                 ..NewProvider::default()
             })
@@ -140,9 +103,9 @@ mod tests {
         list
     }
 
-    /// 已启用 / 总数、默认规则、密钥三种状态、谁在用
+    /// 获取到几个模型、密钥三种状态、谁在用
     #[test]
-    fn rows_count_enabled_models_and_name_the_agents_using_them() {
+    fn rows_count_fetched_models_and_name_the_agents_using_them() {
         let list = list();
         let kimi = list.providers[0].id.clone();
         let refs = vec![ModelRef {
@@ -164,18 +127,11 @@ mod tests {
         );
         assert_eq!(rows.len(), 2);
         let k = &rows[0];
-        assert_eq!((k.enabled, k.total), (1, 3));
-        assert_eq!(k.default_rule, Some(DefaultRule::Recommended));
+        assert_eq!(k.total, 3);
         assert_eq!(k.key, KeyState::Set);
         assert_eq!(k.agents, ["codex"]);
-        assert_eq!(k.models[0].enabled_by, Some(EnabledBy::Default));
-        assert_eq!(k.models[1].enabled_by, None);
-        assert_eq!(k.models[0].agents, ["codex"]);
-        assert!(k.models[1].agents.is_empty());
         let r = &rows[1];
-        // 推荐里没有它的模型：按数量全开
-        assert_eq!((r.enabled, r.total), (1, 1));
-        assert_eq!(r.default_rule, Some(DefaultRule::All));
+        assert_eq!(r.total, 1);
         assert_eq!(r.key, KeyState::Unreadable);
         assert!(r.key_problem.is_some());
         assert!(r.agents.is_empty());

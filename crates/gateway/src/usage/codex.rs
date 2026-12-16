@@ -11,7 +11,7 @@
 //! 拿到 `id:2` 的结果，跟「一条条等着发」没有区别。`run_probe` 本来就不提前关 stdin，
 //! 不需要改它。
 
-use super::probe::{run_probe, ProbeSpec};
+use super::probe::{run_probe, ProbeSpec, GRACEFUL_EXIT_WAIT};
 use super::{codex_executables, codex_probe_dir, codex_signed_in, ensure_empty_probe_dir};
 use super::{Account, FetchError};
 use serde_json::Value;
@@ -106,6 +106,10 @@ pub(crate) async fn fetch_app_server_with(
         None => Vec::new(),
     };
 
+    let log_label = format!(
+        "codex for fetch (at {})",
+        super::home_relative(&program, &crate::runtime::home())
+    );
     let spec = ProbeSpec {
         program,
         args: probe_args(),
@@ -118,6 +122,8 @@ pub(crate) async fn fetch_app_server_with(
         extra_env,
         parent_env,
         timeout,
+        exit_grace: GRACEFUL_EXIT_WAIT,
+        log_label,
         until: Box::new(is_rate_limits_response),
     };
 
@@ -343,7 +349,10 @@ mod tests {
                 err,
                 FetchError::Failed(ParseFailure::AuthRequired)
             ));
-            assert_eq!(err.reason("Codex"), "需要重新登录 Codex");
+            assert_eq!(
+                err.reason("Codex"),
+                "Codex 的登录过期了：在终端里运行 codex login 重新登录"
+            );
         });
     }
 

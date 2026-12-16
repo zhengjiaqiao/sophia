@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { differingFields, mcpDomains, mcpGroupOf } from "../src/mcpView.ts";
+import { mcpDomains, mcpGroupOf } from "../src/mcpView.ts";
 import type { McpCell, McpEntry, McpLocation, McpOverview } from "../src/types.ts";
 
 const loc = (id: string, domain = "global"): McpLocation => ({
@@ -45,16 +45,9 @@ const overview = (): McpOverview => ({
   ],
 });
 
-test("differingFields：只认得出 url；有一处说不清就不报字段（调用方写「配置不一样」）", () => {
+test("mcpGroupOf：行的原件是第一份定义所在的位置", () => {
   const page = mcpDomains(overview())[0];
-  const ids = new Set(page.targets.map((t) => t.id));
   const notion = page.rows.find((r) => r.name === "notion");
   assert.ok(notion);
-  assert.deepEqual(differingFields(notion, ids), ["url"]);
-  const vague = {
-    name: "n",
-    entries: [entry("cc", "n", [cell("cline", "conflict", "同名配置不同", "configDiffers")])],
-  };
-  assert.deepEqual(differingFields(vague, ids), []);
   assert.equal(mcpGroupOf(notion), "cc");
 });

@@ -17,6 +17,7 @@ export type {
 export {
   Tooltip,
   ReasonTip,
+  TipLines,
   TruncTip,
   isClipped,
   TIP_DELAY_MS,
@@ -27,15 +28,45 @@ export {
 } from "./Tooltip.tsx";
 export type { TipEvent, TipFit, TipState, TooltipProps } from "./Tooltip.tsx";
 
-export { Toast, ToastCount, TOAST_DWELL_MS, CELL_TOAST_DWELL_MS } from "./Toast.tsx";
-export type { ToastAction, ToastAgent, ToastBusyProps, ToastKind, ToastProps } from "./Toast.tsx";
+export {
+  Toast,
+  ToastCount,
+  TOAST_DWELL_MS,
+  CELL_TOAST_DWELL_MS,
+  setHoldActionToasts,
+} from "./Toast.tsx";
+export type {
+  ToastAction,
+  ToastAgent,
+  ToastBusyProps,
+  ToastKind,
+  ToastLease,
+  ToastProps,
+} from "./Toast.tsx";
 export { CornerToast, FloatingToast, ToastHost, ToastStack } from "./FloatingToast.tsx";
 export type { FloatingToastProps, ToastPlacement } from "./FloatingToast.tsx";
 
-export { NoticePanel, hintStackOf, useHintStack } from "./NoticePanel.tsx";
-export type { NoticePanelAction, NoticePanelProps, NoticeScope } from "./NoticePanel.tsx";
+export {
+  NoticePanel,
+  NoticeQueueLive,
+  NoticeQueueMore,
+  noticeQueueOrder,
+  useNoticeQueue,
+} from "./NoticePanel.tsx";
+export type {
+  NoticePanelAction,
+  NoticePanelProps,
+  NoticeQueue,
+  NoticeScope,
+  NoticeSlot,
+  NoticeSwap,
+  NoticeTier,
+  QueuedNotice,
+} from "./NoticePanel.tsx";
 
 export { Details } from "./Details.tsx";
+export { HintMark } from "./HintMark.tsx";
+export type { HintMarkProps } from "./HintMark.tsx";
 export { Coach, placeCoach } from "./Coach.tsx";
 export type { CoachProps } from "./Coach.tsx";
 export { HoverCard } from "./HoverCard.tsx";
@@ -58,7 +89,7 @@ export type { RefreshSpinProps } from "./RefreshSpin.tsx";
 export { BusySlot, BusyToast } from "./BusySlot.tsx";
 export { UpdateKey } from "./UpdateKey.tsx";
 export type { UpdateKeyPhase, UpdateKeyProps } from "./UpdateKey.tsx";
-export type { BusyMode, BusySlotProps } from "./BusySlot.tsx";
+export type { BusyMode, BusySlotProps, FallbackFocus } from "./BusySlot.tsx";
 
 // ---- 选择 ----
 export { Switch, Checkbox, Indicator } from "./Switch.tsx";
@@ -69,8 +100,10 @@ export { Tabs } from "./Tabs.tsx";
 export type { TabItem, TabsProps } from "./Tabs.tsx";
 export { Chip } from "./Chip.tsx";
 export type { ChipProps } from "./Chip.tsx";
+export { MenuChip, SlotChip } from "./SlotChip.tsx";
+export type { MenuChipProps, SlotChipProps } from "./SlotChip.tsx";
 export { ModelChip } from "./ModelChip.tsx";
-export type { ModelChipProps } from "./ModelChip.tsx";
+export type { ModelChipProps, ModelChipTone } from "./ModelChip.tsx";
 export { Menu, MenuItem, MenuSeparator } from "./Menu.tsx";
 export type { MenuItemKind, MenuItemProps, MenuProps } from "./Menu.tsx";
 
@@ -92,15 +125,18 @@ export type { ChipRowProps } from "./ChipRow.tsx";
 export { ListRow } from "./ListRow.tsx";
 export type { ListRowProps } from "./ListRow.tsx";
 export { Drawer, DrawerHandle } from "./Drawer.tsx";
+export { SentenceKey } from "./SentenceKey.tsx";
+export type { SentenceKeyProps } from "./SentenceKey.tsx";
 export { DiffTable } from "./DiffTable.tsx";
 export type { DiffTableProps, DiffTableRow } from "./DiffTable.tsx";
 export type { DrawerInset, DrawerProps, DrawerHandleProps } from "./Drawer.tsx";
-export { FloatingLayer } from "./FloatingLayer.tsx";
+export { FloatingLayer, Veil } from "./FloatingLayer.tsx";
 export { FadeViewport, useEdgeFades, edgeFades } from "./EdgeFade.tsx";
 export type { EdgeFade } from "./EdgeFade.tsx";
 export { Empty } from "./Empty.tsx";
 export type { EmptyAction, EmptyArt, EmptyProps } from "./Empty.tsx";
 export { Note } from "./Note.tsx";
+export { RiskNote } from "./RiskNote.tsx";
 export type { NoteProps } from "./Note.tsx";
 
 // ---- 状态记号 ----
@@ -110,13 +146,19 @@ export { StateDotButton } from "./StateDotButton.tsx";
 export type { StateDotButtonProps } from "./StateDotButton.tsx";
 export { Tag } from "./Tag.tsx";
 export type { TagProps } from "./Tag.tsx";
+export { UsageFace, FACE_LABEL } from "./UsageFace.tsx";
+export type { UsageFaceProps, UsageFaceSize } from "./UsageFace.tsx";
 
 // ---- 图标与排版原语 ----
 export {
+  IconAll,
   IconArrowLeft,
   IconRefresh,
   IconRefreshSpin,
-  IconAttention,
+  IconFolderGit,
+  IconKeyCommitted,
+  IconKeyLocal,
+  IconTriangleAlert,
   IconCannot,
   IconChevronDown,
   IconClose,
@@ -127,19 +169,30 @@ export {
   IconGrip,
   IconImage,
   IconLeave,
+  IconLock,
   IconPlus,
   IconSearch,
   IconSettings,
+  IconSort,
   IconSortArrow,
   IconTick,
   IconTrash,
   IconUpgrade,
+  // Lucide（2026-10-09 #397）
+  ColumnBadgeIcon,
+  IconBot,
+  IconFileCog,
+  IconFolderCog,
+  IconGauge,
+  IconMonitor,
+  IconMoon,
+  IconPlug,
+  IconSun,
+  IconZap,
 } from "./icons.tsx";
-export type { IconProps, MarkProps } from "./icons.tsx";
+export type { ColumnBadge, IconProps, MarkProps } from "./icons.tsx";
 export { AgentIcon, agentInitial, hasAgentIcon } from "./AgentIcon.tsx";
 export type { AgentIconProps } from "./AgentIcon.tsx";
-export { Cap, capRuns } from "./Cap.tsx";
-export type { CapProps, CapTone } from "./Cap.tsx";
 export { Mono } from "./Mono.tsx";
 export type { MonoProps } from "./Mono.tsx";
 

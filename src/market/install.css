@@ -1,5 +1,5 @@
 /* 安装类推入页（DESIGN「发现与安装 › 安装页」「从链接安装 · 粘贴 MCP 配置」，画板 06 07 09 10）：
-   页面头下 10 是来历一行、一句说明；其下一节一节（区块小标 + hairline + 内容），节间 24；贴底一行在推入页的贴底行里。
+   页面头下 10 是来历一行、一句说明；其下一节一节（节名 + 内容，节下不画线），节间 48；贴底一行在推入页的贴底行里。
    内容宽 776，左沿与页面头一条线。色值、间距、字号一律 var(--…)。 */
 
 /* ---- 滚动区：贴底行上面那一块自己滚，上下被裁掉时从 face 渐隐。
@@ -18,6 +18,9 @@
   padding: 0 var(--space-xs);
   overflow-x: hidden;
   overflow-y: auto;
+  /* 底部居中那一叠不挡最后一项：留出它的高度（App.css `.face__scroll` 同一做法） */
+  padding-bottom: var(--toast-stack-h, 0px);
+  transition: padding-bottom var(--dur-drawer) var(--ease-mech);
 }
 
 .install-scroll__inner {
@@ -27,16 +30,16 @@
   padding-bottom: var(--space-xl);
 }
 
-/* ---- 来历一行（页面头下 10）：来自 <作者> / 发布方 + 离开键 ---- */
+/* ---- 来历一行（页面头下 10）：来自 <作者> / 发布方 + 离开键；13 ink-faint（来历，#313 R1、R3）---- */
 .install-origin {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-xs);
   margin: 10px 0 0;
-  font-size: var(--size-caption);
+  font-size: var(--size-count);
   line-height: var(--leading-caption);
-  color: var(--ink-mute);
+  color: var(--ink-faint);
 }
 
 .install-origin__part {
@@ -50,24 +53,49 @@
   color: var(--ink-faint);
 }
 
-/* 一句说明 / 连接方式：13 ink-mute，来历下 6 */
+/* 一句说明 / 连接方式：14 ink-faint（说明，#313 R1），来历下 6 */
 .install-lede {
   margin: 6px 0 0;
   font-size: var(--size-caption);
   line-height: var(--leading-caption);
-  color: var(--ink-mute);
+  color: var(--ink-faint);
 }
 
-/* ---- 一节：区块小标 + hairline，节间 24，内容在线下 12 ---- */
+/* ---- 一节：节名（17 / 600，节下不画线），节间 48（同级的节一律 48，DESIGN「间距」）；
+   紧跟来历 / 说明的第一节离它们 24；节名到内容 24（同设置页） ---- */
 .install-block {
+  margin-top: var(--space-huge);
+}
+
+.install-origin + .install-block,
+.install-lede + .install-block {
   margin-top: var(--space-xl);
 }
 
-.install-block__body {
-  padding-top: var(--space-sm);
+/* 块名＝节名：section 17 / 600 ink，一页里唯一的粗字；名下不画线（#406，同设置页 `.settings-page__secname`）；
+   后面的计数 13 / 400 ink-faint，同区块小标的计数 */
+.install-block__name {
+  margin: 0;
+  font-family: var(--family-section);
+  font-size: var(--size-section);
+  font-weight: var(--weight-section);
+  line-height: 1.4;
+  color: var(--ink);
 }
 
-/* 生效范围胶囊下两行（#275，DESIGN「安装页」）：结果一句（13 ink）+ 落点路径（Mono 默认的等宽 12 ink-faint），
+.install-block__count {
+  margin-left: var(--space-xs);
+  font-family: var(--font-ui);
+  font-size: var(--size-count);
+  font-weight: var(--weight-count);
+  color: var(--ink-faint);
+}
+
+.install-block__body {
+  padding-top: var(--space-xl);
+}
+
+/* 生效范围胶囊下两行（#275，DESIGN「安装页」）：结果一句（13 ink）+ 落点路径（Mono 默认的等宽 13 ink-faint），
    路径常显、不收进悬停 */
 .install-landing {
   margin: var(--space-xs) 0 0;
@@ -97,7 +125,15 @@
   color: var(--ink);
 }
 
-/* 计划读不到（这个位置认不出之类）：一句 13 ink-mute，照样能按安装，由后端再判 */
+/* 风险提醒下一行的后果（有软链接指向落点时）：13 ink-mute，缩到红三角之后与字对齐 */
+.install-consequence {
+  margin: 2px 0 0 calc(14px + var(--space-xxs));
+  font-size: var(--size-caption);
+  line-height: var(--leading-caption);
+  color: var(--ink-mute);
+}
+
+/* 计划读不到（这个位置认不出之类）：一句 14 ink-mute，照样能按安装，由后端再判 */
 .install-error {
   margin: var(--space-xs) 0 0;
   font-size: var(--size-caption);
@@ -136,7 +172,7 @@
   margin: 0;
   font-size: var(--size-caption);
   line-height: var(--leading-caption);
-  color: var(--ink-mute);
+  color: var(--ink-faint);
 }
 
 .install-direct__list {
@@ -157,7 +193,7 @@
 }
 
 /* ---- 要填的：两列表单——左标签（说明；没有说明时是等宽的键名）+ 下一行 `必填 · 密钥` 与等宽键名；
-   右输入框 + 框下常显的说明（12 ink-mute）---- */
+   右输入框 + 框下常显的说明（13 ink-faint，同填短表单的弹窗）---- */
 .install-fields {
   display: flex;
   flex-direction: column;
@@ -197,19 +233,21 @@
   margin: var(--space-xxs) 0 0;
   font-size: var(--size-label);
   line-height: var(--leading-caption);
-  color: var(--ink-mute);
+  color: var(--ink-faint);
   overflow-wrap: anywhere;
 }
 
-/* 密钥提醒（S19）：「同时加进 .gitignore」（勾选行小档）。悬停带比文字左沿外扩 8：往左让出 8，框与上面的文字左沿对齐 */
+/* 密钥提醒（S19）：「不随仓库提交」（安装页、修改生效范围小档，「保留这份」默认档）。悬停带比文字左沿外扩 8：往左让出 8，框与上面的文字左沿对齐 */
 .install-keyhint {
   margin-top: var(--space-sm);
   margin-left: calc(-1 * var(--space-xs));
 }
 
-/* 目标文件已被跟踪：勾选的位置换成一句灰字（Note 13 ink-mute），与上面的字同一左沿 */
-.install-keyhint-note {
+/* 目标文件已被跟踪、又没有勾选时：勾选的位置单放一枚「!」说明记号键（#512）。带短词的键底比图形左沿外扩 3：
+   往左让出 3，小三角与上面的字同一左沿 */
+.install-keyhint-mark {
   margin-top: var(--space-sm);
+  margin-left: -3px;
 }
 
 .install-fields__note {
@@ -222,17 +260,24 @@
 /* ---- 勾选列表：自己滚，露 6 行半（被切掉的半行就是「下面还有」，不加渐隐；2026-10-05 产品负责人：
    「skill 选择的窗口可以稍微加高一些」，原 4 行半） ---- */
 .install-picklist {
+  display: grid;
+  /* 勾选框 ｜ 名字 ｜ 一句 ｜ 行尾动作 ｜（余下的宽，行的悬停带铺满）。名字一列取这张列表全部名字里最宽的
+     （各行是 subgrid，#502 取代定宽 200），夹在 160 与 360 之间：上限写在名字上（悬停提示框的包层随它定宽），
+     超过的截断、悬停名字出全名；有现起名字的输入框时下限 200（见下） */
+  grid-template-columns: auto minmax(160px, max-content) minmax(0, max-content) auto 1fr;
+  column-gap: 10px;
   max-height: calc(6.5 * (var(--row-h) + 1px));
   overflow-x: hidden;
   overflow-y: auto;
 }
 
-/* 一行：勾选框 ｜ 名字（定宽 200）｜ 一句（等宽 12 ink-faint）｜ 行尾动作；行间 row-line。
+/* 一行：勾选框 ｜ 名字（按内容 160–360）｜ 一句（等宽 13 ink-faint）｜ 行尾动作；行间 row-line。
    整行可点：悬停出 surface 带（同勾选行）；不能勾的行不回应悬停、名字退到 ink-faint */
 .install-pick {
-  display: flex;
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
   align-items: center;
-  gap: 10px;
   box-sizing: border-box;
   min-height: var(--row-h);
   padding: 0 var(--space-xs);
@@ -264,12 +309,11 @@
 
 .install-pick__box {
   display: inline-flex;
-  flex-shrink: 0;
 }
 
 .install-pick__name {
-  flex: 0 0 200px;
   min-width: 0;
+  max-width: 360px;
   overflow: hidden;
   font-size: var(--size-body);
   line-height: var(--leading-caption);
@@ -277,8 +321,12 @@
   white-space: nowrap;
 }
 
+/* 现起名字的输入框（从配置安装）：列表里有这样的行时，名字列下限抬到 200，给输入框留够宽 */
+.install-picklist:has(.install-pick__name input) {
+  grid-template-columns: auto minmax(200px, max-content) minmax(0, max-content) auto 1fr;
+}
+
 .install-pick__detail {
-  flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
   font-size: var(--size-label);
@@ -289,6 +337,11 @@
 }
 
 /* 不能勾的原因要读全：折行，不截断 */
+/* 那一句是风险提醒时整句读全（折行），不截断 */
+.install-pick__detail:has(.install-pick__risk) {
+  white-space: normal;
+}
+
 .install-pick.is-blocked .install-pick__detail {
   color: var(--ink-mute);
   white-space: normal;
@@ -296,7 +349,6 @@
 
 .install-pick__action {
   display: inline-flex;
-  flex-shrink: 0;
 }
 
 /* ---- 从链接安装：满宽等宽输入框（页面头下 10），下一行一句状态 ---- */
@@ -309,7 +361,7 @@
   margin: 6px 0 0;
   font-size: var(--size-label);
   line-height: var(--leading-caption);
-  color: var(--ink-mute);
+  color: var(--ink-faint);
 }
 
 .install-status.is-reading {
@@ -354,7 +406,7 @@
   outline: none;
 }
 
-/* ---- 贴底一行：左一句去向（等宽 12 ink-faint），右 `取消` + 8 + 墨键 ---- */
+/* ---- 贴底一行：左一句去向（等宽 13 ink-faint），右 `取消` + 8 + 墨键 ---- */
 .install-foot {
   display: flex;
   flex: 1 1 auto;
@@ -370,7 +422,7 @@
   min-width: 0;
 }
 
-/* 一句去向（`从 GitHub 下载 · 2.1 MB`）：12 ink-faint，正文字族，一行放不下截断 */
+/* 一句去向（`从 GitHub 下载 · 2.1 MB`）：13 ink-faint，正文字族，一行放不下截断 */
 .install-foot__line {
   flex: 1 1 auto;
   min-width: 0;
@@ -401,21 +453,4 @@
   font-size: var(--size-caption);
   color: var(--ink-mute);
   white-space: nowrap;
-}
-
-/* 项目位置里 Claude Code 写到哪一格（spec 2026-09-30-mcp-claude-self-team R8）：勾选行按内容宽，
-   两颗单选片紧跟名字（勾选行是一颗键，片不能放进它里面，所以并排放在同一格） */
-.install-scope {
-  display: grid;
-  grid-template-columns: max-content max-content;
-  align-items: center;
-  column-gap: var(--space-xs);
-  min-width: 0;
-}
-
-.install-scope__hint {
-  margin: var(--space-xxs) 0 0;
-  font-size: var(--size-label);
-  line-height: var(--leading-caption);
-  color: var(--ink-mute);
 }

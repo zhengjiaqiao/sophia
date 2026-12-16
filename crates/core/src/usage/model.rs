@@ -53,7 +53,7 @@ impl AgentId {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum UsageSubject {
     Agent(AgentId),
-    /// 模型提供商（提供商列表里的 id）。读数在 #325 接入
+    /// 模型提供商（提供商列表里的 id）：认得出编程套餐、读到过额度窗口的（#325）
     Provider(String),
 }
 
@@ -86,7 +86,7 @@ impl UsageSubject {
         }
     }
 
-    /// 取标志用的 id：agent 是 agent id；提供商暂用提供商 id（#325 / #326 换成预设 id）
+    /// 取标志用的 id：agent 是 agent id；提供商这里只有提供商 id，视图里换成预设 id（见 [`ProviderUsage::brand`]）
     pub fn brand(&self) -> String {
         match self {
             UsageSubject::Agent(agent) => agent.id().to_string(),
@@ -125,20 +125,19 @@ pub enum Source {
     Rollout,
     /// `codex app-server` 的 `account/rateLimits/read`
     AppServer,
-    /// Claude 桌面应用自己记在本机的用量历史（`plan-usage-history.json`）的最新一条：
-    /// 只有 5 小时、本周两个窗口的百分比，没有重置时刻。只在 Claude Code 命令行不可用时读
-    DesktopHistory,
+    /// 模型提供商的编程套餐额度接口（HTTP，#325）。只给提供商用，不进 `usage-last.json` / `usage-schedule.json`
+    PlanQuota,
 }
 
 impl Source {
-    /// 只读本机文件（不起进程、不打服务端）：Codex 会话记录、Claude 桌面应用的用量历史。
+    /// 只读本机文件（不起进程、不打服务端）：Codex 会话记录。
     /// 调度按「读本机文件」一类对待：最短间隔 30 秒、不受起进程的后台下限与限流退避牵连（见 `schedule`）
     pub fn reads_local_file(self) -> bool {
-        matches!(self, Source::Rollout | Source::DesktopHistory)
+        matches!(self, Source::Rollout)
     }
 
-    /// 这条取法要不要起进程（起进程的最短间隔更长，见 `schedule`）
-    pub fn spawns_process(self) -> bool {
+    /// 打服务端（起进程或发 HTTP 请求）：后台下限、限流退避、「再试一次」不等最短间隔都只对它们（见 `schedule`）
+    pub fn hits_server(self) -> bool {
         !self.reads_local_file()
     }
 }
@@ -335,6 +334,55 @@ impl From<WindowWire> for Window {
     }
 }
 
+/// 读数属于哪个账号（#606）：只存哈希，不存账号 UUID、组织 UUID、邮箱的原文（CodexBar 的做法）。
+/// Claude 命令行是「组织 UUID + 账号 UUID（没有就用邮箱）」（#608 前读过的 Claude 桌面应用记录只有组织 UUID、
+/// 没有 `user`）；Codex 是 `auth.json` 里的 account_id 与用户 id（没有就用邮箱）
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountKey {
+    /// 组织的哈希
+    pub org: String,
+    /// 账号的哈希；只知道组织时为 None
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user: Option<String>,
+}
+
+impl AccountKey {
+    /// 由原文算指纹：sha256 的前 8 字节（16 位十六进制），原文不留
+    pub fn new(org: &str, user: Option<&str>) -> Self {
+        Self {
+            org: account_hash("org", org),
+            user: user
+                .filter(|u| !u.is_empty())
+                .map(|u| account_hash("user", u)),
+        }
+    }
+
+    /// 是不是同一个账号：组织相同，两边都知道账号时账号也相同（桌面应用的记录只认得出组织）
+    pub fn same_account(&self, other: &AccountKey) -> bool {
+        self.org == other.org
+            && match (&self.user, &other.user) {
+                (Some(a), Some(b)) => a == b,
+                _ => true,
+            }
+    }
+}
+
+fn account_hash(kind: &str, raw: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(b"sophia-usage-account\n");
+    hasher.update(kind.as_bytes());
+    hasher.update(b"\n");
+    hasher.update(raw.trim().to_lowercase().as_bytes());
+    hasher
+        .finalize()
+        .iter()
+        .take(8)
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
 /// 一次成功取到的读数
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -346,6 +394,24 @@ pub struct Reading {
     pub windows: Vec<Window>,
     /// 套餐名（`max`、`prolite`……），只用于显示和判断，不存账号标识
     pub plan: Option<String>,
+    /// 这份读数属于哪个账号（#606）；旧版存下的没有，读进来就作废
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<AccountKey>,
+}
+
+/// 挡住整个账号的窗口用到这么多（百分比）就算快用完了（#607，同 magpie 的 `codexNearShare`）
+pub const NEAR_OUT_PERCENT: f64 = 90.0;
+
+impl Reading {
+    /// 快用完了（#607，magpie 的 `claudeNearOut`）：有挡住整个账号的窗口（不是只限某个模型的）用到
+    /// [`NEAR_OUT_PERCENT`] 及以上、此刻还没到它的重置时刻。调度据此在后台问得勤些
+    pub fn near_out(&self, now: i64) -> bool {
+        self.windows.iter().any(|w| {
+            !w.key.starts_with("model:")
+                && w.used_percent >= NEAR_OUT_PERCENT
+                && w.resets_at.is_none_or(|at| at > now)
+        })
+    }
 }
 
 /// 解析失败的种类：调用方据此决定状态与要不要重试（R5、R7）
@@ -377,6 +443,12 @@ pub enum FailReason {
     RateLimited,
     Unsupported,
     Malformed,
+    /// 认出的是订阅账号，`get_usage` 却说没有额度（#606 ClaudeBar 的说法）
+    CliNotOnPlan,
+    /// 命令行走的是 API Key 或第三方服务，底下也没有订阅登录（#606；Claude 给「登录 Claude Code」，#608）
+    UsesApi,
+    /// 要用的 Claude Code 太旧：它认账号时可能把人登出，Sophia 不替它跑，请用户更新（#686）
+    Outdated,
 }
 
 impl FailReason {
@@ -388,11 +460,31 @@ impl FailReason {
             FailReason::Timeout => crate::t!("usage.reason.timeout", agent = agent),
             FailReason::SpawnFailed => crate::t!("usage.reason.spawnFailed", agent = agent),
             FailReason::NoPlanLimits => crate::t!("usage.reason.noPlanLimits"),
-            FailReason::AuthRequired => crate::t!("usage.reason.authRequired", agent = agent),
+            FailReason::AuthRequired => crate::t!(
+                "usage.reason.authRequired",
+                agent = agent,
+                command = login_command(agent)
+            ),
             FailReason::RateLimited => crate::t!("usage.reason.rateLimited", agent = agent),
             FailReason::Unsupported => crate::t!("usage.reason.unsupported", agent = agent),
             FailReason::Malformed => crate::t!("usage.reason.malformed", agent = agent),
+            FailReason::CliNotOnPlan => crate::t!("usage.reason.cliNotOnPlan", agent = agent),
+            FailReason::UsesApi => crate::t!("usage.reason.usesApi", agent = agent),
+            FailReason::Outdated => crate::t!(
+                "usage.reason.outdated",
+                agent = agent,
+                command = "claude update"
+            ),
         }
+    }
+}
+
+/// 在终端里重新登录的命令（#606：Sophia 不替用户登录，只说去哪里登录）。`agent` 同 [`FailReason::text`]
+fn login_command(agent: &str) -> &'static str {
+    if agent == AgentId::Codex.label() {
+        "codex login"
+    } else {
+        "claude auth login"
     }
 }
 
@@ -401,7 +493,12 @@ impl FailReason {
 #[serde(rename_all = "camelCase", tag = "kind")]
 pub enum UsageStatus {
     Ok,
-    NotInstalled,
+    /// 没找到程序。`signed_before`：以前登录过（账号文件还在），进菜单栏的默认名单（#608）；
+    /// 从没登录过的只在装了桌面应用时出块（见 `format::shown`）
+    NotInstalled {
+        #[serde(rename = "signedBefore")]
+        signed_before: bool,
+    },
     NotSignedIn,
     NoPlanLimits,
     RateLimited {
@@ -422,10 +519,51 @@ pub struct AgentUsage {
     pub reading: Option<Reading>,
     /// 最近一次尝试取数的时刻
     pub attempted_at: Option<i64>,
-    /// 这个 agent 的桌面应用装着（只 Claude 看：装了 Claude 桌面应用，命令行不可用、也没有读数时
-    /// Claude 块照样出现，给「连接 Claude 用量」，画板 #206 第 7 条）
+    /// 这个 agent 的桌面应用装着（只 Claude 看：装了 Claude 桌面应用、从没登录过的命令行没装时，
+    /// Claude 块照样出现，说没找到 Claude Code 与安装方法，#608）
     #[serde(default)]
     pub desktop_app: bool,
+    /// 这一块是哪个账号的（#606）：登着几个账号就有几块，各写各的账号与来源；没认出账号时为 None
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<CardAccount>,
+    /// 上次登录的账号（#687）：「登录 Claude Code」前提示、登录后比对用。只在内存里，不序列化（不发给界面、不存盘）
+    #[serde(skip)]
+    pub last_account: Option<LastAccount>,
+}
+
+/// 一块用量属于哪个账号（#606）。邮箱是命令行当场说的，只在内存里、只用来显示，不存盘
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CardAccount {
+    pub key: AccountKey,
+    pub email: Option<String>,
+    /// 这个账号是从哪认出来的：Claude Code 命令行（`GetUsage`）、Codex 的 `auth.json`（`AppServer`）。
+    /// 读数本身的来源另看 `Reading::source`
+    pub origin: Source,
+}
+
+/// 上次登录的账号（#687）：内存里最近一次认出的账号，没有时是 `.claude.json` 的 `oauthAccount`（登出后通常还在）。
+/// 同一个账号可能有几种指纹（`oauthAccount` 对得上时按账号 UUID 算，对不上时按邮箱算，见 gateway
+/// `identity::parse_auth_status`），所以留几把候选，比对见 [`LastAccount::same_account`]。
+/// 邮箱只用来显示；这个类型不实现序列化，存不进盘
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LastAccount {
+    pub keys: Vec<AccountKey>,
+    pub email: Option<String>,
+}
+
+impl LastAccount {
+    /// 这次认出的账号（指纹 `key`、邮箱 `email`）和上次是不是同一个：任一把指纹对上；或者同一个组织、邮箱相同
+    /// （不分大小写）——登录前 `oauthAccount` 是别的账号留下的旧记录时，上次那份按邮箱算，登录重写 `oauthAccount`
+    /// 后这次按账号 UUID 算，指纹对不上，却是同一个账号。同一个邮箱、另一个组织仍算另一个账号
+    pub fn same_account(&self, key: &AccountKey, email: Option<&str>) -> bool {
+        let same_email = matches!(
+            (self.email.as_deref(), email),
+            (Some(a), Some(b)) if a.eq_ignore_ascii_case(b)
+        );
+        self.keys.iter().any(|k| k.same_account(key))
+            || (same_email && self.keys.iter().any(|k| k.org == key.org))
+    }
 }
 
 /// 电源状态（R6）：过期变淡的阈值要与调度实际的间隔一致，所以格式化也要知道
@@ -447,19 +585,119 @@ pub struct SourceMemo {
     pub rate_limited_until: Option<i64>,
 }
 
+/// 一列里读得懂的项才留，读不懂的丢掉、不连累整份（#608：旧版存的 Claude 桌面应用读数与它的调度记忆读到就丢；
+/// 以后的版本多出来的取法同理）。列本身不是数组照旧算读不出
+pub fn readable_items<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
+    let values = Vec::<serde_json::Value>::deserialize(deserializer)?;
+    Ok(values
+        .into_iter()
+        .filter_map(|v| serde_json::from_value(v).ok())
+        .collect())
+}
+
 /// 调度记忆：重启后不立刻起进程、不绕过限流退避（2026-09-29）。只有时刻与次数，没有账号信息
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ScheduleMemo {
+    #[serde(deserialize_with = "readable_items")]
     pub sources: Vec<SourceMemo>,
     /// 每个 agent 连续被限流（没给时间）的次数
     pub rate_limit_streaks: BTreeMap<AgentId, u32>,
+}
+
+// ---------------- 模型提供商的编程套餐额度（#325） ----------------
+
+/// 读不到提供商额度的类别（spec #322「出错归类」）；agent 不用它（照旧在 `note` 里说）
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum UsageProblemKind {
+    /// 密钥无效
+    InvalidKey,
+    /// 套餐过期 / 没有套餐
+    PlanExpired,
+    /// 连不上 / 超时
+    Network,
+    /// 被限流
+    RateLimited,
+    /// 别的（接口改了、解析失败）
+    Other,
+}
+
+/// 出错类别与「!」里的技术原文（去隐私后：状态码、请求地址、直连还是代理；不含密钥）
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageProblem {
+    pub kind: UsageProblemKind,
+    pub detail: Option<String>,
+}
+
+/// 一次成功读到的提供商额度与读到的时刻：编程套餐是各窗口（带厂商给的具体数目），按量付费是余额（#351，
+/// 这时 `windows` 为空）。旧文件没有 `balance`，读作没有
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderReading {
+    pub observed_at: i64,
+    pub windows: Vec<super::plan::PlanWindow>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub balance: Option<super::plan::Balance>,
+}
+
+/// 一个提供商此刻的状态（托盘、菜单栏、用量页都读它）。只放认得出编程套餐、有密钥的提供商，
+/// 按提供商列表的顺序
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderUsage {
+    /// 提供商列表里的 id
+    pub id: String,
+    /// 提供商列表里的名称
+    pub name: String,
+    /// 取标志用的预设 id；手填地址的提供商为空串
+    pub brand: String,
+    /// 最近一次读到的额度（之后失败照常保留，界面标明时间）；还没读到过、或读到「没有套餐额度」时为 None
+    pub reading: Option<ProviderReading>,
+    /// 最近一次没读到的原因；读到了为 None
+    pub problem: Option<UsageProblem>,
+    /// 被限流到什么时候（`problem` 是限流时才有）
+    pub rate_limited_until: Option<i64>,
+    pub attempted_at: Option<i64>,
+    /// 用这把密钥读到过「没有套餐额度」（按量付费、团队版）：页面上不出现
+    #[serde(default)]
+    pub no_plan_quota: bool,
+}
+
+/// `usage-providers.json` 里的一家：读数与调度记忆。提供商的这些另存一个文件，不进旧版本会按 `AgentId`
+/// 解析的 `usage-last.json` / `usage-schedule.json`。不存密钥，只存「地址 + 密钥」的不可逆指纹：
+/// 指纹变了（换了密钥或地址）这一家的记录整个作废
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderRecord {
+    pub provider: String,
+    pub fingerprint: String,
+    #[serde(default)]
+    pub reading: Option<ProviderReading>,
+    #[serde(default)]
+    pub last_attempt: Option<i64>,
+    #[serde(default)]
+    pub rate_limited_until: Option<i64>,
+    /// 连续被限流（没给时间）的次数
+    #[serde(default)]
+    pub rate_limit_streak: u32,
+    /// 用这个指纹读到过「没有套餐额度」（按量付费、团队版）：不再请求，直到指纹变了
+    #[serde(default)]
+    pub no_plan_quota: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UsageState {
     pub agents: Vec<AgentUsage>,
+    /// 认得出编程套餐的提供商，按提供商列表的顺序（#325）
+    #[serde(default)]
+    pub providers: Vec<ProviderUsage>,
 }
 
 // ---------------- 设置（R12，存进 settings.json 的 `usage`） ----------------
@@ -506,7 +744,7 @@ pub enum Refresh {
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AgentDisplay {
-    /// 主窗口的 `Window.key`；None 表示「自动」（服务端标为起作用的窗口，没有就取用得最多的）
+    /// 主窗口的 `Window.key`；None 表示没选过，取第一个窗口（没有「自动」，见 `format::resolve_display_windows`）
     pub primary: Option<String>,
     /// 第二窗口的 `Window.key`；None 表示「无」
     pub secondary: Option<String>,
@@ -542,6 +780,20 @@ pub struct UsageSettings {
 }
 
 impl UsageSettings {
+    /// 只留 `keep` 认的提供商：删掉的提供商从「选进菜单栏的项」与各项的显示方式里一起拿掉。返回改没改
+    pub fn retain_providers(&mut self, keep: impl Fn(&str) -> bool) -> bool {
+        let kept = |s: &UsageSubject| match s {
+            UsageSubject::Agent(_) => true,
+            UsageSubject::Provider(id) => keep(id),
+        };
+        let before = (self.items.clone(), self.per_item.len());
+        if let Some(items) = &mut self.items {
+            items.retain(kept);
+        }
+        self.per_item.retain(|s, _| kept(s));
+        before != (self.items.clone(), self.per_item.len())
+    }
+
     /// 旧键以盘上那份为准：界面传来的设置里没有（或带了别的）旧键时，存盘前用它换回盘上的原文
     pub fn keep_legacy_keys(&mut self, on_disk: &UsageSettings) {
         self.legacy_agents = on_disk.legacy_agents.clone();
@@ -670,6 +922,48 @@ mod tests {
             FailReason::Unsupported.text("Claude Code"),
             "Claude Code 版本可能太旧，更新后再试"
         );
+    }
+
+    fn window(key: &str, used: f64, resets_at: Option<i64>) -> Window {
+        Window {
+            key: key.into(),
+            kind: WindowKind::from_key(key).unwrap_or(WindowKind::Session),
+            used_percent: used,
+            resets_at,
+            window_minutes: None,
+            severity: Severity::Normal,
+            active: false,
+        }
+    }
+
+    fn reading_of(windows: Vec<Window>) -> Reading {
+        Reading {
+            agent: AgentId::ClaudeCode,
+            source: Source::GetUsage,
+            observed_at: 100,
+            windows,
+            plan: None,
+            account: None,
+        }
+    }
+
+    /// 快用完（#607，magpie 的 `claudeNearOut`）：挡住整个账号的窗口用到 90% 及以上、还没到重置时刻
+    #[test]
+    fn near_out_counts_account_wide_windows_until_reset() {
+        let now = 1_000;
+        let near = |w| reading_of(vec![w]).near_out(now);
+        assert!(near(window("session", 90.0, Some(now + 60))));
+        assert!(near(window("weekly", 99.0, None)));
+        assert!(!near(window("session", 89.9, Some(now + 60))));
+        assert!(
+            !near(window("session", 95.0, Some(now))),
+            "到了重置时刻就重新算起"
+        );
+        assert!(
+            !near(window("model:Fable", 100.0, Some(now + 60))),
+            "只限某个模型的窗口不挡整个账号"
+        );
+        assert!(!reading_of(Vec::new()).near_out(now));
     }
 
     #[test]

@@ -1,16 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { defaultTargets } from "../src/pages/importDefaults.ts";
-
-test("默认目标：上次用的（只留现在还在的），没有上次则前两个", () => {
-  assert.deepEqual(defaultTargets(["cc", "codex", "cursor"], undefined), ["cc", "codex"]);
-  assert.deepEqual(defaultTargets(["cc", "codex", "cursor"], ["cursor"]), ["cursor"]);
-  assert.deepEqual(defaultTargets(["cc", "codex"], ["gone", "codex"]), ["codex"]);
-  assert.deepEqual(defaultTargets(["cc", "codex"], ["gone"]), ["cc", "codex"]);
-  assert.deepEqual(defaultTargets([], ["gone"]), []);
-});
-
 test("同名来源：只挑出路径里不同的那一级", async () => {
   const { distinguishingSegments } = await import("../src/pages/importDefaults.ts");
   const base = "/Users/me/Library/Application Support/WeiboAP";

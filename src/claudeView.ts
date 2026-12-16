@@ -9,7 +9,8 @@ import { t } from "./i18n.ts";
 import type { MessageKey } from "./i18n.ts";
 import type { AgentState } from "./shell/agentRegistry.ts";
 import { enableNeedsModels } from "./modelsView.ts";
-import { pickCounts, thirdPartyCount } from "./pickView.ts";
+import type { SwitchTip } from "./modelsView.ts";
+import { listCounts, thirdPartyCount } from "./pickView.ts";
 import { claudeGateway } from "./types.ts";
 import type { ClaudeGatewayView, GatewayState } from "./types.ts";
 
@@ -45,22 +46,20 @@ export const claudeAccountCost = () => t("models.claudePage.accountCost");
 /// 同设置与安装页，经 `productLabel`）
 export const claudeModelsName = () => productLabel("claude-desktop", "Claude Desktop");
 
-/// 模型页里 Claude 那一行的第二行（画板第 1、1′ 屏）：不能切时换成那一种情况；别家配置在生效时
-/// `在用别的第三方配置`；一个没选 `还没选模型`；关着 `没接第三方模型`；开着按提供商计数
-/// `PackyCode 1 · Kimi 1 · DeepSeek 1`。状态还没读回来是空串
+/// 模型页里 Claude 那一行的第二行（R5）：不能切时换成那一种情况；别家配置在生效时 `在用别的第三方配置`；
+/// 否则按提供商计数 `PackyCode 1 · Kimi 1 · DeepSeek 1`（开着关着同一句，关着由行变淡），一个没选 `还没选模型`。
+/// 状态还没读回来是空串
 export function claudeListStatus(s: AgentState): string {
   const view = claudeOf(s);
   if (view === null) return "";
   const blocked = claudeUnavailable(view);
   if (blocked) return blocked.row;
   if (view.claude.desktop.foreign !== null) return t("models.claudePage.foreignRow");
-  if (thirdPartyCount(view.models) === 0) return t("models.row.none");
-  if (!view.enabled) return t("models.row.off");
-  return pickCounts(view.models.picked) ?? t("models.row.none");
+  return listCounts(view.models);
 }
 
-/// 开关旁那一位（DESIGN「开关＝配置里开没开」、spec R49）：`重启生效` 与 `打开 Claude` 同一位、不同时出现，
-/// `重启生效` 优先——在运行且有待生效；开着、装着、没在运行时出 `打开 Claude`（有待生效的它先写再打开）
+/// 开关旁那一位（DESIGN「开关＝配置里开没开」、spec R49）：`重启生效` 与 `启动 Claude` 同一位、不同时出现，
+/// `重启生效` 优先——在运行且有待生效；开着、装着、没在运行时出 `启动 Claude`（有待生效的它先写再启动）
 export type ClaudeKeyKind = "restart" | "launch";
 
 export function claudeKeyKind(view: ClaudeGatewayView): ClaudeKeyKind | null {
@@ -97,18 +96,18 @@ export function claudeSwitchReason(
   return null;
 }
 
-/// 开关的提示框：先说结果，再说要重开 Claude；没接时再说切过去后的限制（画板第 1′ 屏「开关的提示框」：
-/// 限制跟「不登录 Claude 账号」那句放在一起，打开前就看得到）。行与托盘同一段
-export const claudeSwitchTip = (on: boolean): string =>
+/// 开关的提示框：先说结果，再说要重启 Claude；没接时第二行说切过去后的限制（画板第 1′ 屏「开关的提示框」：
+/// 限制跟「账号中的对话暂不显示」那句放在一起，打开前就看得到）。行与托盘同一段（原句见 spec #239 第 15 条）
+export const claudeSwitchTip = (on: boolean): SwitchTip =>
   on
-    ? `${t("models.claudePage.switchOnTip")}${t("models.switch.keepRunning")}`
-    : `${t("models.claudePage.switchOffTip")}${t("models.switch.keepRunning")}\n${claudeLimitations()}`;
+    ? { main: t("models.claudePage.switchOnTip"), detail: null }
+    : { main: t("models.claudePage.switchOffTip"), detail: claudeLimitations() };
 
 /// `重启 Claude？` 的正文，按方向（开着＝切过去、关着＝切回）
 export const claudeRestartConsequence = (enabled: boolean): string =>
   enabled ? t("models.claudePage.restartToModels") : t("models.claudePage.restartToAccount");
 
-/// `打开 Claude` 的提示框（DESIGN 原话，同 Codex 的 `launchTip`）：不打断任何东西，不确认
+/// `启动 Claude` 的提示框（DESIGN 原话，同 Codex 的 `launchTip`）：不打断任何东西，不确认
 export const claudeLaunchTip = () => t("models.tip.launch", { app: "Claude" });
 /// `重启生效` 的提示框：点下去的结果（打断的代价在确认正文里说）
 export const claudeRestartTip = () => t("models.claudePage.restartTip");
@@ -139,10 +138,12 @@ export interface ClaudeTodo {
   label: string;
   /// 执行时键位换成忙碌指示旁的一句
   busy: string;
+  /// 键的提示框：按下做什么（`修复`）；没有为缺省
+  tip?: string;
 }
 
 /// 这一行下的待办条，按先后：别家配置在生效 + `接管`（只说主句，不写是谁的配置；开着之后又被别的工具改了指向
-/// 也是这一条）> 被改掉了 + `重新写入`。路由那一条影响每一家，挂在页面头下（`routerTodo`），不在这里
+/// 也是这一条）> 被改了 + `修复`。路由那一条影响每一家，挂在页面头下（`routerTodo`），不在这里
 export function claudeTodos(state: GatewayState): ClaudeTodo[] {
   const view = claudeGateway(state);
   const out: ClaudeTodo[] = [];
@@ -164,6 +165,7 @@ export function claudeTodos(state: GatewayState): ClaudeTodo[] {
       reason: null,
       label: t("models.issue.rewrite"),
       busy: t("models.todo.rewriting"),
+      tip: t("models.issue.rewriteTipClaude"),
     });
   }
   return out;
@@ -178,10 +180,10 @@ export function claudeHeadIssue(
     : null;
 }
 
-/// `重新写入` 与切回没做完的 `再试一次`（spec R36）：桌面应用在运行时不能当场写，走 `重启生效`（先确认）
+/// `修复` 与切回没做完的 `再试一次`（spec R36）：桌面应用在运行时不能当场写，走 `重启生效`（先确认）
 export const claudeViaRestart = (view: ClaudeGatewayView): boolean => view.claude.desktop.running;
 
-/// 键（`重启生效` / `打开 Claude`）显示着、且此刻空闲才轻查：用户自己开了 / 重开了 Claude，键要自己消失
+/// 键（`重启生效` / `启动 Claude`）显示着、且此刻空闲才轻查：用户自己开了 / 重开了 Claude，键要自己消失
 export function claudeShouldPoll(view: ClaudeGatewayView | null, idle: boolean): boolean {
   return view !== null && idle && claudeKeyKind(view) !== null;
 }

@@ -1,6 +1,8 @@
 //! 隔离起一次进程做问答式探测（R8）：清空环境只留白名单，工作目录必须是空目录（不存在就建，
 //! 有东西就拒绝——绝不删用户文件），子进程降到后台优先级，按行发 stdin、按行读 stdout 解析成
-//! JSON，遇到满足条件的一行就收工：关 stdin、等它自己退出，超时就整个进程组一起结束。
+//! JSON，遇到满足条件的一行就收工：关 stdin、等它自己退出，宽限到点还没退才整个进程组一起结束。
+//! 等不到那一行（超时）也一样先关 stdin、等它自己退出（#686）：`claude` 换登录凭据时旧凭据当场作废，
+//! 新凭据存下来才退出，换到一半被结束就被登出；而回复慢的时候正是它在换凭据的时候。
 //!
 //! `claude`/`codex` 的具体协议（`initialize` → `get_usage` 之类）不在这里，那是
 //! `usage::claude` / `usage::codex`（T6）的事；这里只管「干净地跑一次」。
@@ -10,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{ChildStderr, Command};
+use tokio::process::{Child, ChildStderr, ChildStdin, Command};
 use tokio::time::Instant;
 
 /// 传给子进程的环境变量白名单：够它自己正常跑起来（找库、找语言环境、写临时文件），
@@ -58,8 +60,12 @@ pub struct ProbeSpec {
     /// 覆盖「父进程环境」：为空时读真实的 `std::env`；测试传一份显式的表，不用碰真实进程环境，
     /// 才能在 CI 上并行跑也不互相踩
     pub parent_env: Option<Vec<(String, String)>>,
-    /// 从发完 stdin 到必须等到满足条件的一行为止的时长；等不到就整个进程组一起结束
+    /// 从发完 stdin 到必须等到满足条件的一行为止的时长；等不到就关 stdin、按 `exit_grace` 等它自己退出
     pub timeout: Duration,
+    /// 关 stdin 之后等子进程自己退出多久，到点才整组结束（收工与超时都按它）。平时传 [`GRACEFUL_EXIT_WAIT`]
+    pub exit_grace: Duration,
+    /// 日志里怎么称呼这一次：程序、用途、版本与路径（#686，路径里的主目录写成 `~`，不带账号内容）
+    pub log_label: String,
     /// 停止条件：stdout 的某一行解析成 JSON 后满足它，就不再往下读
     pub until: Box<dyn Fn(&Value) -> bool + Send + Sync>,
 }
@@ -74,7 +80,7 @@ pub struct ProbeOutput {
     /// 解析失败、被忽略的行数（只计数，不保留内容——stdout 可能带账号数据，R8 不留痕）
     pub non_json_lines: usize,
     pub elapsed: Duration,
-    /// 子进程的退出码；被我们结束（超时，或等不到自愿退出）时为 `None`
+    /// 子进程的退出码；宽限到点还没自己退出、被我们结束时为 `None`
     pub exit_status: Option<i32>,
     /// stderr 的前 4 KiB，只供诊断；同样不假设内容不含账号信息，调用方展示前自己把关
     pub stderr_tail: String,
@@ -89,7 +95,7 @@ pub enum ProbeError {
     Spawn(std::io::Error),
     /// 读写管道出的错（不是超时）
     Io(std::io::Error),
-    /// 到 `timeout` 还没等到满足条件的一行；进程组已经被结束
+    /// 到 `timeout` 还没等到满足条件的一行；已给过宽限，进程组也已经结束
     Timeout {
         elapsed: Duration,
         stderr_tail: String,
@@ -131,8 +137,10 @@ impl std::fmt::Display for ProbeError {
 
 impl std::error::Error for ProbeError {}
 
-/// 关 stdin 之后，最多再等子进程自愿退出多久，超时才动手 kill（正常收工路径，不是探测超时）
-const GRACEFUL_EXIT_WAIT: Duration = Duration::from_secs(3);
+/// 关 stdin 之后，最多再等子进程自愿退出多久，到点才动手 kill（#686：原来 3 秒）。Claude Code 自己给换登录凭据
+/// 留到 25 秒（更新日志 2.1.333），换到一半被结束会被登出，所以宽限要比它长。Codex 走同一个 `run_probe`：
+/// 它关了 stdin 就退，宽限长不拖慢它，换凭据时同样不该被打断，两家用同一个值
+pub const GRACEFUL_EXIT_WAIT: Duration = Duration::from_secs(30);
 
 /// 进程组已经结束（或已自行退出）之后，最多再等 stderr 读完多久
 const STDERR_JOIN_WAIT: Duration = Duration::from_secs(1);
@@ -177,6 +185,8 @@ pub async fn run_probe(spec: ProbeSpec) -> Result<ProbeOutput, ProbeError> {
 
     let start = Instant::now();
     let mut child = command.spawn().map_err(ProbeError::Spawn)?;
+    let name = spec.log_label.as_str();
+    log::info!("usage probe: started {name}");
     // process_group(0) 保证组号等于子进程 pid：taskpolicy 的子孙（真正的 claude/codex，
     // 以及它们自己再起的东西）默认继承同一个组，killpg 能一网打尽
     let pgid = child.id();
@@ -205,6 +215,17 @@ pub async fn run_probe(spec: ProbeSpec) -> Result<ProbeOutput, ProbeError> {
     loop {
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
+            wind_down(
+                &mut child,
+                stdin.take(),
+                pgid,
+                spec.exit_grace,
+                name,
+                start,
+                "timed out",
+            )
+            .await;
+            // 组长自己退了，它留下的后台子孙照样结束整组（同 `connect::run_child`）
             if let Some(pgid) = pgid {
                 kill_process_group(pgid).await;
             }
@@ -228,12 +249,32 @@ pub async fn run_probe(spec: ProbeSpec) -> Result<ProbeOutput, ProbeError> {
             },
             Ok(Ok(None)) => break, // 对方自己关了 stdout：没等到就是没等到，不算错误
             Ok(Err(e)) => {
+                wind_down(
+                    &mut child,
+                    stdin.take(),
+                    pgid,
+                    spec.exit_grace,
+                    name,
+                    start,
+                    "read failed",
+                )
+                .await;
                 if let Some(pgid) = pgid {
                     kill_process_group(pgid).await;
                 }
                 return Err(ProbeError::Io(e));
             }
             Err(_elapsed) => {
+                wind_down(
+                    &mut child,
+                    stdin.take(),
+                    pgid,
+                    spec.exit_grace,
+                    name,
+                    start,
+                    "timed out",
+                )
+                .await;
                 if let Some(pgid) = pgid {
                     kill_process_group(pgid).await;
                 }
@@ -246,16 +287,16 @@ pub async fn run_probe(spec: ProbeSpec) -> Result<ProbeOutput, ProbeError> {
         }
     }
 
-    drop(stdin.take()); // 关 stdin：还卡在读一行的对方会看到 EOF，借机自己退出
-    let exit_status = match tokio::time::timeout(GRACEFUL_EXIT_WAIT, child.wait()).await {
-        Ok(Ok(status)) => status.code(),
-        _ => {
-            if let Some(pgid) = pgid {
-                kill_process_group(pgid).await;
-            }
-            None
-        }
-    };
+    let exit_status = wind_down(
+        &mut child,
+        stdin.take(),
+        pgid,
+        spec.exit_grace,
+        name,
+        start,
+        "done",
+    )
+    .await;
 
     Ok(ProbeOutput {
         matched,
@@ -265,6 +306,41 @@ pub async fn run_probe(spec: ProbeSpec) -> Result<ProbeOutput, ProbeError> {
         exit_status,
         stderr_tail: join_stderr(stderr_task).await,
     })
+}
+
+/// 收工：关 stdin（还卡在读一行的对方会看到 EOF，借机自己退出），等它自己退出最多 `grace`，到点还没退才整组结束。
+/// 自己退出时交出退出码，被结束为 None。`why` 只进日志：拿到了回复（done）、超时、读出错
+async fn wind_down(
+    child: &mut Child,
+    stdin: Option<ChildStdin>,
+    pgid: Option<u32>,
+    grace: Duration,
+    name: &str,
+    started: Instant,
+    why: &str,
+) -> Option<i32> {
+    drop(stdin);
+    match tokio::time::timeout(grace, child.wait()).await {
+        Ok(Ok(status)) => {
+            log::info!(
+                "usage probe: {name} exited on its own ({why}) after {:.1}s, code {:?}",
+                started.elapsed().as_secs_f64(),
+                status.code()
+            );
+            status.code()
+        }
+        _ => {
+            log::warn!(
+                "usage probe: {name} still running {}s after stdin closed ({why}), killed its process group after {:.1}s",
+                grace.as_secs(),
+                started.elapsed().as_secs_f64()
+            );
+            if let Some(pgid) = pgid {
+                kill_process_group(pgid).await;
+            }
+            None
+        }
+    }
 }
 
 /// 等 stderr 读完，但有期限：结束进程组万一没成功，还活着的子孙攥着 stderr 不放，
@@ -329,7 +405,7 @@ fn build_child_env(spec: &ProbeSpec) -> Vec<(String, String)> {
     child_env(spec.parent_env.as_deref(), &spec.extra_env)
 }
 
-/// Sophia 起的子进程（探测、「连接 Claude 用量」的安装与登录）共用的环境：父环境（`None`＝本进程的）里
+/// Sophia 起的子进程（探测、「登录 Claude Code」）共用的环境：父环境（`None`＝本进程的）里
 /// 只取白名单（[`ENV_ALLOWLIST`]），PATH 补上找程序的兜底目录，再加调用方显式给的 `extra`
 pub(crate) fn child_env(
     parent_env: Option<&[(String, String)]>,
@@ -374,7 +450,7 @@ fn augmented_path(parent_path: Option<&str>, home: &Path) -> String {
 
 /// 结束整个进程组（自己加子孙），SIGKILL 直接来，不留后路。用 `/bin/kill` 而不是 `libc::killpg`：
 /// 跟 `crate::process::terminate` 一样的理由——不为一次系统调用引入新依赖。到这一步已经是
-/// 补救路径：正常收工前已经给过关 stdin、等 3 秒自愿退出的机会
+/// 补救路径：之前已经给过关 stdin、等它自愿退出的机会（[`GRACEFUL_EXIT_WAIT`]）
 pub(crate) async fn kill_process_group(pgid: u32) {
     let _ = Command::new("/bin/kill")
         // `--` 不能省：Linux 的 procps kill 会把 `-<pgid>` 当成选项解析、直接报错不发信号
@@ -413,6 +489,8 @@ mod tests {
             extra_env: Vec::new(),
             parent_env: Some(Vec::new()),
             timeout: crate::test_timing::CHILD_OK,
+            exit_grace: GRACEFUL_EXIT_WAIT,
+            log_label: "test probe".to_owned(),
             until: Box::new(|_| true),
         }
     }
@@ -445,7 +523,7 @@ mod tests {
         });
     }
 
-    /// 从来不回信、还起了一个孙子进程的脚本：到超时必须在 timeout + 1s 内返回错误，
+    /// 从来不回信、还起了一个孙子进程的脚本：到超时、再过宽限必须很快返回错误，
     /// 且脚本自己和孙子进程都不能再存在
     #[test]
     fn timeout_kills_the_whole_process_group_including_grandchildren() {
@@ -460,14 +538,16 @@ mod tests {
             );
             let mut spec = base_spec(program, working_dir.clone());
             spec.timeout = StdDuration::from_millis(300);
+            // 超时后先等它自己退出（#686）；这里测的是到点整组结束，宽限给短的
+            spec.exit_grace = StdDuration::from_millis(300);
             spec.until = Box::new(|_| false);
 
             let started = Instant::now();
             let err = run_probe(spec).await.expect_err("应该超时");
             assert!(matches!(err, ProbeError::Timeout { .. }));
             assert!(
-                started.elapsed() < StdDuration::from_millis(300) + crate::test_timing::KILL_SLACK,
-                "应该在 timeout 后很快返回，不等满脚本里的 sleep 100"
+                started.elapsed() < StdDuration::from_millis(600) + crate::test_timing::KILL_SLACK,
+                "应该在 timeout 加宽限后很快返回，不等满脚本里的 sleep 100"
             );
 
             // 脚本把自己和孙子的 pid 写进了工作目录；等它们真的消失（kill -0 失败）
@@ -585,6 +665,67 @@ mod tests {
             for leaked in ["CLAUDE_CODE_FOO", "ANTHROPIC_BASE_URL", "OPENAI_API_KEY", "CODEX_API_KEY"] {
                 assert!(env.get(leaked).is_none(), "{leaked} 不应该出现在子进程环境里");
             }
+        });
+    }
+
+    /// #686：宽限比 Claude Code 给换登录凭据留的 25 秒（更新日志 2.1.333）长
+    #[test]
+    fn grace_outlasts_claude_code_token_refresh() {
+        assert!(GRACEFUL_EXIT_WAIT >= StdDuration::from_secs(30));
+    }
+
+    /// 回一行就满足条件、之后收到 EOF 还要忙一会儿才退（冒充换登录凭据）：宽限内等它自己退出，
+    /// 不结束它；忙得比宽限还久才整组结束
+    #[test]
+    fn waits_for_the_child_to_exit_on_its_own_after_the_reply() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let body = "#!/bin/sh\nIFS= read -r line\necho '{\"n\":1}'\nwhile IFS= read -r line; do :; done\n/bin/sleep 1\n: > exited.marker\nexit 7\n";
+            let scripts = tempfile::tempdir().unwrap();
+            let program = write_script(scripts.path(), "slow-exit.sh", body);
+
+            let (_root, working_dir) = temp_probe_dir();
+            let mut spec = base_spec(program.clone(), working_dir.clone());
+            spec.stdin_lines = vec!["go".into()];
+            spec.exit_grace = crate::test_timing::CHILD_OK;
+            let output = run_probe(spec).await.expect("探测应该成功");
+            assert_eq!(output.exit_status, Some(7), "宽限内自己退出，交出退出码");
+            assert!(working_dir.join("exited.marker").exists(), "收尾做完了");
+
+            let (_root, working_dir) = temp_probe_dir();
+            let mut spec = base_spec(program, working_dir.clone());
+            spec.stdin_lines = vec!["go".into()];
+            spec.exit_grace = StdDuration::from_millis(200);
+            let output = run_probe(spec).await.expect("探测应该成功");
+            assert_eq!(output.exit_status, None, "宽限到点还没退：被结束");
+            tokio::time::sleep(StdDuration::from_millis(1500)).await;
+            assert!(!working_dir.join("exited.marker").exists(), "整组结束了，没再往下跑");
+        });
+    }
+
+    /// 等不到那一行（超时）也先关 stdin、等它自己退出，不当场结束：回复慢的时候正是它在换凭据的时候
+    #[test]
+    fn timeout_also_waits_for_the_child_to_exit_on_its_own() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let (_root, working_dir) = temp_probe_dir();
+            let scripts = tempfile::tempdir().unwrap();
+            let program = write_script(
+                scripts.path(),
+                "slow-silent.sh",
+                "#!/bin/sh\nwhile IFS= read -r line; do :; done\n/bin/sleep 1\n: > exited.marker\n",
+            );
+            let mut spec = base_spec(program, working_dir.clone());
+            spec.timeout = StdDuration::from_millis(200);
+            spec.exit_grace = crate::test_timing::CHILD_OK;
+            spec.until = Box::new(|_| false);
+
+            let err = run_probe(spec).await.expect_err("应该超时");
+            assert!(matches!(err, ProbeError::Timeout { .. }));
+            assert!(
+                working_dir.join("exited.marker").exists(),
+                "超时后照样等它做完收尾"
+            );
         });
     }
 

@@ -113,11 +113,11 @@ test("R5 R6：多位置表里 Copilot 列头多一行 .mcp.json 的说明，Clau
   );
   const column = (id: string) => table.columns.find((c) => c.id === id)!;
   // Claude 一组（#251）：组里每格的名字是它自己的产品名，组头写品牌名
+  // Claude Code 只占一列（#495）：用户级与项目都在这一列
   assert.deepEqual(
     table.columns.map((c) => [c.id, c.name, c.group?.name ?? ""]),
     [
       ["claude-code", "Claude Code", "Claude"],
-      ["claude-code:team", "Claude Code", "Claude"],
       ["claude-desktop", "Claude Desktop", "Claude"],
       ["github-copilot", "GitHub Copilot", ""],
     ],
@@ -126,24 +126,12 @@ test("R5 R6：多位置表里 Copilot 列头多一行 .mcp.json 的说明，Clau
     mcpColumnNote(column("github-copilot")),
     "Copilot 也会读这个项目的 .mcp.json（Claude Code 那一份）",
   );
-  // Claude Code 两格合组时，列头提示框多一行说存在哪、所以谁能用
-  assert.equal(
-    mcpColumnNote(column("claude-code")),
-    "存在你这台电脑的 ~/.claude.json 里，不进仓库，只有你能用",
-  );
-  assert.equal(
-    mcpColumnNote(column("claude-code:team")),
-    "存在项目里的 .mcp.json，随仓库提交，队友拉下来也能用",
-  );
+  // 合成一列后列头不再分「存在哪」
+  assert.equal(mcpColumnNote(column("claude-code")), undefined);
   // Claude Desktop 只有用户级：项目行上没有它的格
   assert.equal(column("claude-desktop").targets.has(p), false);
   assert.deepEqual(mcpBlankTip("app", column("claude-desktop")), {
     tip: "Claude 桌面应用没有项目级的 MCP",
-  });
-  // 用户级的行在团队共享那一格：说团队共享只在项目里；写在哪个文件是第二行（spec #239 第 44 条）
-  assert.deepEqual(mcpBlankTip("用户级", column("claude-code:team")), {
-    tip: "团队共享只在项目中可用",
-    detail: "写入项目的 .mcp.json",
   });
   // 别的列照旧
   assert.deepEqual(mcpBlankTip("用户级", { id: "codex", harnessId: "codex", sentence: "Codex" }), {
@@ -178,9 +166,36 @@ const tableOf = (locations: McpLocation[], keys: string[]) => {
   );
 };
 const heads = (table: ReturnType<typeof mergeMcpDomains>) =>
-  table.columns.map((c) => [c.id, c.scope ?? "", c.group?.name ?? ""]);
+  table.columns.map((c) => [c.id, c.badge ?? "", c.group?.name ?? ""]);
 
 const P = "project:/w/app";
+
+// ===== #494：合组列头的角标（取代 #405 的小标） =====
+
+test("#494 合组角标：Code 带框终端、Desktop / 桌面版 显示器，不随界面语言、不写小字", () => {
+  const zhProducts = PRODUCTS.map((p) =>
+    p.id === "claude-desktop"
+      ? { ...p, name: "Claude 桌面应用" }
+      : p.id === "kimi-desktop"
+        ? { ...p, name: "Kimi 桌面版" }
+        : p,
+  );
+  const locations = [
+    loc("claude-code", "claude-code", "Claude Code · User MCPs"),
+    loc("claude-desktop", "claude-desktop", "Claude Desktop"),
+    loc("kimi-cli", "kimi-cli", "Kimi Code"),
+    loc("kimi-desktop", "kimi-desktop", "Kimi Desktop"),
+  ];
+  const table = mergeMcpDomains(
+    mcpDomains(overview(locations)).filter((d) => d.key === "global"),
+    zhProducts,
+  );
+  assert.deepEqual(
+    table.columns.map((c) => c.badge),
+    ["terminal", "monitor", "terminal", "monitor"],
+  );
+});
+
 /// core 的位置先后：agent 一家一家来，用户级在前、各项目在后；Claude Desktop 紧跟 Claude Code（mcp_columns）
 const allLocations = (withDesktop: boolean): McpLocation[] => [
   loc("claude-code", "claude-code", "Claude Code · User MCPs"),
@@ -195,12 +210,11 @@ const allLocations = (withDesktop: boolean): McpLocation[] => [
   loc(`${P}::gemini-cli`, "gemini-cli", "Gemini CLI", P),
 ];
 
-test("用户级：同属 Claude 的 Claude Code、Claude Desktop 合组，组头 CLAUDE、小标 CODE / DESKTOP（#251）；5 格每格 76", async () => {
-  const { agentColumnWidth } = await import("../src/Matrix.tsx");
+test("用户级：同属 Claude 的 Claude Code、Claude Desktop 合组，组 Claude、角标 终端 / 显示器（#251、#494）", async () => {
   const table = tableOf(allLocations(true), ["global"]);
   assert.deepEqual(heads(table), [
-    ["claude-code", "Code", "Claude"],
-    ["claude-desktop", "Desktop", "Claude"],
+    ["claude-code", "terminal", "Claude"],
+    ["claude-desktop", "monitor", "Claude"],
     ["codex", "", ""],
     ["cursor", "", ""],
     ["gemini-cli", "", ""],
@@ -210,9 +224,7 @@ test("用户级：同属 Claude 的 Claude Code、Claude Desktop 合组，组头
     table.columns.map((c) => c.sentence),
     ["Claude Code", "Claude 桌面应用", "Codex", "Cursor", "Gemini CLI"],
   );
-  // 只看用户级时 Claude Code 只有一格：列头提示框不说存在哪（仅自己 / 团队共享才要分）
   assert.equal(mcpColumnNote(table.columns[0]), undefined);
-  assert.equal(agentColumnWidth(table.columns.length), 76);
 });
 
 test("一个品牌只有一列：列头写品牌名、不画组，句子里仍是产品名（只装了 Claude Code，或只装了 Claude Desktop）", () => {
@@ -233,61 +245,58 @@ test("一个品牌只有一列：列头写品牌名、不画组，句子里仍�
   );
 });
 
-test("全部：CLAUDE 一组——Claude Code 两格写 仅自己 / 团队共享，Claude Desktop 写 DESKTOP；6 格每格 64", async () => {
-  const { agentColumnWidth } = await import("../src/Matrix.tsx");
+test("全部：Claude 一组——Claude Code 一列挂终端（#495 合成一列），Claude Desktop 挂显示器", async () => {
   const table = tableOf(allLocations(true), ["global", P]);
   assert.deepEqual(heads(table), [
-    ["claude-code", "仅自己", "Claude"],
-    ["claude-code:team", "团队共享", "Claude"],
-    ["claude-desktop", "Desktop", "Claude"],
+    ["claude-code", "terminal", "Claude"],
+    ["claude-desktop", "monitor", "Claude"],
     ["codex", "", ""],
     ["cursor", "", ""],
     ["gemini-cli", "", ""],
   ]);
-  assert.equal(agentColumnWidth(table.columns.length), 64);
-  // 仅自己＝用户级配置 + 项目的本地配置；团队共享＝项目的 .mcp.json
-  const self = table.columns[0];
-  const team = table.columns[1];
+  // 写进去的那一处：用户级配置、项目的 .mcp.json；项目的本地配置是同一格里另一处（有它也画 ●）
+  const code = table.columns[0];
   assert.deepEqual(
-    [...self.targets.values()].map((t) => t.id),
-    ["claude-code", `${P}::claude-code:local`],
+    [...code.targets.values()].map((t) => t.id),
+    ["claude-code", `${P}::claude-code`],
   );
   assert.deepEqual(
-    [...team.targets.values()].map((t) => t.id),
-    [`${P}::claude-code`],
+    [...(code.alt?.values() ?? [])].map((t) => t.id),
+    [`${P}::claude-code:local`],
   );
-  // 读屏与提示条里的名字说清是哪一格
+  // 读屏与提示条里的名字就是产品名
   assert.deepEqual(
-    table.columns.slice(0, 3).map((c) => c.sentence),
-    ["Claude Code 仅自己", "Claude Code 团队共享", "Claude 桌面应用"],
+    table.columns.slice(0, 2).map((c) => c.sentence),
+    ["Claude Code", "Claude 桌面应用"],
   );
 });
 
-test("只看某个项目：Claude Code 两格与 全部 一模一样（仅自己 / 团队共享），没有 Claude Desktop", () => {
+test("只看某个项目：Claude Code 一列，同 全部；没有 Claude Desktop", () => {
   const table = tableOf(allLocations(true), [P]);
   assert.equal(
     table.columns.some((c) => c.harnessId === "claude-desktop"),
     false,
   );
   assert.deepEqual(heads(table), [
-    ["claude-code", "仅自己", "Claude"],
-    ["claude-code:team", "团队共享", "Claude"],
+    ["claude-code", "", ""],
     ["codex", "", ""],
     ["cursor", "", ""],
     ["gemini-cli", "", ""],
   ]);
+  assert.equal(table.columns[0].name, "Claude");
 });
 
-test("没装 Claude Desktop：全部 下 Claude Code 两格照样合组、排在最前（团队共享不落到最后）", () => {
+test("没装 Claude Desktop：全部 下 Claude 只有 Claude Code 一列，写品牌名、不合组", () => {
   const table = tableOf(allLocations(false), ["global", P]);
   assert.deepEqual(
     table.columns.map((c) => c.id),
-    ["claude-code", "claude-code:team", "codex", "cursor", "gemini-cli"],
+    ["claude-code", "codex", "cursor", "gemini-cli"],
   );
-  assert.equal(table.columns[1].group?.name, "Claude");
+  assert.equal(table.columns[0].group, undefined);
+  assert.equal(table.columns[0].name, "Claude");
 });
 
-test("列只由位置数据推出（#251）：同一品牌两个产品各有一份配置文件就合组，小标是去掉品牌名的产品名", () => {
+test("列只由位置数据推出（#251）：同一品牌两个产品各有一份配置文件就合组，各挂自己产品的角标", () => {
   // 以 Kimi 为例：Kimi Code 与 Kimi 桌面版各写各的 mcp.json（#257 只需在 core 加位置）
   const table = tableOf(
     [
@@ -299,20 +308,19 @@ test("列只由位置数据推出（#251）：同一品牌两个产品各有一�
   );
   assert.deepEqual(heads(table), [
     ["codex", "", ""],
-    ["kimi-cli", "Code", "Kimi"],
-    ["kimi-desktop", "Desktop", "Kimi"],
+    ["kimi-cli", "terminal", "Kimi"],
+    ["kimi-desktop", "monitor", "Kimi"],
   ]);
   assert.equal(table.columns[1].group?.agentId, "kimi-cli");
 });
 
-test("品牌名单还没读回来：各列照位置名，不合组（Claude Code 两格仍按 仅自己 / 团队共享 分）", () => {
+test("品牌名单还没读回来：各列照位置名，不合组（Claude Code 一列）", () => {
   const domains = mcpDomains(overview(allLocations(true)));
   const table = mergeMcpDomains(domains.filter((d) => d.key === "global" || d.key === P));
   assert.deepEqual(
-    table.columns.map((c) => [c.id, c.name, c.scope ?? "", c.group?.name ?? ""]),
+    table.columns.map((c) => [c.id, c.name, c.badge ?? "", c.group?.name ?? ""]),
     [
-      ["claude-code", "Claude Code", "仅自己", "Claude Code"],
-      ["claude-code:team", "Claude Code", "团队共享", "Claude Code"],
+      ["claude-code", "Claude Code", "", ""],
       ["claude-desktop", "Claude Desktop", "", ""],
       ["codex", "Codex", "", ""],
       ["cursor", "Cursor", "", ""],
@@ -321,31 +329,23 @@ test("品牌名单还没读回来：各列照位置名，不合组（Claude Code
   );
 });
 
-test("位置 id → 列：用户级 User 与项目 Local 都是仅自己，项目的 .mcp.json 是团队共享；互斥的另一格", async () => {
-  const { mcpColumnOf, claudeSibling, claudeWhereText, claudeMoveTip } =
-    await import("../src/mcpView.ts");
+test("位置 id → 列：Claude Code 的用户级、项目的 .mcp.json 与本地配置都是一列（#495）；句子里本地配置分得开", async () => {
+  const { mcpColumnOf, mcpLocationSentence, isClaudeLocal } = await import("../src/mcpView.ts");
   assert.equal(mcpColumnOf("claude-code"), "claude-code");
   assert.equal(mcpColumnOf(`${P}::claude-code:local`), "claude-code");
-  assert.equal(mcpColumnOf(`${P}::claude-code`), "claude-code:team");
+  assert.equal(mcpColumnOf(`${P}::claude-code`), "claude-code");
   assert.equal(mcpColumnOf(`${P}::codex`), "codex");
-  assert.equal(claudeSibling("claude-code"), "claude-code:team");
-  assert.equal(claudeSibling("claude-code:team"), "claude-code");
-  assert.equal(claudeSibling("codex"), null);
-  // 项目行的第二行说在哪；用户级的行不写
-  assert.equal(claudeWhereText("claude-code", "CardBox", P), "只在 CardBox、只给你（本地配置）");
+  const local = loc(`${P}::claude-code:local`, "claude-code", "Claude Code · Local MCPs", P);
+  assert.equal(isClaudeLocal({ ...local, selector: "/w/app" }), true);
+  assert.equal(mcpLocationSentence(local), "Claude Code 本地配置");
   assert.equal(
-    claudeWhereText("claude-code:team", "CardBox", P),
-    "写在 CardBox 的 .mcp.json，随仓库分享给团队",
+    mcpLocationSentence(loc(`${P}::claude-code`, "claude-code", "Claude Code · Project MCPs", P)),
+    "Claude Code",
   );
-  assert.equal(claudeWhereText("claude-code", "用户级", "global"), null);
-  assert.deepEqual(claudeMoveTip("claude-code:team", "CardBox"), {
-    verb: "挪到团队共享",
-    detail: "加到 CardBox 的 .mcp.json，并从你的本地配置中删除",
-  });
 });
 
-test("合组列头：一个 Claude 图标 + CLAUDE、一条结构线横跨几格，线下每格小标 + 计数；其余列留出同高的空位", async () => {
-  const { default: Matrix, headerRuns } = await import("../src/Matrix.tsx");
+test("#494 列头 B′：每一列都画自己的品牌标志，同品牌几列在标志右下角挂角标、不写小字；不画组头与横线；两排、所有列同高", async () => {
+  const { default: Matrix } = await import("../src/Matrix.tsx");
   const { render } = await import("./ui-render.ts");
   const claude = { id: "claude", agentId: "claude-code", name: "Claude" };
   const columns = [
@@ -353,7 +353,7 @@ test("合组列头：一个 Claude 图标 + CLAUDE、一条结构线横跨几格
       id: "claude-code",
       agentId: "claude-code",
       name: "Claude Code",
-      scope: "code",
+      badge: "terminal" as const,
       group: claude,
       count: 3,
       tip: "Claude Code · 3 个已加上",
@@ -362,25 +362,17 @@ test("合组列头：一个 Claude 图标 + CLAUDE、一条结构线横跨几格
       id: "claude-desktop",
       agentId: "claude-desktop",
       name: "Claude Desktop",
-      scope: "desktop",
+      badge: "monitor" as const,
       group: claude,
       count: 1,
       tip: "Claude Desktop · 1 个已加上",
     },
     { id: "codex", agentId: "codex", name: "Codex", count: 2, tip: "Codex · 2 个已加上" },
   ];
-  assert.deepEqual(
-    headerRuns(columns).map((run) => [run.group?.id ?? null, run.columns.map((c) => c.id)]),
-    [
-      ["claude", ["claude-code", "claude-desktop"]],
-      [null, ["codex"]],
-    ],
-  );
   const html = render(Matrix, {
     columns,
     rows: [],
     nameLabel: "名称",
-    originLabel: "来源",
     filterText: "",
     onFilterText: () => undefined,
     selected: new Set<string>(),
@@ -388,38 +380,33 @@ test("合组列头：一个 Claude 图标 + CLAUDE、一条结构线横跨几格
     onCell: () => undefined,
     dotWords: "mcp" as const,
   });
-  const group = html.slice(
-    html.indexOf('class="mx-head__group"'),
-    html.indexOf('data-col="codex"'),
-  );
-  assert.match(html, /class="mx-head__group" style="grid-column:span 2"/);
-  // 组头只有一个图标与名字（经 Cap），下面一条结构线
-  assert.equal(group.match(/mx-colbtn__icon/g)?.length, 1);
+  // 没有组头、没有横线
+  assert.doesNotMatch(html, /mx-head__group|mx-headgroup/);
+  const head = (id: string) => {
+    const at = html.indexOf(`data-col="${id}" class="mx-head__col"`);
+    return html.slice(at, html.indexOf("</button>", at));
+  };
+  // 每列：标志（角标挂在标志框里）/ 计数两排，各是一颗排序键；不写名字（#468）、不写小字（#494）
   assert.match(
-    group,
-    /class="mx-colbtn__name"><span class="ss-cap-wrap ss-cap-wrap--label"><span class="ss-cap">Claude</,
+    head("claude-code"),
+    /mx-colbtn__icon[^]*<svg class="mx-colbtn__badge" width="11"[^]*<\/span><span class="mx-colbtn__count">3</,
   );
-  assert.match(group, /class="mx-headgroup__rule"/);
-  // 线下每格：小标 + 计数，各自是一颗排序键（锚点仍按 data-col 找）
-  assert.match(group, /data-col="claude-code" class="mx-head__col"/);
-  assert.match(group, /data-col="claude-desktop" class="mx-head__col"/);
-  assert.match(group, /<span class="ss-cap">code<\/span>[^]*mx-colbtn__count">3</);
-  assert.match(group, /<span class="ss-cap">desktop<\/span>[^]*mx-colbtn__count">1</);
-  assert.doesNotMatch(group, /Claude Code<\/span>|Claude Desktop<\/span>/);
-  // 其余列照旧三层，小标位置留空（同高）
-  const codex = html.slice(html.indexOf('data-col="codex"'));
-  assert.match(codex, /mx-colbtn__icon[^]*>Codex<[^]*mx-colbtn__slot[^]*mx-colbtn__count">2</);
-  // 合组的结构线与留空的高度都用 token
+  assert.match(head("claude-desktop"), /mx-colbtn__badge[^]*mx-colbtn__count">1</);
+  assert.doesNotMatch(head("codex"), /mx-colbtn__badge/);
+  assert.doesNotMatch(html, /mx-colbtn__scope|mx-colbtn__slot|>Code<|>Desktop</);
+  assert.doesNotMatch(html, /Claude Code<\/span>|Claude Desktop<\/span>|>Codex</);
+  // 不留品牌间空：各列等宽
+  assert.doesNotMatch(html, /padding-right:10px/);
+  // 两排各自定高：标志 18 + 下距 4、计数一行高——靠构造等高，不靠内容撑
   const { readFileSync } = await import("node:fs");
   const css = readFileSync(new URL("../src/Matrix.css", import.meta.url), "utf8");
+  const line = "calc\\(var\\(--size-label\\) \\* var\\(--leading-label\\)\\)";
   assert.match(
     css,
-    /\.mx-headgroup__rule \{[^}]*height: 1px;[^}]*background: var\(--ctl-border\);/,
+    /\.mx-colbtn__icon \{[^}]*height: 18px;[^}]*margin-bottom: var\(--space-xxs\);/,
   );
-  assert.match(
-    css,
-    /\.mx-colbtn__slot \{[^}]*calc\(1px \+ 2 \* var\(--space-xxs\) \+ var\(--size-label\) \* var\(--leading-label\)\)/,
-  );
+  assert.match(css, new RegExp(`\\.mx-colbtn__count \\{[^}]*\\bheight: ${line};`));
+  assert.doesNotMatch(css, /mx-colbtn__scope|mx-colbtn__slot|min-height: 19px/);
 });
 
 test("没有合组时列头与今天相同：不留小标空位", async () => {
@@ -429,7 +416,6 @@ test("没有合组时列头与今天相同：不留小标空位", async () => {
     columns: [{ id: "codex", agentId: "codex", name: "Codex", count: 2, tip: "Codex" }],
     rows: [],
     nameLabel: "名称",
-    originLabel: "来源",
     filterText: "",
     onFilterText: () => undefined,
     selected: new Set<string>(),

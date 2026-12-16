@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import { dupGroupKey, dupGroupsOf, dupStripSentence, dupStripWanted } from "../src/dupNotice.ts";
 
@@ -41,6 +42,7 @@ test("提示条：有没关掉过的同名才出；关掉的这一批不再出�
   assert.equal(dupStripWanted(new Map(), new Set()), false);
 });
 
+// 提示条始终一行（#418）：主句只说几个 skill 有同名的，「同一个范围里只能用上一份」进悬停（skills.dupStrip.tip）
 test("提示条的一句：几个 skill、两份还是几份", () => {
   assert.equal(
     dupStripSentence(
@@ -49,12 +51,9 @@ test("提示条的一句：几个 skill、两份还是几份", () => {
         ["a|y", 2],
       ]),
     ),
-    "2 个 skill 在同一个生效范围里有两份同名的，只能用上一份",
+    "2 个 skill 有两份同名的",
   );
-  assert.equal(
-    dupStripSentence(new Map([["a|x", 3]])),
-    "1 个 skill 在同一个生效范围里有几份同名的，只能用上一份",
-  );
+  assert.equal(dupStripSentence(new Map([["a|x", 3]])), "1 个 skill 有几份同名的");
 });
 
 test("推荐保留：一模一样留 .agents 里的；不一样留改得最近的；读数不齐或分不出不推荐", async () => {
@@ -76,7 +75,11 @@ test("推荐保留：一模一样留 .agents 里的；不一样留改得最近�
       ],
       now,
     ),
-    { key: "store", reason: "两份一模一样，留 .agents 里的这份（多数 agent 直接读这里）" },
+    {
+      key: "store",
+      reason: "两份一模一样，留通用仓库里的这份（多数 agent 直接读这里）",
+      why: "多数 agent 直接读这里",
+    },
   );
   // 一模一样、都不在通用仓库（ego lite 两个版本各带一份）：留较新的
   assert.deepEqual(
@@ -87,7 +90,7 @@ test("推荐保留：一模一样留 .agents 里的；不一样留改得最近�
       ],
       now,
     ),
-    { key: "new", reason: "两份一模一样，这份较新（9月28日）" },
+    { key: "new", reason: "两份一模一样，这份较新（9月28日）", why: "它较新（9月28日）" },
   );
   // 一模一样、一样新、都不在通用仓库：真的留哪份都一样，不推荐
   assert.equal(
@@ -106,7 +109,7 @@ test("推荐保留：一模一样留 .agents 里的；不一样留改得最近�
       ],
       now,
     ),
-    { key: "weibo", reason: "两份内容不一样，这份改得最近（9月28日）" },
+    { key: "weibo", reason: "两份内容不一样，这份改得最近（9月28日）", why: "它改得最近" },
   );
   // 读数没齐、时间读不到、一样新：不推荐
   assert.equal(
@@ -175,4 +178,18 @@ test("应用包里的原件：认得出应用；只留这份按不了、说原�
 test("只看这些开着、同名都只留了一份之后提示条那一句", async () => {
   const { dupsDone } = await import("../src/dupNotice.ts");
   assert.equal(dupsDone(), "同名的都只留了一份");
+});
+
+// #513：同名原件是冲突类——左端「!」、能关（这一批不再提示），排队在失效链接之后、有新版本之前；
+// `只看这些` 开着、都只留了一份之后冲突已经没了，不带「!」
+test("同名原件那条（SkillsTab）：冲突类登记在有新版本之前；有同名时带「!」（读屏名「要你注意」）、× 照旧能关", () => {
+  const tabs = readFileSync(new URL("../src/SkillsTab.tsx", import.meta.url), "utf8");
+  assert.match(
+    tabs,
+    /key: "dup",\s+want: [^\n]+,\s+tier: "conflict",\s+filtering: onlyDups,\s+\},\s+\{\s+key: "update",[^}]*tier: (?:stripFailures\.length > 0 \? "conflict" : )?"news"/,
+  );
+  assert.match(
+    tabs,
+    /<NoticePanel\s+scope="section"\s+mark=\{dupGroups\.size > 0\}\s+markLabel=\{t\("common\.noticePanel\.attention"\)\}\s+\{\.\.\.slot\}[\s\S]*?onClose=\{[\s\S]*?dismissTitle=\{t\("skills\.dupStrip\.dismiss"\)\}/,
+  );
 });

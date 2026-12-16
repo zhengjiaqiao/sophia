@@ -4,7 +4,10 @@
 //! 写什么由 core 的 `claude_models::desktop` 算（纯函数：`plan_apply` / `plan_restore` / `inspect`）；
 //! 这里决定什么时候写（桌面应用不在运行，每次写之前在同一动作里重查）、先记后写（`applied.phase`）、
 //! 失败时撤回或留给「重新写入 / 再试一次」前滚，以及路由与 Claude 清单。
-use super::{internal, Agent, App, AppError, Untouched};
+use super::{
+    data_unread, file_write_sentence, folder_failed, internal, merged_detail, open_failed,
+    system_failed, Agent, App, AppError, Untouched,
+};
 use crate::claude_desktop;
 use sophia_core::claude_models::desktop::{
     self, Desired, DesktopError, DesktopSnapshot, Foreign, Plan, RoleModel, TOKEN_PLACEHOLDER,
@@ -96,8 +99,35 @@ struct RoutingModel {
     label: String,
 }
 
+/// 桌面应用配置文件读写的错误：一句话给人看，读写失败且分不出原因的，系统原文去隐私后进详情
 fn desktop_error(error: DesktopError) -> AppError {
-    AppError::new(error.code(), error.to_string())
+    let app_error = AppError::new(error.code(), error.to_string());
+    match error.detail() {
+        Some(detail) => app_error.with_detail(sophia_core::redact::redact(detail)),
+        None => app_error,
+    }
+}
+
+/// 配置写好了但没能重新打开 Claude：等不到它在运行（`TimedOut`）的那一句原样作一句，别的只说重新打开失败，系统原文进详情
+fn reopen_failed(raw: &io::Error) -> AppError {
+    open_failed(raw, || sophia_core::t!("models.claude.reopenFailed"))
+}
+
+/// 配置没写成（`error` 是写失败的那一个，它的详情接着带上）：Claude 已按原来的设置打开（`reopen_error` 为 None），
+/// 或也没能重新打开（系统原文去隐私后接在详情后面）。一句话里不放系统原文
+pub(super) fn not_written(error: AppError, reopen_error: Option<&io::Error>) -> AppError {
+    let code = error.code;
+    let reason = error.message;
+    match reopen_error {
+        None => {
+            let message = sophia_core::t!("models.claude.notWrittenReopened", reason = reason);
+            AppError::new(code, message).with_detail(error.detail.unwrap_or_default())
+        }
+        Some(raw) => {
+            let message = sophia_core::t!("models.claude.notWrittenNotReopened", reason = reason);
+            AppError::new(code, message).with_detail(merged_detail(error.detail.as_deref(), raw))
+        }
+    }
 }
 
 /// Claude 的路由清单在数据目录下的位置；路由每个请求重读
@@ -163,11 +193,11 @@ fn profile_models(profile: Option<&[u8]>) -> Vec<ProfileModel> {
 
 impl App {
     pub(super) fn load_claude(&self) -> Result<ClaudeGatewaySettings, AppError> {
-        (self.deps.load_claude)().map_err(internal)
+        (self.deps.load_claude)().map_err(data_unread)
     }
 
     pub(super) fn save_claude(&self, settings: &ClaudeGatewaySettings) -> Result<(), AppError> {
-        (self.deps.save_claude)(settings).map_err(internal)
+        (self.deps.save_claude)(settings).map_err(|e| self.data_unsaved(e))
     }
 
     pub(super) fn claude_routing_path(&self) -> PathBuf {
@@ -325,15 +355,18 @@ impl App {
     fn write_claude_routing(&self, routing: &ClaudeRouting) -> Result<(), AppError> {
         let path = self.claude_routing_path();
         if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(internal)?;
+            std::fs::create_dir_all(parent).map_err(|e| folder_failed(&path, &e))?;
         }
-        let bytes = serde_json::to_vec_pretty(routing).map_err(internal)?;
+        let bytes = serde_json::to_vec_pretty(routing).map_err(|e| {
+            internal(file_write_sentence(&path, None))
+                .with_detail(sophia_core::redact::redact(&e.to_string()))
+        })?;
         self.write_own_file(&path, &bytes)
     }
 
     /// 网关的地址、协议、短名变了：已写进 Claude 清单的角色不动，只把它们所属网关的上游信息换成现在的；
     /// 已删掉的网关从清单里拿掉（那一档请求在重启生效前报 R14 的 500）。路由每个请求重读，立刻生效
-    fn refresh_claude_routing(&self) -> Result<(), AppError> {
+    pub(super) fn refresh_claude_routing(&self) -> Result<(), AppError> {
         let list = self.load_models()?;
         let path = self.claude_routing_path();
         let Ok(bytes) = std::fs::read(&path) else {
@@ -708,10 +741,9 @@ impl App {
             }
         };
         (self.deps.desktop_open)().map_err(|e| {
-            AppError::new(
-                "internal",
-                sophia_core::t!("models.claude.openFailed", error = e),
-            )
+            open_failed(&e, || {
+                sophia_core::t!("models.desktop.openFailed", app = "Claude")
+            })
         })?;
         Ok(warnings)
     }
@@ -726,9 +758,9 @@ impl App {
             if e.kind() == io::ErrorKind::TimedOut {
                 AppError::new("desktop_busy", claude_desktop::busy_message())
             } else {
-                AppError::new(
-                    "internal",
-                    sophia_core::t!("models.desktop.quitFailed", app = "Claude", error = e),
+                system_failed(
+                    sophia_core::t!("models.desktop.quitFailed", app = "Claude"),
+                    &e,
                 )
             }
         })?;
@@ -740,22 +772,9 @@ impl App {
         let opened = (self.deps.desktop_open)();
         match (written, opened) {
             (Ok(warnings), Ok(())) => Ok(warnings),
-            (Ok(_), Err(e)) => Err(AppError::new(
-                "internal",
-                sophia_core::t!("models.claude.reopenFailed", error = e),
-            )),
-            (Err(error), Ok(())) => Err(AppError::new(
-                error.code,
-                sophia_core::t!("models.claude.notWrittenReopened", reason = error.message),
-            )),
-            (Err(error), Err(e)) => Err(AppError::new(
-                error.code,
-                sophia_core::t!(
-                    "models.claude.notWrittenNotReopened",
-                    error = e,
-                    reason = error.message
-                ),
-            )),
+            (Ok(_), Err(e)) => Err(reopen_failed(&e)),
+            (Err(error), Ok(())) => Err(not_written(error, None)),
+            (Err(error), Err(e)) => Err(not_written(error, Some(&e))),
         }
     }
 
@@ -791,9 +810,9 @@ impl App {
                 if e.kind() == io::ErrorKind::TimedOut {
                     AppError::new("desktop_busy", claude_desktop::busy_message())
                 } else {
-                    AppError::new(
-                        "internal",
-                        sophia_core::t!("models.desktop.quitFailed", app = "Claude", error = e),
+                    system_failed(
+                        sophia_core::t!("models.desktop.quitFailed", app = "Claude"),
+                        &e,
                     )
                 }
             })?;
@@ -808,22 +827,9 @@ impl App {
         }
         match (written, (self.deps.desktop_open)()) {
             (Ok(()), Ok(())) => Ok(()),
-            (Ok(()), Err(e)) => Err(AppError::new(
-                "internal",
-                sophia_core::t!("models.claude.reopenFailed", error = e),
-            )),
-            (Err(error), Ok(())) => Err(AppError::new(
-                error.code,
-                sophia_core::t!("models.claude.notWrittenReopened", reason = error.message),
-            )),
-            (Err(error), Err(e)) => Err(AppError::new(
-                error.code,
-                sophia_core::t!(
-                    "models.claude.notWrittenNotReopened",
-                    error = e,
-                    reason = error.message
-                ),
-            )),
+            (Ok(()), Err(e)) => Err(reopen_failed(&e)),
+            (Err(error), Ok(())) => Err(not_written(error, None)),
+            (Err(error), Err(e)) => Err(not_written(error, Some(&e))),
         }
     }
 

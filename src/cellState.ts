@@ -60,6 +60,10 @@ export function viewOf(cell: Cell, target: Target, agentLabel: string, skill: st
     // 可点的几种不给 reason：关掉/开启之后要说的那句由调用方汇总，见 CellView.reason
     case "linked":
       return { dot: "linked", clickable: true };
+    case "linkedVia":
+      // 经它读的另一个文件夹里的链接读到（#487）：对用户是「有」，画 ●；点了移除那个文件夹里的那一条
+      // （会让别的 agent 一起失去它时先确认，见 SkillsTab）
+      return { dot: "linked", clickable: true };
     case "missing":
       // 目录还不存在也照样可点：建链接时顺手把目录建出来
       return { dot: "missing", clickable: true };

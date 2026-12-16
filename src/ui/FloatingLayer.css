@@ -21,10 +21,31 @@
   z-index: calc(var(--z-confirm) + 1);
 }
 
+/* 从提示条里打开的浮层（退回不完整那一窗的「!」原文，#498）：高过浮起小窗（--z-toast），仍低过确认框 */
+.ss-layer--over-toast {
+  z-index: calc(var(--z-toast) + 1);
+}
+
+/* 淡遮罩（DESIGN「Elevation」：--veil × --veil-soft，浅色 ink 10%、深色凹面色 28%）：浮层背后整窗一层，只把页面推后一点，
+   不是弹窗的遮罩。点它＝点外面，由浮层自己接。低过浮层一层。选模型浮层、每页顶部提示的浮层（#579）共用 */
+.ss-veil {
+  position: fixed;
+  inset: 0;
+  z-index: calc(var(--z-layer) - 1);
+  background: var(--veil);
+  opacity: var(--veil-soft);
+}
+
+.ss-veil[data-away] {
+  visibility: hidden;
+}
+
 .ss-layer__scroll {
   box-sizing: border-box;
   min-height: 0;
   overflow-y: auto;
+  /* 列表滚到头不把滚动传给后面的页面 */
+  overscroll-behavior: contain;
 }
 
 /* 滚动区被压矮时，里面的项不跟着压扁（1px 的组间 hairline 会被压成 0） */

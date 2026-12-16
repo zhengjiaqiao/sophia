@@ -324,8 +324,13 @@ pub enum DesktopError {
     Foreign(Foreign),
     /// 文件在操作期间（或崩溃之后、前滚之前）被别的程序改了，没有覆盖
     Changed { file: DesktopFile },
-    /// 读写本身失败
-    Io { file: DesktopFile, message: String },
+    /// 读写本身失败。`reason` 是说得出的人话原因（磁盘满、没权限、只读），分不出的为 None，一句话里只写主句；
+    /// `detail` 是系统原文（未去隐私，由调用方去隐私后放进错误的详情），说得出原因时为 None
+    Io {
+        file: DesktopFile,
+        reason: Option<String>,
+        detail: Option<String>,
+    },
 }
 
 impl DesktopError {
@@ -346,10 +351,40 @@ impl DesktopError {
         }
     }
 
+    /// 读失败，或分不出原因的失败：只有主句，系统原文进 `detail`
     fn io(file: DesktopFile, error: impl fmt::Display) -> Self {
         DesktopError::Io {
             file,
-            message: error.to_string(),
+            reason: None,
+            detail: Some(error.to_string()),
+        }
+    }
+
+    /// 写 `path` 没写成：磁盘满、没权限、只读说人话原因，别的只有主句、原文进 `detail`（原文同时进日志）
+    fn write_io(file: DesktopFile, path: &Path, error: &io::Error) -> Self {
+        let reason = atomicfile::write_failure_reason(path, error);
+        DesktopError::Io {
+            file,
+            detail: reason.is_none().then(|| error.to_string()),
+            reason,
+        }
+    }
+
+    /// 备份 `path` 没做成：同上，原因带「备份时」
+    fn backup_io(file: DesktopFile, path: &Path, error: &io::Error) -> Self {
+        let reason = atomicfile::backup_failure_text(path, error);
+        DesktopError::Io {
+            file,
+            detail: reason.is_none().then(|| error.to_string()),
+            reason,
+        }
+    }
+
+    /// 系统原文（去隐私前）；一句话里不出现，由调用方放进错误的详情
+    pub fn detail(&self) -> Option<&str> {
+        match self {
+            DesktopError::Io { detail, .. } => detail.as_deref(),
+            _ => None,
         }
     }
 }
@@ -365,11 +400,18 @@ impl fmt::Display for DesktopError {
             // 不说是哪一份：条目名是别的工具自己写的，界面上一律说「别的第三方配置」
             DesktopError::Foreign(_) => f.write_str(&crate::t!("models.desktop.foreign")),
             DesktopError::Changed { .. } => f.write_str(&crate::t!("models.desktop.changed")),
-            DesktopError::Io { file, message } => f.write_str(&crate::t!(
-                "models.desktop.ioFailed",
+            DesktopError::Io {
+                file,
+                reason: Some(reason),
+                ..
+            } => f.write_str(&crate::t!(
+                "models.desktop.ioFailedReason",
                 file = file.label(),
-                error = message
+                reason = reason
             )),
+            DesktopError::Io { file, .. } => {
+                f.write_str(&crate::t!("models.desktop.ioFailed", file = file.label()))
+            }
         }
     }
 }
@@ -1151,19 +1193,15 @@ pub fn apply_step(
         return Err(DesktopError::Changed { file });
     }
     if let (FileState::Present(snap), true) = (expected, file != DesktopFile::Profile) {
-        atomicfile::backup(&path, snap, BACKUP_SUFFIX, backups).map_err(|e| {
-            DesktopError::io(
-                file,
-                atomicfile::backup_failure_text(&path, &e).unwrap_or_else(|| e.to_string()),
-            )
-        })?;
+        atomicfile::backup(&path, snap, BACKUP_SUFFIX, backups)
+            .map_err(|e| DesktopError::backup_io(file, &path, &e))?;
     }
     let changed = |error: io::Error| {
         if error.to_string() == "changed" {
             DesktopError::Changed { file }
         } else {
-            // 磁盘满、没权限、只读说人话，原文进日志（spec 2026-10-04-local-diagnostics R12）
-            DesktopError::io(file, atomicfile::write_error_text(&path, &error))
+            // 磁盘满、没权限、只读说人话；分不出的只说主句，原文进 detail（spec 2026-10-04-local-diagnostics R12）
+            DesktopError::write_io(file, &path, &error)
         }
     };
     match &step.after {
@@ -1175,7 +1213,7 @@ pub fn apply_step(
             if !atomicfile::same(&path, expected) {
                 return Err(DesktopError::Changed { file });
             }
-            fs::remove_file(&path).map_err(|error| DesktopError::io(file, error))
+            fs::remove_file(&path).map_err(|error| DesktopError::write_io(file, &path, &error))
         }
     }
 }

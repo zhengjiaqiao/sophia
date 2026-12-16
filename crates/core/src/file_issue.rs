@@ -25,7 +25,7 @@ pub struct FileIssue {
     pub path: PathBuf,
     /// 格式有误时出错的那一行（从 1 数）；不知道为 None
     pub line: Option<usize>,
-    /// 给人看的一句（当前语言）：`~/.codex/config.toml 不归你的账户所有，读不了（多半是用 sudo 运行过 Codex）`
+    /// 给人看的一句（当前语言）：`~/.codex/config.toml 不归你的账户所有，无法读取（多半是用 sudo 运行过 Codex）`
     pub reason: String,
     /// 技术原文（已去隐私）
     pub detail: String,
@@ -257,14 +257,14 @@ mod tests {
         let own = FileIssue::from_io(&path, &error, Some(mine), true);
         assert_eq!(own.kind, FileIssueKind::Permission);
         let file = path.display().to_string();
-        assert_eq!(own.reason, format!("{file} 没有读取权限，读不了"));
+        assert_eq!(own.reason, format!("{file} 没有读取权限"));
         let other = FileIssue::from_io(&path, &error, Some(mine + 1), true);
         assert_eq!(
             other.reason,
-            format!("{file} 不归你的账户所有，读不了（多半是用 sudo 运行过 Codex）")
+            format!("{file} 不归你的账户所有，无法读取（多半是用 sudo 运行过 Codex）")
         );
         let sophia = FileIssue::from_io(&path, &error, Some(mine + 1), false);
-        assert_eq!(sophia.reason, format!("{file} 不归你的账户所有，读不了"));
+        assert_eq!(sophia.reason, format!("{file} 不归你的账户所有，无法读取"));
         assert!(own.detail.starts_with("open "), "{}", own.detail);
         chmod(&path, 0o644);
     }
@@ -290,7 +290,7 @@ mod tests {
         let error = io::Error::other("disk on fire");
         let issue = FileIssue::from_io(Path::new("/tmp/a.json"), &error, None, false);
         assert_eq!(issue.kind, FileIssueKind::Other);
-        assert_eq!(issue.reason, "/tmp/a.json 读不了");
+        assert_eq!(issue.reason, "无法读取 /tmp/a.json");
         assert!(issue.detail.contains("disk on fire"));
         assert_eq!(line_at("a\nb\nc", 0), 1);
         assert_eq!(line_at("a\nb\nc", 2), 2);

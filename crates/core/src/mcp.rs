@@ -4,7 +4,8 @@ use crate::discovery::Env;
 use crate::fs::normalize;
 use crate::jsonedit::{self, Layout, NoDuplicates};
 use crate::models::{AutoRun, Harness};
-use crate::redact::{has_key_shaped, secretish, url_without_secrets};
+use crate::redact::{has_key_shaped, secretish, token_like, url_without_secrets};
+pub use about::{McpAbout, McpCatalogAbout};
 use agents::Dialect;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -13,13 +14,15 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+mod about;
 mod agents;
 #[cfg(test)]
 mod batch1_tests;
+mod commit;
 mod define;
+mod fingerprint;
 #[cfg(test)]
 mod helper_tests;
-mod keep;
 #[cfg(test)]
 mod keyhint_scope_tests;
 #[cfg(test)]
@@ -34,17 +37,17 @@ mod patch;
 mod patch_tests;
 mod removal;
 pub mod sources;
-#[cfg(feature = "weiboap")]
-mod weiboap;
+pub mod sync;
 #[cfg(test)]
 mod workbuddy_tests;
 
-pub use define::{check_targets, parse_mcp_text, placeholder_fields, write_definitions};
-pub use keep::{
-    execute_keep, execute_keep_minding_keys, keep_key_hints, keep_revision, prepare_keep,
-    prepare_keep_seen, McpKeepAction, McpKeepPlan,
+pub use commit::{
+    commit_view, move_written_to_local, set_commit, uncommit_written, McpCommitBlock,
+    McpCommitPart, McpCommitRow, McpCommitView,
 };
-pub use keyhints::{execute_minding_keys, ignore_targets, key_hints, McpKeyHint};
+pub use define::{check_targets, parse_mcp_text, placeholder_fields, write_definitions};
+pub use fingerprint::watched_fingerprint;
+pub use keyhints::{execute_minding_keys, key_hints, McpKeyHint};
 pub use removal::{
     execute_removal, prepare_original_removal, McpRemovalPlan, McpRemoveAction, McpRemoveItem,
 };
@@ -52,6 +55,12 @@ pub use removal::{
 /// 这个 agent 能不能出现在 MCP 页
 pub fn supports(harness_id: &str) -> bool {
     agents::agent(harness_id).is_some()
+}
+
+/// 各家项目级 MCP 配置文件的位置（相对项目根，按 agent 表先后；没有项目级的不在其中）。
+/// 「生效范围」的项目自动检测认它（`discovery::detect_projects`，#632），不另写一份名单
+pub fn project_config_files() -> impl Iterator<Item = &'static str> {
+    agents::AGENTS.iter().filter_map(|agent| agent.project)
 }
 
 /// 写进去以后要用户在它自己的界面里点「信任」才会连上的 agent，打开它用的应用标识（#256；记在 MCP agent 表里）。
@@ -125,6 +134,9 @@ pub struct McpAutoImportRule {
     /// 一项没写进去的执行不记、不覆盖上一次（见 `record_auto_runs`）。旧文件没有这个字段，读成 `None`
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_auto: Option<AutoRun>,
+    /// 配置文件页这一行的自动同步开着（#646）。目标由这个范围勾选的 agent 推出来（`sync::follow`），一家都没勾、
+    /// 只勾了来源自己那家时目标为空，开关照样记着开。旧文件没有这个字段：有目标就是开着（#646 之前没有目标的规则不写东西）
+    pub on: bool,
 }
 
 impl McpAutoImportRule {
@@ -156,6 +168,8 @@ struct McpAutoImportRuleFile {
     target_baselines: BTreeMap<String, BTreeSet<String>>,
     #[serde(default)]
     last_auto: Option<AutoRun>,
+    #[serde(default)]
+    on: Option<bool>,
 }
 
 /// 旧的整条 `excluded` 按「对当时的所有目标都生效」拆进各目标的名单，老规则的行为不变。
@@ -172,6 +186,7 @@ impl From<McpAutoImportRuleFile> for McpAutoImportRule {
             }
         }
         target_excluded.retain(|_, names| !names.is_empty());
+        let on = file.on.unwrap_or(!file.targets.is_empty());
         McpAutoImportRule {
             source: file.source,
             target_domain: file.target_domain,
@@ -181,6 +196,7 @@ impl From<McpAutoImportRuleFile> for McpAutoImportRule {
             baseline: file.baseline,
             target_baselines: file.target_baselines,
             last_auto: file.last_auto,
+            on,
         }
     }
 }
@@ -276,6 +292,9 @@ pub struct McpOverview {
     /// `scan` 不填，命令层按订阅记录填（见 `sources::attach`）；自己的位置不在里面
     #[serde(default)]
     pub subscribed: BTreeMap<String, Vec<String>>,
+    /// 仓库项目里每一行的提交状态（#495）。`scan` 不填，命令层按扫描结果现查后填（`commit_view`）
+    #[serde(default, skip_serializing_if = "McpCommitView::is_empty")]
+    pub commit: McpCommitView,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct McpDiscovery {
@@ -302,7 +321,7 @@ pub fn location_ref(location: &McpLocation) -> McpLocationRef {
 }
 
 /// 新建或更新一条自动添加规则（同一来源 + 目标域即同一条）：目标集合整体换成 `targets`，
-/// 跨域许可随之更新。规则从无到有（新建，或原先没有目标）时拍 baseline：来源位置此刻的
+/// 跨域许可随之更新。规则从无到有（新建，或原先关着）时拍 baseline：来源位置此刻的
 /// 全部 MCP 名，排除名单清空；已生效的规则改目标不重拍整条的 baseline，排除名单也保留，
 /// 只给新加的目标单独拍一份（`target_baselines`）：新目标同样只管从它加进来起新出现的，
 /// 不把建规则之后出现过的补写过去（与 skill 的 `upsert_auto_link` 同一修法）；撤掉的目标
@@ -324,7 +343,8 @@ pub fn upsert_auto_import(
         .iter()
         .position(|rule| rule.source.id == source.id && rule.target_domain == target_domain);
     match existing {
-        Some(i) if !rules[i].targets.is_empty() => {
+        // 开着的规则（#646 起目标可以为空）：保留 baseline 与排除名单，只给新目标拍一份
+        Some(i) if rules[i].on => {
             let rule = &mut rules[i];
             rule.source = location_ref(source);
             for target in &targets {
@@ -350,6 +370,7 @@ pub fn upsert_auto_import(
                 baseline: Some(snapshot()),
                 target_baselines: BTreeMap::new(),
                 last_auto: None,
+                on: true,
             });
         }
     }
@@ -473,7 +494,7 @@ fn source_names(overview: &McpOverview, source_id: &str) -> BTreeSet<String> {
 /// 从而不会向规则或持久化 DTO 泄露配置值、环境变量或请求头。
 pub fn auto_selections(overview: &McpOverview, rules: &[McpAutoImportRule]) -> Vec<McpSelection> {
     let mut out = BTreeSet::new();
-    for rule in rules {
+    for rule in rules.iter().filter(|r| r.on) {
         // 规则只管以后新出现的：没有 baseline 就分不清哪些是新的，宁可不补
         let Some(baseline) = &rule.baseline else {
             continue;
@@ -500,12 +521,23 @@ pub fn auto_selections(overview: &McpOverview, rules: &[McpAutoImportRule]) -> V
                 continue;
             }
             let baseline = rule.target_baselines.get(&target.id).unwrap_or(baseline);
+            // 项目里 Claude Code 的本地配置与 `.mcp.json` 在表格上是一列（#495）：另一处已有的不再写第二份
+            let sibling = claude_sibling(&overview.locations, target);
+            let held_beside = |name: &str| {
+                sibling.is_some_and(|other| {
+                    overview
+                        .entries
+                        .iter()
+                        .any(|e| e.source_id == other.id && e.name == name)
+                })
+            };
             for entry in overview.entries.iter().filter(|entry| {
                 entry.source_id == source.id
                     && entry.reason.is_none()
                     && is_supported_transport(&entry.transport)
                     && !rule.is_excluded(&target.id, &entry.name)
                     && !baseline.contains(&entry.name)
+                    && !held_beside(&entry.name)
             }) {
                 if entry
                     .cells
@@ -530,6 +562,18 @@ pub fn auto_selections(overview: &McpOverview, rules: &[McpAutoImportRule]) -> V
         .collect()
 }
 
+/// 项目里 Claude Code 的另一处：本地配置 ↔ `.mcp.json`（同一个项目、同一个 agent）；别的位置为 None
+fn claude_sibling<'a>(locations: &'a [McpLocation], at: &McpLocation) -> Option<&'a McpLocation> {
+    if at.harness_id != "claude-code" || at.domain == "global" {
+        return None;
+    }
+    locations.iter().find(|l| {
+        l.harness_id == "claude-code"
+            && l.domain == at.domain
+            && l.selector.is_some() != at.selector.is_some()
+    })
+}
+
 fn is_supported_transport(transport: &str) -> bool {
     matches!(transport, "stdio" | "http" | "sse")
 }
@@ -550,7 +594,7 @@ pub struct McpReport {
     /// 命令层把 `undo` 登记进内存后填的撤销 id；core 从不填。没有可撤销的写入时为 `None`。
     #[serde(default)]
     pub undo_id: Option<String>,
-    /// 勾了「同时加进 .gitignore」、配置写成了，`.gitignore` 却没写成：整句原因（`mcp.report.gitignoreFailed`）
+    /// 勾了「不随仓库提交」、配置写成了，`.gitignore` 却没写成：整句原因（`mcp.report.gitignoreFailed`）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gitignore_failed: Option<String>,
     /// 密钥提醒（移动 / 复制、自动同步规则）：来源被忽略，写成之后目标也自动加进了 `.gitignore`。
@@ -562,14 +606,14 @@ pub struct McpReport {
     #[serde(default, skip_serializing_if = "is_false")]
     pub key_exposed: bool,
     /// `key_exposed` 里还能补加进 `.gitignore` 的目标（位置 id）：点格子写入的提示条据此给「加进 .gitignore」，
-    /// 点了交给 `ignore_targets`（产品负责人 2026-10-06）
+    /// 点了「改为不提交」交给 `uncommit_written`（#492）
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ignorable: Vec<String>,
     /// 密钥提醒：像密钥的值写进了已被 git 跟踪的项目文件（`Tracked`，加进 `.gitignore` 也挡不住）。
     /// 没问过用户的入口（点格子写入、自动同步规则）在提示条原因的位置接「密钥会随仓库提交（这个文件已在仓库里）」
     #[serde(default, skip_serializing_if = "is_false")]
     pub key_tracked: bool,
-    /// `key_tracked` 是哪几个目标（位置 id）：「保留这份」的提示条按目标比对确认框里出过那一句的，
+    /// `key_tracked` 是哪几个目标（位置 id）：修改生效范围的提示条按目标比对确认框里出过那一句的，
     /// 没出过的（检查之后才被跟踪）照样说（issue #147）
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tracked_targets: Vec<String>,
@@ -583,11 +627,18 @@ pub struct McpReport {
     /// `execute_minding_keys` 追加 `.gitignore` 的撤销记录（`take_gitignore_undo`）
     #[serde(skip)]
     gitignore_undo: McpUndo,
+    /// 勾了「不随仓库提交」、写成了的 Claude Code `.mcp.json`（位置 id）：它不加 `.gitignore`，由命令层随后
+    /// 把刚写进去的那几份挪到本地配置（`move_written_to_local`，#492）
+    #[serde(skip)]
+    pub uncommit_local: Vec<String>,
+    /// 提交状态切换（`set_commit`）里跳过的那几处与原因：一行涉及几个 agent、有的做不了时照做能做的，
+    /// 提示条说哪一家没改成（#495）
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub commit_skipped: Vec<McpCommitBlock>,
 }
 
 impl McpReport {
-    /// 取走本次写入的撤销记录。没有写入任何文件，或有写入无法撤销（如 WeiboAP 数据库、
-    /// 写后读回对不上）时返回 `None`：宁可不给撤销，也不给只撤一半的撤销。
+    /// 取走本次写入的撤销记录。没有写入任何文件，或有写入无法撤销（如写后读回对不上）时返回 `None`：宁可不给撤销，也不给只撤一半的撤销。
     pub fn take_undo(&mut self) -> Option<McpUndo> {
         let undo = std::mem::take(&mut self.undo);
         (!undo.blocked && !undo.files.is_empty()).then_some(undo)
@@ -640,11 +691,67 @@ impl McpUndo {
         }
     }
 
+    /// 把同一次操作里的下一步并进来（提交状态的几步：写进一处、从另一处删掉、改 `.gitignore`，#495），撤一次全部退回。
+    /// 同一个文件两次都改过：写前与备份留最早那一份，写后状态取后来那一次；撤不了的一步让整条撤不了。
+    /// 同一个文件中间被别人改过（下一步的写前不是这里记的写后）：并起来撤会连那次改动一起抹掉，这条撤销作废
+    pub fn absorb(&mut self, other: McpUndo) {
+        if let Err(other) = self.absorb_next(other) {
+            self.blocked = true;
+            self.merge(other);
+        }
+    }
+
+    /// 把相隔一段时间的下一步并进来（点格子写入后提示条上的「改为不提交」，审查 B1）：同一个文件，下一步的写前必须
+    /// 就是这里记的写后（按内容与指纹），中间没人动过才并；否则原样退回 `other`，由调用方单独登记——
+    /// 并起来撤会把中间那次改动（用户自己加的服务）一起抹掉（二轮审查）
+    pub fn absorb_next(&mut self, other: McpUndo) -> Result<(), McpUndo> {
+        let continues = other.files.iter().all(|file| {
+            self.files
+                .iter()
+                .find(|old| old.target == file.target)
+                .is_none_or(|old| old.written == file.before)
+        });
+        if !continues {
+            return Err(other);
+        }
+        self.merge(other);
+        Ok(())
+    }
+
+    fn merge(&mut self, other: McpUndo) {
+        self.blocked |= other.blocked;
+        for file in other.files {
+            match self.files.iter_mut().find(|old| old.target == file.target) {
+                Some(old) => old.written = file.written,
+                None => self.files.push(file),
+            }
+        }
+        for (location, keyed) in other.key_guards {
+            self.guard_keys(location, keyed);
+        }
+    }
+
     /// 撤之前核对 `location` 里带密钥的服务仍在 `keyed`（写前就有的）之内（见 `key_guards`）
     pub(crate) fn guard_keys(&mut self, location: McpLocation, keyed: BTreeSet<String>) {
         if !self.key_guards.iter().any(|(old, _)| old.id == location.id) {
             self.key_guards.push((location, keyed));
         }
+    }
+
+    /// 一个文件都没改过
+    pub(crate) fn is_empty(&self) -> bool {
+        self.files.is_empty()
+    }
+
+    /// 这条撤销里新建出来、此刻仍是写后样子的文件（撤销即删掉的那几个）。之后被改过的不算：那已经不是 Sophia
+    /// 刚建的空壳了，挪空了也不能当它删（审查 D3、二轮审查）
+    pub fn created_untouched(&self) -> Vec<PathBuf> {
+        self.files
+            .iter()
+            .filter(|f| f.before == FileState::Missing)
+            .filter(|f| crate::atomicfile::same(&f.target, &f.written))
+            .map(|f| f.target.clone())
+            .collect()
     }
 
     /// 这次写入涉及的目标文件；命令层据此让同一文件的旧撤销记录失效。
@@ -807,6 +914,10 @@ fn remove_created(path: &Path, written: &FileState) -> io::Result<()> {
     if !atomicfile::same(path, written) {
         return Err(io::Error::other("changed"));
     }
+    // 新建之后在同一条撤销里又被删掉了（挪空的 .mcp.json，#495）：已经不在，不用再删
+    if *written == FileState::Missing {
+        return Ok(());
+    }
     fs::remove_file(path)
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -947,8 +1058,6 @@ pub(super) fn has_duplicate_header_names(headers: &BTreeMap<String, String>) -> 
 pub(super) enum State {
     Missing,
     Present(Snapshot),
-    #[cfg(feature = "weiboap")]
-    Weibo(weiboap::Snapshot),
     Bad(String),
 }
 #[derive(Debug, Clone)]
@@ -987,6 +1096,15 @@ pub fn locations(env: &Env, harnesses: &[Harness], projects: &[PathBuf]) -> Vec<
 /// 用户级一处（这个平台上没有的不列），每个项目一处（没有项目级的不列）
 pub fn discover_locations(env: &Env, harnesses: &[Harness], projects: &[PathBuf]) -> McpDiscovery {
     let mut out = Vec::new();
+    // ~/.claude.json 里记着的项目键与各自的真实路径（只在有 Claude Code 时读）：本地配置的项目键按它取
+    let claude_keys: Vec<(PathBuf, PathBuf)> = if harnesses.iter().any(|h| h.id == "claude-code") {
+        crate::discovery::claude_recorded_projects(&env.home)
+            .into_iter()
+            .filter_map(|key| crate::fs::real_path(&key).map(|real| (key, real)))
+            .collect()
+    } else {
+        Vec::new()
+    };
     for (h, agent) in harnesses
         .iter()
         .filter_map(|h| agents::agent(&h.id).map(|agent| (h, agent)))
@@ -1012,10 +1130,9 @@ pub fn discover_locations(env: &Env, harnesses: &[Harness], projects: &[PathBuf]
         };
         for project in projects {
             let domain = normalize(project).to_string_lossy().into_owned();
-            // Claude 将 projects 的 key 作为作用域身份，不按路径等价或前缀猜测。
-            let project_key = project.to_string_lossy().into_owned();
             let path = project.join(relative);
             if h.id == "claude-code" {
+                let project_key = claude_project_key(project, &claude_keys);
                 let claude = env.home.join(".claude.json");
                 // 本地配置总是列出：项目在 ~/.claude.json 里还没有 projects.<路径> 时，
                 // 写入会建出来（merge_claude_local_json）；文件本身无法解析时也列出，
@@ -1054,23 +1171,29 @@ pub fn discover_locations(env: &Env, harnesses: &[Harness], projects: &[PathBuf]
             }
         }
     }
-    // 软链接的设置文件改它指向的真实文件（spec 2026-10-05-mcp-symlink-config R1）：之后扫描、写入、备份都按真实路径。
-    // 只对上面这些普通位置做：WeiboAP 的数据库位置有自己的目录规则（模式检查、备份都按原目录），不解析
+    // 软链接的设置文件改它指向的真实文件（spec 2026-10-05-mcp-symlink-config R1）：之后扫描、写入、备份都按真实路径
     for location in &mut out {
         location.path = resolve_symlinks(&location.path);
     }
-    #[cfg(feature = "weiboap")]
-    let issues = {
-        let (weibo_locations, issues) = weiboap::discover(env, harnesses);
-        out.extend(weibo_locations);
-        issues
-    };
-    #[cfg(not(feature = "weiboap"))]
-    let issues = Vec::new();
     McpDiscovery {
         locations: out,
-        issues,
+        issues: Vec::new(),
     }
+}
+
+/// Claude Code 本地配置的项目键（`projects.<键>`，#551）：Claude Code 按物理路径记项目，经软链接路径加的项目照字面
+/// 作键它读不到。`recorded` 是 ~/.claude.json 里已有的键与各自的真实路径：有物理路径那个键用它，否则用真实路径
+/// 相同的那个已有键（旧数据），都没有用真实路径；文件夹已经不在的照原样
+fn claude_project_key(project: &Path, recorded: &[(PathBuf, PathBuf)]) -> String {
+    let Some(real) = crate::fs::real_path(project) else {
+        return project.to_string_lossy().into_owned();
+    };
+    let key = recorded
+        .iter()
+        .find(|(key, _)| *key == real)
+        .or_else(|| recorded.iter().find(|(_, same)| *same == real))
+        .map_or(&real, |(key, _)| key);
+    key.to_string_lossy().into_owned()
 }
 
 /// 路径里有软链接（文件本身或某一级父目录）就换成解析后的真实路径；文件还不存在时解析它的父目录（父目录是软链接、
@@ -1314,6 +1437,7 @@ pub fn scan(locations: &[McpLocation]) -> McpOverview {
         entries,
         issues,
         subscribed: BTreeMap::new(),
+        commit: McpCommitView::default(),
     }
 }
 
@@ -1354,11 +1478,6 @@ pub struct McpDiff {
     pub dynamic_auth: bool,
     /// 读不出来、或这一份用了没法逐项比较的写法的位置
     pub unreadable: Vec<String>,
-    /// 与 `location_ids` 一一对应：「保留这份」（以这一份为准改写其余几份）做不成时，挡住它的第一处与原因；
-    /// 做得成为 None。与 `prepare_keep` 同一套判断（一处接不住整次不动）
-    pub keep_blocked: Vec<Option<McpIssue>>,
-    /// 这几处定义此刻的指纹（`keep_revision`）：「保留这份」确认后带回来，用户看过之后谁被改了就不动
-    pub revision: String,
 }
 
 /// 值是不是只含引用（`${TOKEN}`）：引用本身不是凭据，可以原样显示
@@ -1479,6 +1598,8 @@ pub struct McpEndpoint {
     pub kind: String,
     /// 显示用的值：参数里的凭据、地址查询里的凭据都已脱敏（同 `diff_fields`），DTO 里不含凭据原文
     pub text: String,
+    /// 一句话说明它是什么的依据：连的是哪个主机 / 包 / 应用 / 程序，以及是否是随包榜单快照里的同一个服务
+    pub about: McpAbout,
 }
 
 /// 服务 `name` 在 `location_id` 这一处的定义怎么连：stdio 给命令 + 参数，HTTP 给地址。只读。
@@ -1496,6 +1617,7 @@ pub fn endpoint(locations: &[McpLocation], name: &str, location_id: &str) -> Opt
         return Some(McpEndpoint {
             kind: "url".into(),
             text: url_without_secrets(url),
+            about: about::about(Some(url), None, &[])?,
         });
     }
     let command = def.command.as_deref()?;
@@ -1507,6 +1629,7 @@ pub fn endpoint(locations: &[McpLocation], name: &str, location_id: &str) -> Opt
     Some(McpEndpoint {
         kind: "command".into(),
         text,
+        about: about::about(None, Some(command), &def.args)?,
     })
 }
 
@@ -1617,7 +1740,7 @@ pub fn diff_fields(locations: &[McpLocation], name: &str, location_ids: &[String
             .collect(),
     );
 
-    // Gemini 专属写法里属于定义的两项（「保留这份」会跟着改它们，见 `keep.rs`）：`cwd` 原样显示，
+    // Gemini 专属写法里属于定义的两项：`cwd` 原样显示，
     // `oauth` 里可能有客户端密钥，按凭据脱敏
     for (field, secret) in [("cwd", false), ("oauth", true)] {
         push(
@@ -1699,16 +1822,6 @@ pub fn diff_fields(locations: &[McpLocation], name: &str, location_ids: &[String
             .collect(),
         dynamic_auth,
         unreadable,
-        keep_blocked: location_ids
-            .iter()
-            .map(|id| {
-                prepare_keep(locations, name, id, location_ids)
-                    .issues
-                    .into_iter()
-                    .next()
-            })
-            .collect(),
-        revision: keep_revision(locations, name, location_ids),
     }
 }
 
@@ -1799,10 +1912,7 @@ pub fn prepare(locations: &[McpLocation], selections: &[McpSelection]) -> Prepar
             continue;
         }
         candidates
-            .entry((
-                target_key(target_location, &target.state),
-                selection.name.clone(),
-            ))
+            .entry((target_key(target_location), selection.name.clone()))
             .or_default()
             .push(Pending {
                 action: McpAction {
@@ -1934,7 +2044,7 @@ pub(super) fn main_succeeded(report: &McpReport, target_id: &str, name: &str) ->
     report.entries.iter().any(|entry| {
         entry.target_id == target_id
             && entry.name == name
-            && matches!(entry.outcome.as_str(), "created" | "removed" | "updated")
+            && matches!(entry.outcome.as_str(), "created" | "removed")
     })
 }
 
@@ -1950,7 +2060,7 @@ pub(super) fn fold_mirrors(report: &mut McpReport, mirrors: McpReport) {
         let main = report.entries.iter_mut().find(|main| {
             main.target_id == entry.target_id
                 && main.name == entry.name
-                && matches!(main.outcome.as_str(), "created" | "removed" | "updated")
+                && matches!(main.outcome.as_str(), "created" | "removed")
         });
         if let Some(main) = main {
             main.mirror_failed = Some(crate::t!("mcp.report.mirrorFailed", reason = entry.message));
@@ -2022,11 +2132,6 @@ fn execute_group(
         fail(report, &crate::t!("mcp.report.crossDomainDenied"));
         return;
     }
-    #[cfg(feature = "weiboap")]
-    if matches!(group[0].target, State::Weibo(_)) {
-        execute_weibo_group(group, report);
-        return;
-    }
     let path = &group[0].action.target_path;
     if group.iter().any(|pending| {
         !same_location(&pending.action.source_path, &pending.source)
@@ -2042,8 +2147,6 @@ fn execute_group(
             fail(report, &crate::t!("mcp.report.targetNotWritable"));
             return;
         }
-        #[cfg(feature = "weiboap")]
-        State::Weibo(_) => unreachable!("WeiboAP groups are handled above"),
     };
     let bytes = match merge_group(old, &group) {
         Ok(bytes) => bytes,
@@ -2094,8 +2197,6 @@ fn execute_group(
         },
         State::Missing => None,
         State::Bad(_) => unreachable!(),
-        #[cfg(feature = "weiboap")]
-        State::Weibo(_) => unreachable!("WeiboAP groups are handled above"),
     };
     if let Err(error) = atomic_write(path, &bytes, &group[0].target) {
         let (message, detail) =
@@ -2130,7 +2231,7 @@ fn execute_group(
 
 /// 写配置没写成时给用户的一句（spec 2026-10-04-local-diagnostics R12）：磁盘满、没权限、只读、被改过各说各的，
 /// 别的原因用调用处自己的那一句（`other`），另给原文（去隐私，`McpReportEntry::detail`；说得出原因的为 None）；
-/// 原文同时进日志。写入、删除、保留这份、撤销都走这一个（#306 复审）
+/// 原文同时进日志。写入、删除、撤销都走这一个（#306 复审）
 pub(super) fn write_failed(
     path: &Path,
     error: &io::Error,
@@ -2183,44 +2284,6 @@ fn record_undo(
     }
 }
 
-#[cfg(feature = "weiboap")]
-fn execute_weibo_group(group: Vec<Pending>, report: &mut McpReport) {
-    if group.iter().any(|pending| {
-        !same_location(&pending.action.source_path, &pending.source)
-            || !same_location(&pending.action.target_path, &pending.target)
-    }) {
-        for pending in &group {
-            report.entries.push(entry(
-                &pending.action,
-                "failed",
-                &crate::t!("mcp.report.changedAfterPreview"),
-                None,
-            ));
-        }
-        return;
-    }
-    match weiboap::write(&group) {
-        Ok(backup) => {
-            // WeiboAP 写的是数据库，不走 atomicfile 快照，这一批不提供撤销
-            report.undo.blocked = true;
-            for (index, pending) in group.iter().enumerate() {
-                report.entries.push(entry(
-                    &pending.action,
-                    "created",
-                    &crate::t!("mcp.report.createdEnableIn", agent = "WeiboAP"),
-                    (index == 0).then(|| backup.clone()).flatten(),
-                ));
-            }
-        }
-        Err(message) => {
-            for pending in &group {
-                report
-                    .entries
-                    .push(entry(&pending.action, "failed", &message, None));
-            }
-        }
-    }
-}
 fn issue(selection: &McpSelection, message: impl Into<String>) -> McpIssue {
     McpIssue {
         location_id: selection.target_id.clone(),
@@ -2247,21 +2310,6 @@ fn entry(
 }
 
 fn parse(location: &McpLocation) -> Parsed {
-    #[cfg(feature = "weiboap")]
-    if location.harness_id == "weiboap" {
-        return match weiboap::parse(location) {
-            Ok(value) => Parsed {
-                values: value.values,
-                issue: value.issue,
-                state: State::Weibo(value.snapshot),
-            },
-            Err(message) => Parsed {
-                values: BTreeMap::new(),
-                issue: Some(message.clone()),
-                state: State::Bad(message),
-            },
-        };
-    }
     let state = read(&location.path);
     match state.clone() {
         State::Missing => Parsed {
@@ -2282,55 +2330,31 @@ fn parse(location: &McpLocation) -> Parsed {
             location.selector.as_deref(),
             agents::dialect_of(location),
         ),
-        #[cfg(feature = "weiboap")]
-        State::Weibo(_) => unreachable!("WeiboAP is handled before generic parsing"),
     }
 }
 
 impl State {
     fn readable(&self) -> bool {
-        matches!(self, Self::Present(_)) || self.is_weibo()
-    }
-
-    #[cfg(feature = "weiboap")]
-    fn is_weibo(&self) -> bool {
-        matches!(self, Self::Weibo(_))
-    }
-
-    #[cfg(not(feature = "weiboap"))]
-    fn is_weibo(&self) -> bool {
-        false
+        matches!(self, Self::Present(_))
     }
 }
 
-fn target_key(location: &McpLocation, state: &State) -> String {
-    match state {
-        #[cfg(feature = "weiboap")]
-        State::Weibo(snapshot) => weiboap::entry_key(snapshot),
-        _ => format!(
-            "file:{}:{}",
-            normalize(&location.path).display(),
-            location.selector.as_deref().unwrap_or("root")
-        ),
-    }
+fn target_key(location: &McpLocation) -> String {
+    format!(
+        "file:{}:{}",
+        normalize(&location.path).display(),
+        location.selector.as_deref().unwrap_or("root")
+    )
 }
 
 fn group_key(pending: &Pending) -> String {
-    match &pending.target {
-        #[cfg(feature = "weiboap")]
-        State::Weibo(snapshot) => weiboap::database_key(snapshot),
-        // 同一 .claude.json 的 User/Local（或多个 Local）必须在一次备份、一次
-        // 原子写中完成；selector 只用于合并时定位对应的嵌套容器。
-        _ => format!("file:{}", normalize(&pending.action.target_path).display()),
-    }
+    // 同一 .claude.json 的 User/Local（或多个 Local）必须在一次备份、一次
+    // 原子写中完成；selector 只用于合并时定位对应的嵌套容器。
+    format!("file:{}", normalize(&pending.action.target_path).display())
 }
 
 fn same_location(path: &Path, expected: &State) -> bool {
-    match expected {
-        #[cfg(feature = "weiboap")]
-        State::Weibo(snapshot) => weiboap::same(path, snapshot),
-        _ => same(path, expected),
-    }
+    same(path, expected)
 }
 fn read(path: &Path) -> State {
     match atomicfile::read_state(path) {
@@ -2338,8 +2362,28 @@ fn read(path: &Path) -> State {
         Ok(FileState::Present(snap)) => State::Present(snap),
         Err(ReadError::Symlink) => State::Bad(crate::t!("mcp.read.symlink")),
         Err(ReadError::NotRegularFile) => State::Bad(crate::t!("mcp.read.notRegular")),
-        Err(ReadError::Io(_)) => State::Bad(crate::t!("mcp.read.unreadable")),
+        Err(ReadError::Io(error)) => {
+            if let Some(line) = unreadable_line(path, &error) {
+                log::warn!("{line}");
+            }
+            State::Bad(crate::t!("mcp.read.unreadable"))
+        }
     }
+}
+
+/// 读不了的配置要记的那一行（去隐私）；每次扫描都会经过 `read`，同一路径进程内只记第一次，之后返回 None
+fn unreadable_line(path: &Path, error: &dyn std::fmt::Display) -> Option<String> {
+    static LOGGED: std::sync::Mutex<BTreeSet<PathBuf>> = std::sync::Mutex::new(BTreeSet::new());
+    let mut logged = LOGGED
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if !logged.insert(path.to_path_buf()) {
+        return None;
+    }
+    Some(crate::redact::redact(&format!(
+        "mcp-read {} failed: {error}",
+        path.display()
+    )))
 }
 fn same(path: &Path, expected: &State) -> bool {
     match (expected, read(path)) {
@@ -2876,7 +2920,7 @@ fn reference(value: &str) -> bool {
 }
 
 /// 定义里有没有「像密钥的值」（GLOSSARY；密钥提醒 S19）：名字（环境变量、请求头、参数的选项名、地址的查询键）
-/// 带 key、token、secret、auth、password 之类，或值里有已知密钥前缀的一串。环境变量占位符（`${BRAVE_API_KEY}`）、
+/// 带 key、token、secret、auth、password 之类，或值里有已知密钥前缀的一串，或地址路径里有像令牌的一段（`token_like`）。环境变量占位符（`${BRAVE_API_KEY}`）、
 /// 空值不算；用命令生成请求头的那条命令不算。拆参数与地址的规则同脱敏（`args_without_secrets`、`url_without_secrets`）
 fn has_key_values(def: &Canonical) -> bool {
     def.env
@@ -2933,7 +2977,7 @@ fn url_has_key(url: &str) -> bool {
         Some((user, password)) => key_slot(None, user) || key_slot(Some("password"), password),
         None => key_slot(None, info),
     });
-    in_pairs || in_userinfo || key_slot(None, rest)
+    in_pairs || in_userinfo || key_slot(None, rest) || rest.split('/').any(token_like)
 }
 
 /// 单个参数自身带密钥：地址、`Bearer x`、`API_KEY=x` / `Name: x`（名字像凭据），或长得像密钥的一串
@@ -3512,7 +3556,7 @@ fn toml(path: &Path) -> bool {
 fn backup(path: &Path, snap: &Snapshot, backups: &Path) -> io::Result<PathBuf> {
     atomicfile::backup(path, snap, "mcp", backups)
 }
-/// 只有 Missing / Present 可写；Bad 与 Weibo 在这里拒绝，不进入共享的原子写。
+/// 只有 Missing / Present 可写；Bad 在这里拒绝，不进入共享的原子写。
 fn atomic_write(path: &Path, bytes: &[u8], expected: &State) -> io::Result<()> {
     match expected {
         State::Missing => atomicfile::atomic_write(path, bytes, &FileState::Missing),
@@ -3520,8 +3564,6 @@ fn atomic_write(path: &Path, bytes: &[u8], expected: &State) -> io::Result<()> {
             atomicfile::atomic_write(path, bytes, &FileState::Present(snap.clone()))
         }
         State::Bad(_) => Err(io::Error::new(io::ErrorKind::PermissionDenied, "bad")),
-        #[cfg(feature = "weiboap")]
-        State::Weibo(_) => Err(io::Error::new(io::ErrorKind::PermissionDenied, "weibo")),
     }
 }
 
@@ -3560,6 +3602,7 @@ mod exclusion_tests {
             baseline: Some(BTreeSet::new()),
             target_baselines: BTreeMap::new(),
             last_auto: None,
+            on: true,
         }
     }
 
@@ -3819,6 +3862,8 @@ mod tests {
         t.dir("home/.codex");
         t.link(&home.join(".codex/config.toml"), &t.root().join("gone"));
         let harness = |id: &str| Harness {
+            reads: Vec::new(),
+            project_reads: Vec::new(),
             id: id.into(),
             display_name: id.into(),
             brand: id.into(),
@@ -3826,9 +3871,6 @@ mod tests {
             project_dir: None,
             global_dir: None,
             universal: false,
-            agent_dirs: Vec::new(),
-            managed_global_dir: false,
-            agent_labels: None,
         };
         let env = Env {
             apps: Vec::new(),
@@ -3881,6 +3923,8 @@ mod tests {
     #[test]
     fn blank_codex_home_falls_back_to_home_directory() {
         let harness = Harness {
+            reads: Vec::new(),
+            project_reads: Vec::new(),
             id: "codex".into(),
             display_name: "Codex".into(),
             brand: "codex".into(),
@@ -3888,9 +3932,6 @@ mod tests {
             project_dir: None,
             global_dir: None,
             universal: false,
-            agent_dirs: Vec::new(),
-            managed_global_dir: false,
-            agent_labels: None,
         };
         let env = Env {
             apps: Vec::new(),
@@ -3922,6 +3963,46 @@ mod endpoint_tests {
         }
     }
 
+    /// 64 位十六进制，形状同钉钉 MCP 地址路径里的令牌
+    const PATH_TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    /// 两份地址只差路径里的令牌：差异表照原值比出不同，显示的两份都只留末 4 位，DTO 里没有令牌原文
+    #[test]
+    fn diff_masks_tokens_in_url_paths() {
+        let t = TempTree::new();
+        let root = t.root();
+        let (a, b) = (root.join("a.json"), root.join("b.json"));
+        let other = PATH_TOKEN.replace("cdef", "9876");
+        for (path, token) in [(&a, PATH_TOKEN), (&b, other.as_str())] {
+            fs::write(
+                path,
+                serde_json::to_vec(&serde_json::json!({"mcpServers": {
+                    "dingtalk-doc": {"type": "http", "url": format!("https://mcp-gw.dingtalk.test/server/{token}")},
+                }}))
+                .unwrap(),
+            )
+            .unwrap();
+        }
+        let locations = vec![loc("a", "claude-code", a), loc("b", "claude-code", b)];
+
+        let diff = diff_fields(&locations, "dingtalk-doc", &["a".into(), "b".into()]);
+        let url = diff.fields.iter().find(|f| f.field == "url").unwrap();
+        let shown: Vec<&McpFieldValue> = url.values.iter().collect();
+        assert_eq!(
+            shown,
+            [
+                &McpFieldValue::Plain {
+                    text: "https://mcp-gw.dingtalk.test/server/…cdef".into()
+                },
+                &McpFieldValue::Plain {
+                    text: "https://mcp-gw.dingtalk.test/server/…9876".into()
+                },
+            ]
+        );
+        let dto = serde_json::to_string(&diff).unwrap();
+        assert!(!dto.contains(PATH_TOKEN) && !dto.contains(&other), "{dto}");
+    }
+
     /// 行详情的 `命令` / `地址`：取单份定义，stdio 写命令 + 参数，HTTP 写地址；凭据一律脱敏，
     /// 找不到的位置、名字都不写这一行
     #[test]
@@ -3936,6 +4017,8 @@ mod endpoint_tests {
                 "excalidraw": {"command": "npx", "args": ["-y", "@excalidraw/mcp", "--api-key", "sk-live-123456"]},
                 "bare": {"command": "uvx"},
                 "remote": {"type": "http", "url": "https://mcp.example.test/v1?token=abcd1234efgh&team=core"},
+                // 钉钉的写法：令牌在路径里，另一份在查询串里
+                "dingtalk-doc": {"type": "http", "url": format!("https://mcp-gw.dingtalk.test/server/{PATH_TOKEN}?key=0f1e2d3c4b5a6978")},
             }}))
             .unwrap(),
         )
@@ -3954,6 +4037,10 @@ mod endpoint_tests {
         assert_eq!(stdio.kind, "command");
         assert_eq!(stdio.text, "npx -y @excalidraw/mcp --api-key …");
         assert!(!serde_json::to_string(&stdio).unwrap().contains("sk-live"));
+        assert_eq!(
+            (stdio.about.kind.as_str(), stdio.about.subject.as_str()),
+            ("npm", "@excalidraw/mcp")
+        );
 
         let bare = endpoint(&locations, "bare", "claude").unwrap();
         assert_eq!((bare.kind.as_str(), bare.text.as_str()), ("command", "uvx"));
@@ -3962,6 +4049,19 @@ mod endpoint_tests {
         assert_eq!(remote.kind, "url");
         assert!(remote.text.starts_with("https://mcp.example.test/v1"));
         assert!(!remote.text.contains("abcd1234efgh"), "{}", remote.text);
+        assert_eq!(remote.about.subject, "mcp.example.test");
+        assert_eq!(remote.about.catalog, None);
+
+        let dingtalk = endpoint(&locations, "dingtalk-doc", "claude").unwrap();
+        assert_eq!(
+            (dingtalk.kind.as_str(), dingtalk.text.as_str()),
+            ("url", "https://mcp-gw.dingtalk.test/server/…cdef?key=…")
+        );
+        let dto = serde_json::to_string(&dingtalk).unwrap();
+        assert!(
+            !dto.contains(PATH_TOKEN) && !dto.contains("0f1e2d3c"),
+            "{dto}"
+        );
 
         let toml = endpoint(&locations, "github", "codex").unwrap();
         assert_eq!(
@@ -4396,5 +4496,41 @@ mod count_tests {
         assert!(!merge_unverified(&io::Error::from(
             io::ErrorKind::AlreadyExists
         )));
+    }
+}
+
+#[cfg(test)]
+mod read_tests {
+    use super::*;
+    use crate::test_support::TempTree;
+
+    /// 读不了的配置：界面照旧只说读不了，io 原文进日志（R4）；每次扫描都会经过，同一路径只记第一次
+    #[cfg(unix)]
+    #[test]
+    fn unreadable_config_logs_raw_error_once_per_path() {
+        use std::os::unix::fs::PermissionsExt;
+        let tree = TempTree::new();
+        let path = tree.root().join("locked.json");
+        fs::write(&path, b"{}").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
+        if fs::read(&path).is_ok() {
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+            return;
+        }
+        let state = read(&path);
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(
+            matches!(state, State::Bad(ref reason) if *reason == crate::t!("mcp.read.unreadable"))
+        );
+        // read 已记过这一路径，再来不记
+        assert_eq!(unreadable_line(&path, &"denied"), None);
+
+        let fresh = Path::new("/Users/alice/.gemini/settings.json");
+        let line = unreadable_line(fresh, &"Permission denied (os error 13)").unwrap();
+        assert_eq!(
+            line,
+            "mcp-read ~/.gemini/settings.json failed: Permission denied (os error 13)"
+        );
+        assert_eq!(unreadable_line(fresh, &"other"), None);
     }
 }

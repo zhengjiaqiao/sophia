@@ -1,0 +1,605 @@
+{
+  "note": "MCP 发现（#695）的人工名单与装法修正表。drop：程序规则放过、但不该上榜 / 进搜索的；keep：被程序规则误伤、要放回的；overrides：按 Registry 全名整份换掉装法（命令 / 地址 / 要填的项与三语说明 / 需要登录），不决定上不上榜、排第几。每条写依据（why）。名单由每日数据任务读，修正表随签名快照发给客户端，改它不用发版。规则与实测见 docs/decisions/2026-12-15-695-mcp-discover-data.md。",
+  "drop": {
+    "com.everyapp/openseo": "SEO 网页应用，MCP 只是它的一个入口：条目说明不提 MCP、仓库名 open-seo 不含 mcp、README 5203 字里只提 7 次 MCP（2026-12-15 看过）",
+    "io.github.superdesigndev/treg": "说不清：说明只有「Live data for AI agents…」；README 4.4 万字里只提 5 次 MCP、开头一屏一次都没提，只在话题里挂了 mcp（2026-12-15 看过）",
+    "io.github.sadri-dridi/notion-url-shape": "说不清：说明只有半句「Check a Notion URL shape. Path discarded.」，入口是 workers.dev 上的探针地址（官方 Registry，2026-12-15 看过）"
+  },
+  "keep": {
+    "dev.svelte/mcp": "Svelte 官方 MCP（sveltejs/ai-tools 的 packages/mcp-stdio）：被「子目录借 star」规则误伤；ai-tools 整个仓库就是 Svelte 给 AI 的工具，star 不是借来的"
+  },
+  "overrides": {
+    "io.github.upstash/context7": {
+      "definition": {
+        "name": "context7",
+        "transport": "http",
+        "url": "https://mcp.context7.com/mcp",
+        "headers": {
+          "CONTEXT7_API_KEY": "${CONTEXT7_API_KEY}"
+        }
+      },
+      "fields": [
+        {
+          "key": "CONTEXT7_API_KEY",
+          "kind": "header",
+          "required": false,
+          "secret": true,
+          "label": {
+            "zh-Hans": "Context7 API Key",
+            "zh-Hant": "Context7 API Key",
+            "en": "Context7 API key"
+          },
+          "help": {
+            "zh-Hans": "可选，不填也能用（有速率限制）；在 context7.com/dashboard 生成",
+            "zh-Hant": "選填，不填也能用（有速率限制）；在 context7.com/dashboard 產生",
+            "en": "Optional; works without one at a lower rate limit. Get one at context7.com/dashboard"
+          }
+        }
+      ],
+      "signIn": false,
+      "why": "[fix] 原 Authorization 头要求用户自己写 Bearer 前缀且为可选，改为可选的 CONTEXT7_API_KEY 头，留空即整头省略。"
+    },
+    "io.github.github/github-mcp-server": {
+      "definition": {
+        "name": "github",
+        "transport": "http",
+        "url": "https://api.githubcopilot.com/mcp/",
+        "headers": {
+          "Authorization": "Bearer ${GITHUB_TOKEN}"
+        }
+      },
+      "fields": [
+        {
+          "key": "GITHUB_TOKEN",
+          "kind": "header",
+          "required": true,
+          "secret": true,
+          "label": {
+            "zh-Hans": "GitHub 访问令牌",
+            "zh-Hant": "GitHub 存取權杖",
+            "en": "GitHub access token"
+          },
+          "help": {
+            "zh-Hans": "在 github.com/settings/personal-access-tokens 生成",
+            "zh-Hant": "在 github.com/settings/personal-access-tokens 產生",
+            "en": "Generate one at github.com/settings/personal-access-tokens"
+          }
+        }
+      ],
+      "signIn": false,
+      "why": "[fix] GitHub 远程服务需要 Bearer 个人访问令牌，原定义缺 Bearer 前缀且标为可选。"
+    },
+    "oraios/serena": {
+      "definition": {
+        "name": "serena",
+        "transport": "stdio",
+        "command": "uvx",
+        "args": [
+          "-p",
+          "3.13",
+          "--from",
+          "git+https://github.com/oraios/serena",
+          "serena",
+          "start-mcp-server",
+          "--context",
+          "ide"
+        ]
+      },
+      "fields": [],
+      "signIn": false,
+      "why": "[fix] Registry 的写法把 --from 与 context 做成了要填的项；按官方文档（Running › Using uvx）写死命令，--context ide 是文档给 IDE / 终端类客户端推荐的"
+    },
+    "com.apify/apify-mcp-server": {
+      "definition": {
+        "name": "apify",
+        "transport": "http",
+        "url": "https://mcp.apify.com/"
+      },
+      "fields": [],
+      "signIn": true,
+      "why": "[login] 托管服务默认走浏览器 OAuth，无需手填令牌。"
+    },
+    "io.github.basicmachines-co/basic-memory": {
+      "definition": {
+        "name": "basic-memory",
+        "transport": "stdio",
+        "command": "uvx",
+        "args": [
+          "basic-memory",
+          "mcp"
+        ]
+      },
+      "fields": [],
+      "signIn": false,
+      "why": "[fix] 上游命令是 `uvx basic-memory mcp`，原参数末尾多出一个 basic-memory。"
+    },
+    "io.github.IvanMurzak/Unity-MCP": {
+      "definition": {
+        "name": "Unity-MCP",
+        "transport": "http",
+        "url": "https://ai-game.dev/mcp"
+      },
+      "fields": [],
+      "signIn": true,
+      "why": "[login] 云端默认模式需要登录 ai-game.dev。"
+    },
+    "makenotion/notion-mcp-server": {
+      "definition": {
+        "name": "notion",
+        "transport": "http",
+        "url": "https://mcp.notion.com/mcp"
+      },
+      "fields": [],
+      "signIn": true,
+      "why": "[login] /sse 为旧端点，应改 https://mcp.notion.com/mcp 并走浏览器登录。"
+    },
+    "io.github.bytebase/dbhub": {
+      "definition": {
+        "name": "dbhub",
+        "transport": "stdio",
+        "command": "npx",
+        "args": [
+          "-y",
+          "@bytebase/dbhub@latest",
+          "--dsn",
+          "${DSN}"
+        ]
+      },
+      "fields": [
+        {
+          "key": "DSN",
+          "kind": "arg",
+          "required": true,
+          "secret": true,
+          "label": {
+            "zh-Hans": "数据库连接串",
+            "zh-Hant": "資料庫連線字串",
+            "en": "Database DSN"
+          },
+          "help": {
+            "zh-Hans": "形如 postgres://用户:密码@主机:5432/库名；也支持 mysql、sqlserver、sqlite 等",
+            "zh-Hant": "形如 postgres://使用者:密碼@主機:5432/資料庫名；亦支援 mysql、sqlserver、sqlite 等",
+            "en": "e.g. postgres://user:password@host:5432/dbname; mysql, sqlserver and sqlite also work"
+          }
+        }
+      ],
+      "signIn": false,
+      "why": "[fix] DBHub 用 --dsn 参数传连接串，原定义堆了 17 个可选环境变量且没有 DSN 参数。"
+    },
+    "io.github.vybenetwork/vybe-solana-api": {
+      "definition": {
+        "name": "vybe-solana-api",
+        "transport": "http",
+        "url": "https://mcp.vybenetwork.xyz/mcp"
+      },
+      "fields": [],
+      "signIn": true,
+      "why": "[fix] 端点应为 https://mcp.vybenetwork.xyz/mcp，用 OAuth 登录（邮箱 + Vybe API Key），不是 X-API-KEY 头。"
+    },
+    "com.supabase/mcp": {
+      "definition": {
+        "name": "supabase",
+        "transport": "http",
+        "url": "https://mcp.supabase.com/mcp"
+      },
+      "fields": [],
+      "signIn": true,
+      "why": "[login] 首次使用需浏览器登录 Supabase。"
+    },
+    "com.figma.mcp/mcp": {
+      "definition": {
+        "name": "figma",
+        "transport": "http",
+        "url": "https://mcp.figma.com/mcp"
+      },
+      "fields": [],
+      "signIn": true,
+      "why": "[login] 首次使用需浏览器登录 Figma。"
+    },
+    "io.github.zereight/gitlab-mcp": {
+      "definition": {
+        "name": "gitlab",
+        "transport": "stdio",
+        "command": "npx",
+        "args": [
+          "-y",
+          "@zereight/mcp-gitlab"
+        ],
+        "env": {
+          "GITLAB_PERSONAL_ACCESS_TOKEN": "${GITLAB_PERSONAL_ACCESS_TOKEN}",
+          "GITLAB_API_URL": "${GITLAB_API_URL}"
+        }
+      },
+      "fields": [
+        {
+          "key": "GITLAB_PERSONAL_ACCESS_TOKEN",
+          "kind": "env",
+          "required": true,
+          "secret": true,
+          "label": {
+            "zh-Hans": "GitLab 访问令牌",
+            "zh-Hant": "GitLab 存取權杖",
+            "en": "GitLab access token"
+          },
+          "help": {
+            "zh-Hans": "在 GitLab 的 偏好设置 > 访问令牌 生成，勾选 api 权限",
+            "zh-Hant": "在 GitLab 的 偏好設定 > 存取權杖 產生，勾選 api 權限",
+            "en": "Create one in GitLab under Preferences > Access Tokens with the api scope"
+          }
+        },
+        {
+          "key": "GITLAB_API_URL",
+          "kind": "env",
+          "required": false,
+          "secret": false,
+          "label": {
+            "zh-Hans": "GitLab API 地址",
+            "zh-Hant": "GitLab API 位址",
+            "en": "GitLab API URL"
+          },
+          "help": {
+            "zh-Hans": "自建 GitLab 才需填，如 https://gitlab.example.com/api/v4；留空用 gitlab.com",
+            "zh-Hant": "自架 GitLab 才需填，如 https://gitlab.example.com/api/v4；留空使用 gitlab.com",
+            "en": "Only for self-hosted GitLab, e.g. https://gitlab.example.com/api/v4; blank uses gitlab.com"
+          }
+        }
+      ],
+      "signIn": false,
+      "why": "[fix] 访问令牌实际是必填却被标成可选，且 21 个调优/策略变量全部暴露给用户；只保留令牌与可选的 API 地址。"
+    },
+    "com.stripe/mcp": {
+      "definition": {
+        "name": "stripe",
+        "transport": "http",
+        "url": "https://mcp.stripe.com"
+      },
+      "fields": [],
+      "signIn": true,
+      "why": "[login] 定义正确，首次使用需在浏览器里登录 Stripe 授权。"
+    },
+    "microsoft/azure-devops-mcp": {
+      "definition": {
+        "name": "azure-devops",
+        "transport": "stdio",
+        "command": "npx",
+        "args": [
+          "-y",
+          "@azure-devops/mcp",
+          "${ado_org}"
+        ]
+      },
+      "fields": [
+        {
+          "key": "ado_org",
+          "kind": "arg",
+          "required": true,
+          "secret": false,
+          "label": {
+            "zh-Hans": "Azure DevOps 组织名",
+            "zh-Hant": "Azure DevOps 組織名稱",
+            "en": "Azure DevOps organization"
+          },
+          "help": {
+            "zh-Hans": "dev.azure.com/ 后面的组织名",
+            "zh-Hant": "dev.azure.com/ 後面的組織名稱",
+            "en": "The organization name in dev.azure.com/<org>"
+          }
+        }
+      ],
+      "signIn": false,
+      "why": "[fix] 领域过滤上游是 `-d core work …` 选项，单个可选参数占位符会把整串当成一个参数而失效，去掉即可（默认加载全部领域）。"
+    },
+    "microsoftdocs/mcp": {
+      "definition": {
+        "name": "microsoft-learn",
+        "transport": "http",
+        "url": "https://learn.microsoft.com/api/mcp"
+      },
+      "fields": [],
+      "signIn": false,
+      "why": "[fix] 上游明确该端点走 Streamable HTTP，应为 http 而非 sse。"
+    },
+    "io.github.hashicorp/terraform-mcp-server": {
+      "definition": {
+        "name": "terraform",
+        "transport": "stdio",
+        "command": "docker",
+        "args": [
+          "run",
+          "-i",
+          "--rm",
+          "-e",
+          "TFE_TOKEN",
+          "hashicorp/terraform-mcp-server:latest"
+        ],
+        "env": {
+          "TFE_TOKEN": "${TFE_TOKEN}"
+        }
+      },
+      "fields": [
+        {
+          "key": "TFE_TOKEN",
+          "kind": "env",
+          "required": false,
+          "secret": true,
+          "label": {
+            "zh-Hans": "HCP Terraform 令牌",
+            "zh-Hant": "HCP Terraform 權杖",
+            "en": "HCP Terraform token"
+          },
+          "help": {
+            "zh-Hans": "仅访问 HCP Terraform / Terraform Enterprise 时需要，在 app.terraform.io 的用户设置里生成；留空只用公共注册表",
+            "zh-Hant": "僅存取 HCP Terraform / Terraform Enterprise 時需要，在 app.terraform.io 的使用者設定產生；留空只使用公開 registry",
+            "en": "Only needed for HCP Terraform / Enterprise; create it in app.terraform.io user settings. Blank uses the public registry only"
+          }
+        }
+      ],
+      "signIn": false,
+      "why": "[fix] TFE 地址、令牌、ENABLE_TF_OPERATIONS 都是可选项，却被标成必填并固定了版本，普通用户只想查注册表也被卡住。"
+    },
+    "com.microsoft/powerbi-modeling-mcp": {
+      "definition": {
+        "name": "powerbi-modeling",
+        "transport": "stdio",
+        "command": "npx",
+        "args": [
+          "-y",
+          "@microsoft/powerbi-modeling-mcp@latest",
+          "--start"
+        ]
+      },
+      "fields": [],
+      "signIn": false,
+      "why": "[fix] --start 是固定开关而不是需用户填的值，现状会要求用户填 START 并生成错误参数；仅 Windows 且需先接受 EULA。"
+    },
+    "com.atlassian/atlassian-mcp-server": {
+      "definition": {
+        "name": "atlassian",
+        "transport": "http",
+        "url": "https://mcp.atlassian.com/v2/mcp"
+      },
+      "fields": [],
+      "signIn": true,
+      "why": "[login] 定义正确，首次使用需在浏览器里登录 Atlassian。"
+    },
+    "io.github.mongodb-js/mongodb-mcp-server": {
+      "definition": {
+        "name": "mongodb",
+        "transport": "stdio",
+        "command": "npx",
+        "args": [
+          "-y",
+          "mongodb-mcp-server"
+        ],
+        "env": {
+          "MDB_MCP_CONNECTION_STRING": "${MDB_MCP_CONNECTION_STRING}",
+          "MDB_MCP_READ_ONLY": "${MDB_MCP_READ_ONLY}"
+        }
+      },
+      "fields": [
+        {
+          "key": "MDB_MCP_CONNECTION_STRING",
+          "kind": "env",
+          "required": false,
+          "secret": true,
+          "label": {
+            "zh-Hans": "MongoDB 连接串",
+            "zh-Hant": "MongoDB 連線字串",
+            "en": "MongoDB connection string"
+          },
+          "help": {
+            "zh-Hans": "形如 mongodb://localhost:27017 或 Atlas 连接串；留空则在对话里再连接",
+            "zh-Hant": "形如 mongodb://localhost:27017 或 Atlas 連線字串；留空則在對話中再連線",
+            "en": "e.g. mongodb://localhost:27017 or an Atlas string; leave blank to connect later in chat"
+          }
+        },
+        {
+          "key": "MDB_MCP_READ_ONLY",
+          "kind": "env",
+          "required": false,
+          "secret": false,
+          "label": {
+            "zh-Hans": "只读模式",
+            "zh-Hant": "唯讀模式",
+            "en": "Read-only mode"
+          },
+          "help": {
+            "zh-Hans": "填 true 禁止写入与删除",
+            "zh-Hant": "填 true 禁止寫入與刪除",
+            "en": "Set to true to block writes and deletes"
+          }
+        }
+      ],
+      "signIn": false,
+      "why": "[fix] 暴露了 60 余个调优变量而漏掉最常用的连接串之外几乎都无需配置，只保留连接串与只读开关。"
+    },
+    "io.github.getsentry/sentry-mcp": {
+      "definition": {
+        "name": "sentry",
+        "transport": "http",
+        "url": "https://mcp.sentry.dev/mcp"
+      },
+      "fields": [],
+      "signIn": true,
+      "why": "[login] 定义正确，首次使用需在浏览器里登录 Sentry。"
+    },
+    "antfu/nuxt-mcp": {
+      "definition": {
+        "name": "nuxt",
+        "transport": "http",
+        "url": "https://nuxt.com/mcp"
+      },
+      "fields": [],
+      "signIn": false,
+      "why": "[fix] 该仓库是本地 Vite/Nuxt 插件，/sse 地址已过时；上游指向的 Nuxt 官方文档 MCP 为 https://nuxt.com/mcp（http，无需鉴权）。"
+    },
+    "elastic/mcp-server-elasticsearch": {
+      "definition": {
+        "name": "elasticsearch",
+        "transport": "stdio",
+        "command": "docker",
+        "args": [
+          "run",
+          "-i",
+          "--rm",
+          "-e",
+          "ES_URL",
+          "-e",
+          "ES_API_KEY",
+          "docker.elastic.co/mcp/elasticsearch",
+          "stdio"
+        ],
+        "env": {
+          "ES_URL": "${ES_URL}",
+          "ES_API_KEY": "${ES_API_KEY}"
+        }
+      },
+      "fields": [
+        {
+          "key": "ES_URL",
+          "kind": "env",
+          "required": true,
+          "secret": false,
+          "label": {
+            "zh-Hans": "Elasticsearch 地址",
+            "zh-Hant": "Elasticsearch 位址",
+            "en": "Elasticsearch URL"
+          },
+          "help": {
+            "zh-Hans": "你的 Elasticsearch 集群地址，如 https://localhost:9200",
+            "zh-Hant": "你的 Elasticsearch 叢集位址，例如 https://localhost:9200",
+            "en": "Your Elasticsearch cluster URL, e.g. https://localhost:9200"
+          }
+        },
+        {
+          "key": "ES_API_KEY",
+          "kind": "env",
+          "required": true,
+          "secret": true,
+          "label": {
+            "zh-Hans": "Elasticsearch API Key",
+            "zh-Hant": "Elasticsearch API Key",
+            "en": "Elasticsearch API Key"
+          },
+          "help": {
+            "zh-Hans": "在 Kibana 的 Stack Management → API keys 创建",
+            "zh-Hant": "在 Kibana 的 Stack Management → API keys 建立",
+            "en": "Create one in Kibana under Stack Management > API keys"
+          }
+        }
+      ],
+      "signIn": false,
+      "why": "[fix] 注册表的 docker 参数被机械展开成重复且含占位符的垃圾参数，上游正确写法是 docker run -i --rm -e ES_URL -e ES_API_KEY <镜像> stdio。"
+    },
+    "neondatabase/mcp-server-neon": {
+      "definition": {
+        "name": "neon",
+        "transport": "http",
+        "url": "https://mcp.neon.tech/mcp"
+      },
+      "fields": [],
+      "signIn": true,
+      "why": "[fix] 使用了已弃用的 /sse 端点；上游推荐 streamable HTTP 的 https://mcp.neon.tech/mcp 并通过浏览器 OAuth 登录。"
+    },
+    "com.resend/mcp": {
+      "definition": {
+        "name": "resend",
+        "transport": "http",
+        "url": "https://mcp.resend.com/mcp"
+      },
+      "fields": [],
+      "signIn": true,
+      "why": "[login] 定义正确，首次使用需浏览器登录 Resend 授权。"
+    },
+    "io.github.ankurmans/vertov": {
+      "definition": {
+        "name": "vertov",
+        "transport": "http",
+        "url": "https://vertov.app/mcp"
+      },
+      "fields": [],
+      "signIn": true,
+      "why": "[login] 定义正确，首次使用需登录 Vertov 账号。"
+    },
+    "doist/todoist-ai": {
+      "definition": {
+        "name": "todoist",
+        "transport": "http",
+        "url": "https://ai.todoist.net/mcp"
+      },
+      "fields": [],
+      "signIn": true,
+      "why": "[fix] 传输方式应为 streamable http 而非 sse，并需浏览器 OAuth 登录 Todoist。"
+    },
+    "io.github.PublicFreeSuffix/free-domains": {
+      "definition": {
+        "name": "free-domains",
+        "transport": "http",
+        "url": "https://s.eus/api/mcp/pfs"
+      },
+      "fields": [],
+      "signIn": true,
+      "why": "[login] 定义正确，首次使用需浏览器登录 SEUS。"
+    },
+    "com.monday/monday.com": {
+      "definition": {
+        "name": "monday",
+        "transport": "http",
+        "url": "https://mcp.monday.com/mcp"
+      },
+      "fields": [],
+      "signIn": true,
+      "why": "[fix] 托管端点默认走浏览器 OAuth，Authorization 头既非必需又需要 Bearer 前缀，应去掉该字段并标记需要登录。"
+    },
+    "io.github.mapbox/mcp-server": {
+      "definition": {
+        "name": "mapbox",
+        "transport": "http",
+        "url": "https://mcp.mapbox.com/mcp"
+      },
+      "fields": [],
+      "signIn": true,
+      "why": "[login] 定义正确，首次使用通过浏览器 OAuth 登录 Mapbox。"
+    },
+    "huggingface/hf-mcp-server": {
+      "definition": {
+        "name": "huggingface",
+        "transport": "http",
+        "url": "https://huggingface.co/mcp?login"
+      },
+      "fields": [],
+      "signIn": true,
+      "why": "[fix] 传输方式应为 http 而非 sse；上游用 ?login 触发浏览器登录授权。"
+    },
+    "io.github.codeofaxel/kiln": {
+      "definition": {
+        "name": "kiln",
+        "transport": "http",
+        "url": "https://api.kiln3d.com/mcp"
+      },
+      "fields": [],
+      "signIn": true,
+      "why": "[login] 定义正确，首次使用需登录 Kiln 账号。"
+    },
+    "io.github.explorium-ai/vibeprospecting": {
+      "definition": {
+        "name": "vibeprospecting",
+        "transport": "http",
+        "url": "https://vibeprospecting.explorium.ai/mcp"
+      },
+      "fields": [],
+      "signIn": true,
+      "why": "[login] 定义正确，首次使用需浏览器登录。"
+    },
+    "app.desktopcommander/remote-desktop-commander": {
+      "definition": {
+        "name": "remote-desktop-commander",
+        "transport": "http",
+        "url": "https://mcp.desktopcommander.app/mcp"
+      },
+      "fields": [],
+      "signIn": true,
+      "why": "[login] 定义正确，首次使用需 OAuth 登录，且需先在目标电脑启动 remote 设备代理。"
+    }
+  }
+}

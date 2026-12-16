@@ -11,6 +11,7 @@ fn entry(id: &str, plain: &str, vendor: &str) -> Entry {
         vendor: vendor.to_owned(),
         max_input_tokens: Some(256_000),
         supports_images: false,
+        supports_reasoning: false,
     }
 }
 
@@ -27,9 +28,25 @@ fn deepseek() -> Entry {
 }
 
 fn run(current: Option<&str>, entries: &[Entry], port: u16, token: &str) -> Option<String> {
-    plan(current.map(str::as_bytes), entries, port, token)
+    plan(current.map(str::as_bytes), entries, port, token, None)
         .unwrap()
-        .map(|bytes| String::from_utf8(bytes).unwrap())
+        .map(|planned| String::from_utf8(planned.bytes).unwrap())
+}
+
+/// 打开（写进 Kimi）再关掉，标记照网关那样从打开带到关掉；返回关掉后的文件
+fn on_then_off(before: &str) -> String {
+    let on = plan(Some(before.as_bytes()), &[kimi()], 47328, TOKEN, None)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        sophia_ids(&on.bytes).unwrap(),
+        ["kimi-kimi-k2.6"],
+        "{before}"
+    );
+    match plan(Some(&on.bytes), &[], 47328, TOKEN, on.added_models).unwrap() {
+        Some(off) => String::from_utf8(off.bytes).unwrap(),
+        None => String::from_utf8(on.bytes).unwrap(),
+    }
 }
 
 /// WorkBuddy 自己保存时的样子（`JSON.stringify(models, null, 2)`）里的一条 Sophia 条目
@@ -86,6 +103,59 @@ fn appends_after_the_users_entries_and_follows_the_file() {
     // 对象里还没有 models：补上
     let out = run(Some("{}"), &[kimi()], 47328, TOKEN).unwrap();
     assert_eq!(sophia_ids(out.as_bytes()).unwrap(), ["kimi-kimi-k2.6"]);
+}
+
+/// 打开再关掉，三种基线都逐字节回到打开前：裸数组；原来没有 `models` 的对象（打开时补上、关掉时连同空了的
+/// `models` 一起拿掉，2026-10-08 Codex 真机）；用户自己写着 `"models": []` 的对象（不是 Sophia 补的，留着，#448）
+#[test]
+fn turning_on_and_off_restores_the_file_byte_for_byte() {
+    for before in [
+        format!("[\n{USER}\n]\n"),
+        "{\n  \"customModels\": [],\n  \"qaSentinel\": {\"keep\": true}\n}\n".to_owned(),
+        "{\"models\": []}".to_owned(),
+        "{\n  \"models\": [],\n  \"availableModels\": [\"my-glm\"]\n}\n".to_owned(),
+    ] {
+        assert_eq!(on_then_off(&before), before);
+    }
+    // 没写过 Sophia 条目的：关掉不动
+    assert_eq!(
+        run(Some("{\n  \"models\": []\n}\n"), &[], 47328, TOKEN),
+        None
+    );
+}
+
+/// 标记只在从没有 Sophia 条目写起时认定，之后改选、换端口都照传入的带着走；
+/// 旧版本写下的条目没有标记（None）：拿空了就切掉 `models`，同改之前
+#[test]
+fn the_added_models_mark_is_settled_on_the_first_write_and_old_data_keeps_the_old_way() {
+    let fresh = |before: &str| {
+        plan(Some(before.as_bytes()), &[kimi()], 47328, TOKEN, None)
+            .unwrap()
+            .unwrap()
+            .added_models
+    };
+    assert_eq!(fresh("{}"), Some(true));
+    assert_eq!(fresh("{\"models\": []}"), Some(false));
+    assert_eq!(fresh("[]"), Some(false));
+
+    let on = plan(Some(b"{\"models\": []}"), &[kimi()], 47328, TOKEN, None)
+        .unwrap()
+        .unwrap();
+    let more = plan(
+        Some(&on.bytes),
+        &[kimi(), deepseek()],
+        47330,
+        TOKEN,
+        Some(false),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(more.added_models, Some(false));
+
+    let legacy = plan(Some(&on.bytes), &[], 47328, TOKEN, None)
+        .unwrap()
+        .unwrap();
+    assert_eq!(legacy.bytes, b"{}");
 }
 
 #[test]
@@ -146,6 +216,42 @@ fn rewriting_keeps_the_users_changes_and_only_fixes_address_token_and_our_names(
                 deepseek()
             ],
             47330,
+            TOKEN
+        ),
+        None
+    );
+}
+
+/// 列表说支持思考强度的，新建的条目写 `supportsReasoning: true`（紧跟 supportsImages）；不支持的不多写这个字段。
+/// 已有的条目里这个勾是用户的：不管 Sophia 现在认为什么，都不改
+#[test]
+fn reasoning_is_written_only_for_new_entries_and_the_users_choice_is_kept() {
+    let reasoning = |entry: Entry| Entry {
+        supports_reasoning: true,
+        ..entry
+    };
+    let out = run(None, &[reasoning(deepseek()), kimi()], 47328, TOKEN).unwrap();
+    assert!(
+        out.contains("\"supportsImages\": true,\n    \"supportsReasoning\": true\n  }"),
+        "{out}"
+    );
+    assert_eq!(out.matches("supportsReasoning").count(), 1, "{out}");
+
+    // 用户把 deepseek 的勾去掉（写成 false）、给 kimi 勾上；之后 Sophia 的认定翻过来，也不动他们的值
+    let edited = out
+        .replace(
+            "\"supportsReasoning\": true",
+            "\"supportsReasoning\": false",
+        )
+        .replace(
+            "\"supportsImages\": false\n  }",
+            "\"supportsImages\": false,\n    \"supportsReasoning\": true\n  }",
+        );
+    assert_eq!(
+        run(
+            Some(&edited),
+            &[deepseek(), reasoning(kimi())],
+            47328,
             TOKEN
         ),
         None
@@ -217,7 +323,7 @@ fn files_it_cannot_read_are_not_touched() {
         "{\"a\":1,\"a\":2}",
     ] {
         assert!(
-            plan(Some(bad.as_bytes()), &[kimi()], 47328, TOKEN).is_err(),
+            plan(Some(bad.as_bytes()), &[kimi()], 47328, TOKEN, None).is_err(),
             "{bad}"
         );
     }

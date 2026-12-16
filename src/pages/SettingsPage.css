@@ -9,21 +9,33 @@
   padding-bottom: var(--space-huge);
 }
 
-/* 区块小标（ui 的 SectionLabel，不画下线）的位置：页面头下 24 */
+/* 节的位置：页面头下 24 */
 .settings-page__section {
   margin-top: var(--space-xl);
 }
 
-/* 第二节起：节间 32（节小标下不画线，靠留白分节；2026-10-04 画板 B，原 48 + hairline） */
-.settings-page__section--later {
-  margin-top: 32px;
+/* 节名：section 17 / 600 ink，一页里唯一的粗字；节名下不画线（#313 R1、R12；取代区块小标 SectionLabel）。
+   下 6 + 第一行的上 18：节名离第一行 24，比行与行之间（18 + 18 隔一道行线）近、归属一眼看得出（画板 v6） */
+.settings-page__secname {
+  margin: 0 0 6px;
+  font-family: var(--family-section);
+  font-size: var(--size-section);
+  font-weight: var(--weight-section);
+  line-height: 1.4;
+  color: var(--ink);
 }
 
-/* 三列等分、按行读；勾选行（CheckRow grid）的悬停带左右各外扩 8，复选框仍与区块小标左沿对齐 */
+/* 第二节起：节间 48（全局节间 huge，#313 R12；节名下不画线，靠留白分节） */
+.settings-page__section--later {
+  margin-top: var(--space-huge);
+}
+
+/* 三列等分、按行读；勾选行（CheckRow grid）的悬停带左右各外扩 8，复选框仍与设置行的名字左沿对齐；
+   离上面设置行的灰字：行的下 8 + 4（画板 v6） */
 .settings-page__grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  margin: 6px calc(-1 * var(--space-xs)) 0;
+  margin: var(--space-xxs) calc(-1 * var(--space-xs)) 0;
 }
 
 .settings-page__cell {
@@ -40,13 +52,13 @@
   text-overflow: ellipsis;
 }
 
-/* `未安装的 32 个 ›` `不显示的 2 个 ›`：句末补充式的一行展开（13 ink-mute 字 + 6 + 拉手常显在后，2026-10-06），
-   上 10；点字也拉开。字的左沿与上面勾选框的左沿对齐 */
+/* `未安装的 32 个 ›` `不显示的 2 个 ›`：句末补充式的一行展开（14 ink-mute 字 + 6 + 拉手常显在后，2026-10-06），
+   上 8（画板 v6）；点字也拉开。字的左沿与上面勾选框的左沿对齐 */
 .settings-page__more {
   display: flex;
   align-items: center;
   gap: 6px;
-  margin-top: 10px;
+  margin-top: var(--space-xs);
 }
 
 .settings-page__more-label {
@@ -64,6 +76,15 @@
   margin-top: var(--space-sm);
 }
 
+/* 组名 `未安装的 N 个`：13 / 500 ink-mute、无线（#406，同添加存放位置页的组名） */
+.settings-page__groupname {
+  font-family: var(--font-ui);
+  font-size: var(--size-label);
+  font-weight: var(--weight-label);
+  line-height: var(--leading-label);
+  color: var(--ink-mute);
+}
+
 .settings-page__info {
   display: flex;
   align-items: center;
@@ -74,18 +95,19 @@
   white-space: nowrap;
 }
 
-/* 设置行（SettingRow，2026-10-04 画板 B，照 Claude 的设置页）：左栏名字（body）在上、一句灰字（13 ink-mute）在下，
-   右端一列放控件（间 12）；上下各 12，同一节里行与行之间一条行线。左栏不限宽（2026-10-06），铺到右端控件前
-   （间 32），长了在左栏里折行，控件不跟着挪 */
+/* 设置行（SettingRow，2026-10-04 画板 B，照 Claude 的设置页）：左栏名字（body）在上、一句灰字（14 ink-faint，#313 R1）在下，
+   右端一列放控件（间 12）；上下各 18（#313 R12，原 12），同一节里行与行之间一条行线。左栏不限宽（2026-10-06），
+   铺到右端控件前（间 32），长了在左栏里折行，控件不跟着挪 */
 .settings-page__row {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 32px;
-  padding: var(--space-sm) 0;
+  padding: var(--space-lg) 0;
 }
 
-.settings-page__row + .settings-page__row {
+.settings-page__row + .settings-page__row,
+.settings-page__update + .settings-page__row {
   border-top: var(--border-row);
 }
 
@@ -96,6 +118,11 @@
 /* 一块＝一条设置行连同紧跟在它下面的名单（Skills 和 MCP 一节，2026-10-06）：块内不再画行线，
    块与块、块与前后的设置行之间一道行线（同设置行之间）；名单下留 8 再到行线 */
 .settings-page__block {
+  padding-bottom: var(--space-xs);
+}
+
+/* 块里的设置行下面紧跟名单：行的下边收到 8，名单归这一行（画板 v6） */
+.settings-page__block > .settings-page__row {
   padding-bottom: var(--space-xs);
 }
 
@@ -114,7 +141,7 @@
   margin-top: 2px;
   font-size: var(--size-caption);
   line-height: var(--leading-caption);
-  color: var(--ink-mute);
+  color: var(--ink-faint);
 }
 
 .settings-page__controls {
@@ -122,6 +149,21 @@
   flex-shrink: 0;
   align-items: center;
   gap: var(--space-sm);
+}
+
+/* 名单那一行右端的计数 `已选 5 / 5`（#313 R13）：count 13 ink-faint，数字 500 ink-mute（按品牌数） */
+.settings-page__count {
+  font-family: var(--family-count);
+  font-size: var(--size-count);
+  font-weight: var(--weight-count);
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-faint);
+  white-space: nowrap;
+}
+
+.settings-page__count b {
+  font-weight: 500;
+  color: var(--ink-mute);
 }
 
 /* 键与它下方浮起的 `✓ 已是最新版本` 的锚 */

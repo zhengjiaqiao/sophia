@@ -105,13 +105,22 @@ pub async fn gateway_fix_file_owner(
     let app = app(&state)?;
     let path = managed_file(&app, &path)?;
     let uid = sophia_core::file_issue::current_uid().ok_or_else(|| {
-        let text = format!(
-            "[internal] {}",
-            sophia_core::t!("models.unreadable.fixFailed", reason = "uid")
-        );
+        let text = crate::fileowner::failed_error("current uid unavailable").to_string();
         sophia_core::report::capture_internal(&text);
         text
     })?;
+    // 本来就归自己、只是权限不对：直接改回本人可读写，不弹管理员密码框（能替用户做完的一步做完）。
+    // 开发者入口模拟的「不归你」照旧走密码框那条路
+    if !crate::diagnostics::gateway_state_fault() {
+        match crate::fileowner::fix_own(&path, uid) {
+            Ok(true) => return gateway_state(state).await,
+            Ok(false) => {}
+            Err(e) => log::warn!(
+                "fixing permissions of {} directly failed: {e}",
+                path.display()
+            ),
+        }
+    }
     let script = crate::fileowner::admin_script(&path, uid, true).ok_or_else(|| {
         format!(
             "[invalid] {}",
@@ -131,15 +140,7 @@ pub async fn gateway_fix_file_owner(
             log::warn!("修复 {} 的权限失败：{message}", path.display());
             // 系统命令（chown / chmod）没做成多半是外部原因：只计数、不上传原文（复审 P2）
             sophia_core::report::count(sophia_core::report::Kind::Internal);
-            Err(AppError::new(
-                "internal",
-                sophia_core::t!(
-                    "models.unreadable.fixFailed",
-                    reason = message.lines().last().unwrap_or_default()
-                ),
-            )
-            .with_detail(sophia_core::redact::redact(&message))
-            .to_string())
+            Err(crate::fileowner::failed_error(&message).to_string())
         }
     }
 }
@@ -184,6 +185,41 @@ pub async fn gateway_pick(
         let _guard = state.config_lock.lock().await;
         let worker = app.clone();
         blocking(move || worker.pick(agent, &model, on)).await?;
+    }
+    current_state(app).await
+}
+
+/// 选模型浮层里选中单独一家时 `+ 填模型 id`（spec 2026-10-08-models-rework R8）：先试调一次（同路由的地址、协议与密钥），
+/// 通了才记在这一家名下、勾进这个 agent 的「已选」末尾，开着的那一家当场跟上。试调对密钥的结论记到那一家上（#144）。
+/// 试不通返回 `[代码] 原因`，什么都不写
+#[tauri::command]
+pub async fn gateway_pick_typed(
+    agent: Agent,
+    provider: String,
+    model: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<GatewayState, String> {
+    let app = app(&state)?;
+    let worker = app.clone();
+    let (target_provider, target_model) = (provider.clone(), model.clone());
+    let target = blocking(move || worker.probe_target(&target_provider, &target_model)).await?;
+    let result = runtime::probe_target(&target).await;
+    if let Some(verdict) = runtime::probe_verdict(&result) {
+        let worker = app.clone();
+        let id = provider.clone();
+        if let Err(e) = blocking(move || worker.record_key_verdict(&id, verdict)).await {
+            log::warn!("record-key-verdict {provider}: {e}");
+        }
+    }
+    if let Err(e) = result {
+        log::info!("probe-typed {} {}: {e}", target.api_base, target.model);
+        sophia_core::report::count_error_code(e.code);
+        return Err(e.to_string());
+    }
+    {
+        let _guard = state.config_lock.lock().await;
+        let worker = app.clone();
+        blocking(move || worker.pick_typed(agent, &provider, &model)).await?;
     }
     current_state(app).await
 }

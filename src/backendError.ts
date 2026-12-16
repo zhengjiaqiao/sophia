@@ -73,3 +73,10 @@ export function appFaultView(fault: AppFault): AppFaultView {
     ? { message, technical: detail, retry: fault.retry }
     : { message, technical: detail };
 }
+
+/// 失败句要不要跟在主句后面写：没有、或与主句（文字）一字不差时不写——后端的失败句常就是主句本身
+/// （`ChatGPT 启动失败 · ChatGPT 启动失败`），原文照旧进「!」。灰面板与读屏区共用这一处
+export function reasonBeyond(message: unknown, reason: string | undefined): string | undefined {
+  if (!reason) return undefined;
+  return typeof message === "string" && message.trim() === reason.trim() ? undefined : reason;
+}

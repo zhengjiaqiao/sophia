@@ -84,6 +84,8 @@ fn cell<'a>(
 
 fn claude_harness() -> Harness {
     Harness {
+        reads: Vec::new(),
+        project_reads: Vec::new(),
         id: "claude-code".into(),
         display_name: "Claude Code".into(),
         brand: "claude-code".into(),
@@ -91,9 +93,6 @@ fn claude_harness() -> Harness {
         project_dir: None,
         global_dir: None,
         universal: false,
-        agent_dirs: Vec::new(),
-        managed_global_dir: false,
-        agent_labels: None,
     }
 }
 

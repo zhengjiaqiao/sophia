@@ -27,7 +27,7 @@ export function setReportSettings(
   listeners.forEach((l) => l());
 }
 
-/// 自动上报与反馈的设置：第一次用时问一次后端；内部版没有这个命令、问不到时一直是 null（不画、不给）
+/// 自动上报与反馈的设置：第一次用时问一次后端；问不到时一直是 null（不画、不给）
 export function useReportSettings(): ReportSettings | null {
   const settings = useSyncExternalStore(
     subscribe,
@@ -47,7 +47,7 @@ export function useReportSettings(): ReportSettings | null {
 //
 // 小窗、草稿与发送都挂在应用壳上的 `FeedbackHost` 里：发送中切页（应用菜单 ⌘1 这类绕得过遮罩）时，打开它的那一页
 // 卸掉了，小窗照样在、草稿与在路上的请求都不丢。入口（设置那一行、出错页、意外退出提示）经 `useFeedbackEntry`
-// 打开它；发出去时入口键还在就把提示条锚在键下（入口自己画 `FloatingToast`），不在了就出在右下（`FeedbackHost` 画）。
+// 打开它；发出去时入口键还在就把提示条锚在键下（入口自己画 `FloatingToast`），不在了就出在底部居中（`FeedbackHost` 画）。
 
 /// 入口：设置「关于」那一行、出错页、意外退出提示
 export type FeedbackSource = "settings" | "pageFault" | "crash";
@@ -62,7 +62,7 @@ interface HubState {
   open: Request | null;
   /// 各入口发出去的时刻（入口键还在时由入口画提示条）
   sent: Partial<Record<FeedbackSource, number>>;
-  /// 入口键不在了：右下出提示条的时刻
+  /// 入口键不在了：底部居中出提示条的时刻
   corner: number | null;
 }
 
@@ -97,7 +97,7 @@ export function openFeedback(source: FeedbackSource, attached?: string): void {
 }
 
 /// 入口用：`open` 打开小窗；`sent` 是这个入口发出去的时刻（键还在时由入口把提示条锚在键下），`clearSent` 撤掉。
-/// `anchored: false`（意外退出提示：键随提示一起收起）一律出在右下；`onSent` 发出去时叫一次
+/// `anchored: false`（意外退出提示：键随提示一起收起）一律出在底部居中；`onSent` 发出去时叫一次
 export function useFeedbackEntry(
   source: FeedbackSource,
   options: { anchored?: boolean; onSent?: () => void } = {},
@@ -128,7 +128,7 @@ export function useFeedbackEntry(
 }
 
 /// 入口键旁边放它（在键那一格里、键画出来时才画）：登记「这颗入口键还在」，这个入口发出去时把提示条锚在键下。
-/// 键不在了（发送中切走了页面）就不登记，提示条由 `FeedbackHost` 出在右下
+/// 键不在了（发送中切走了页面）就不登记，提示条由 `FeedbackHost` 出在底部居中
 export function FeedbackSentNote({
   source,
   align,
@@ -144,7 +144,7 @@ export function FeedbackSentNote({
   ) : null;
 }
 
-/// 应用壳上挂一处（主窗口）：开着的反馈小窗与「入口键已经不在」时右下的提示条
+/// 应用壳上挂一处（主窗口）：开着的反馈小窗与「入口键已经不在」时底部居中的提示条
 export function FeedbackHost() {
   const state = useHub();
   const request = state.open;
@@ -204,7 +204,7 @@ export function ApiFeedbackDialog({
 
 /// 上次意外退出的提示（R11，画板 AfterCrashOff）：上报关着（或 `DO_NOT_TRACK`）且有接收服务时，启动后在机面顶上出一次
 /// 一次性说明（灰面板，不带 `!`）+ `报告这个问题`。关掉或发出去后这次运行不再出；标记本来就是一次启动一次。
-/// 发出去之后提示条出在右下（那颗键已经随提示一起收起了，没有可锚的地方）
+/// 发出去之后提示条出在底部居中（那颗键已经随提示一起收起了，没有可锚的地方）
 export function CrashNotice() {
   const settings = useReportSettings();
   const [unexpected, setUnexpected] = useState(false);

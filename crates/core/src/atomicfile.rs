@@ -426,16 +426,10 @@ pub fn write_failure_reason(path: &Path, e: &io::Error) -> Option<String> {
     write_failure(e).untouched()
 }
 
-/// 同 [`write_failure_reason`]，只是分不出原因时原样返回原文。只剩模型那几处在用
-/// （`claude_models::desktop`、`gateway::app`，随 #271 改），新代码用 [`write_failure_reason`]
-pub fn write_error_text(path: &Path, e: &io::Error) -> String {
-    write_failure_reason(path, e).unwrap_or_else(|| e.to_string())
-}
-
 /// 备份 `path` 没做成时的原因：磁盘满、没权限、只读说「备份时…，未改动」；别的（含序号用尽的「已存在」）为 None，
 /// 由调用处说它自己的那一句。原文进日志
 pub fn backup_failure_text(path: &Path, e: &io::Error) -> Option<String> {
-    log::warn!("备份 {} 失败：{e}", path.display());
+    log::warn!("backup of {} failed: {e}", path.display());
     crate::report::count_write_failure(e);
     match write_failure(e) {
         WriteFailure::Changed | WriteFailure::Other => None,

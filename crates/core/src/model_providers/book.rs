@@ -63,7 +63,7 @@ impl Book {
         self.keys.set(GLOBAL, id, key).map_err(storage)
     }
 
-    /// 加一家：调用方已经用这个密钥拉到了模型列表（`new.fetched`）。名称撞了什么都不写
+    /// 加一家（模型列表由保存后的获取并入）。名称撞了、密钥形状不对什么都不写
     pub fn add(&self, new: NewProvider, key: &str) -> Result<Added, ProviderError> {
         crate::keystore::validate_shape(key).map_err(storage)?;
         let _guard = self.store.lock_settings();
@@ -77,22 +77,21 @@ impl Book {
         Ok(added)
     }
 
-    /// 改名称、地址；带了新密钥（调用方已用它拉到模型 `fetched`）就一并存密钥、并入模型。
+    /// 改名称、地址；带了新密钥就一并存密钥、清掉「密钥无效」。模型由保存后的获取并入。
     /// 名称撞了什么都不写（先于存密钥）。返回地址变没变
     pub fn edit(
         &self,
         id: &str,
         name: Option<&str>,
         base_url: &str,
-        key: Option<(&str, Vec<Model>, &str)>,
+        key: Option<&str>,
     ) -> Result<bool, ProviderError> {
         let _guard = self.store.lock_settings();
         let mut settings = self.store.load_settings().map_err(storage)?;
         let list = &mut settings.model_providers;
         let changed = list.edit(id, name, base_url)?;
-        if let Some((key, fetched, api_base)) = key {
+        if let Some(key) = key {
             crate::keystore::validate_shape(key).map_err(storage)?;
-            list.merge_fetched(id, fetched, api_base)?;
             list.clear_key_rejection(id)?;
             self.set_key(id, key)?;
         }
@@ -133,16 +132,6 @@ impl Book {
             self.store.save_settings(&settings).map_err(storage)?;
         }
         Ok(changed)
-    }
-
-    /// 用户启用 / 取消启用一个模型（启用前的试调由调用方做）
-    pub fn set_enabled(&self, id: &str, model: &str, on: bool) -> Result<(), ProviderError> {
-        self.change(|list| list.set_enabled(id, model, on))
-    }
-
-    /// 手填一个模型 id 并启用（调用方已经试调通了）
-    pub fn enable_typed(&self, id: &str, model: &str) -> Result<(), ProviderError> {
-        self.change(|list| list.enable_typed(id, model))
     }
 
     /// 删掉一家与它的密钥（删了回不来，确认由界面负责）
@@ -239,9 +228,9 @@ mod tests {
         assert_eq!(book.load().unwrap().providers.len(), 1);
     }
 
-    /// 改：带新密钥时存密钥、并入模型、清掉「密钥无效」；改名撞了不动密钥
+    /// 改：带新密钥时存密钥、清掉「密钥无效」；改名撞了不动密钥
     #[test]
-    fn editing_with_a_new_key_replaces_the_key_and_merges_models() {
+    fn editing_with_a_new_key_replaces_the_key() {
         let tree = TempTree::new();
         let dir = tree.dir("data/Sophia");
         let book = Book::new(&dir);
@@ -255,7 +244,7 @@ mod tests {
                 "a",
                 Some("b"),
                 "https://a.example/v1",
-                Some(("sk-new-1234567", vec![], ""))
+                Some("sk-new-1234567")
             ),
             Err(ProviderError::NameTaken("B".into()))
         );
@@ -266,11 +255,7 @@ mod tests {
                 "a",
                 Some("A2"),
                 "https://a2.example/v1",
-                Some((
-                    "sk-new-1234567",
-                    vec![Model::from("m2")],
-                    "https://a2.example/v1",
-                )),
+                Some("sk-new-1234567"),
             )
             .unwrap();
         assert!(changed);
@@ -279,13 +264,8 @@ mod tests {
         let a = list.provider("a").unwrap();
         assert_eq!(a.name, "A2");
         assert!(a.unreachable.is_none() && !a.key_rejected_on_call);
-        // m1 是默认启用的，这次没返回也留着；m2 新出现、不启用
-        let ids: Vec<(&str, bool)> = a
-            .models
-            .iter()
-            .map(|m| (m.model.id.as_str(), m.is_enabled()))
-            .collect();
-        assert_eq!(ids, [("m2", false), ("m1", true)]);
+        // 模型由保存后的获取并入，这里不动
+        assert_eq!(a.models.len(), 1);
     }
 
     /// 删：名单里拿掉、密钥一并删掉，别家的密钥不动
@@ -311,9 +291,9 @@ mod tests {
         );
     }
 
-    /// 启用、手填、记下连不上：都落盘；整份设置的其余部分照旧
+    /// 并入模型、记下连不上：都落盘；整份设置的其余部分照旧
     #[test]
-    fn enabling_and_recording_persist_without_touching_other_settings() {
+    fn merging_and_recording_persist_without_touching_other_settings() {
         let tree = TempTree::new();
         let dir = tree.dir("data/Sophia");
         let store = Store::new(dir.clone());
@@ -329,18 +309,18 @@ mod tests {
             "sk-a-12345678",
         )
         .unwrap();
-        book.set_enabled("a", "m1", false).unwrap();
-        book.enable_typed("a", "typed-x").unwrap();
+        book.merge_fetched("a", vec![Model::from("m2"), Model::from("m3")], "")
+            .unwrap();
         book.record_unreachable("a", UnreachableReason::Timeout, None)
             .unwrap();
         let settings = store.load_settings().unwrap();
         assert_eq!(settings.seen_hints, ["first-codex"]);
         let a = settings.model_providers.provider("a").unwrap().clone();
-        let enabled: Vec<&str> = a.enabled_models().map(|m| m.model.id.as_str()).collect();
-        assert_eq!(enabled, ["m2", "typed-x"]);
+        let listed: Vec<&str> = a.models.iter().map(|m| m.model.id.as_str()).collect();
+        assert_eq!(listed, ["m2", "m3"]);
         assert_eq!(a.unreachable, Some(UnreachableReason::Timeout));
         assert_eq!(
-            book.set_enabled("gone", "m1", true),
+            book.merge_fetched("gone", vec![], ""),
             Err(ProviderError::Unknown("gone".into()))
         );
     }

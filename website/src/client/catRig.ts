@@ -35,6 +35,8 @@ export const CatRig = (function () {
     this.breath = 0; this.autoBlink = 1; this.nextBlink = 2.5; this.blinkT = -1;
     this.sac = [0, 0]; this.nextSac = 1;
     this.col = { ink: "#1c1c1a", paper: "#ffffff", mute: "#4e4e4a", rim: "#ffffff" };
+    // noTail：不画自己的尾巴（下载区的猫另画一条搭出箱外的尾巴，见 demos/installArt.ts）
+    this.noTail = false;
   }
 
   CatRig.prototype.setColors = function (c) { Object.assign(this.col, c); };
@@ -124,7 +126,7 @@ export const CatRig = (function () {
       g.beginPath(); g.ellipse(F[0] + 0.02, F[1] - 0.025, 0.055, 0.035, 0, 0, Math.PI * 2); g.fill();
     });
     // 尾巴：从臀部升起，末端卷成螺旋；摆角来自弹簧（带延迟和过冲）
-    (function (self) {
+    if (!this.noTail) (function (self) {
       var B = add(H, [-0.12, -0.1]);
       g.save(); g.translate(B[0], B[1]); g.rotate(-self.tailA - e * 0.15);
       var pts = [], bz = function (a, b, c, d, u) { return a * Math.pow(1 - u, 3) + 3 * b * u * Math.pow(1 - u, 2) + 3 * c * u * u * (1 - u) + d * u * u * u; };

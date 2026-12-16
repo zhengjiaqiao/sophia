@@ -2,14 +2,8 @@
    整页限宽 776 归壳（App.css `.agent-page`）。色值一律 var(--…)，唯一来源是 tokens.css。 */
 @import "../tokens.css";
 
-/* 路由没在跑：页面头下 12、列表之上，满宽 776、键在右端控件列 */
-.models-list__todo {
-  display: flex;
-  flex-direction: column;
-  margin-top: var(--space-sm);
-}
-
-/* 新手提示条 `first-models`：页面头下 16、列表之上（展开时由灰面板自己带下外距） */
+/* 页面头下提示的队位（#418：读不了状态、路由待办、首次说明 `first-models`，一次只露一条）：页面头下 16、
+   列表之上（展开时由灰面板自己带下外距） */
 .models-list__hint:has(> [data-hint="open"]) {
   padding-top: var(--space-md);
 }
@@ -65,16 +59,15 @@
   white-space: nowrap;
 }
 
-/* 第二行：按提供商的计数（12 ink-mute，上距 3，左沿对齐名字）；后面接一句灰字（ink-faint，离 12） */
+/* 第二行：按提供商的计数（caption ink-faint，上距 3，左沿对齐名字；spec 2026-10-08-models-rework R5）；
+   后面接一句灰字（离 12）。灰字承载后果（Claude：切换期间不登录账号、账号里的对话暂时看不到），
+   不截断，放不下就折行（DESIGN-components「承载后果的文字不截断」） */
 .models-row__sub {
   max-width: 100%;
   margin-top: 3px;
-  overflow: hidden;
-  font-size: var(--size-label);
+  font-size: var(--size-caption);
   line-height: var(--leading-caption);
-  color: var(--ink-mute);
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  color: var(--ink-faint);
 }
 
 .models-row__note {
@@ -96,7 +89,7 @@
   margin-left: var(--space-sm);
 }
 
-/* 行下的待办条（接管、重新写入）：灰面板，行下 0、与下一条行线之间 12 */
+/* 行下的待办条（接管、修复）：灰面板，行下 0、与下一条行线之间 12 */
 .models-row__todos {
   display: flex;
   flex-direction: column;

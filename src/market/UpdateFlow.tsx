@@ -1,5 +1,5 @@
 import { t } from "../i18n.ts";
-import { Confirm, CornerToast, Mono, Toast, ToastCount } from "../ui/index.ts";
+import { Confirm, CornerToast, Mono, Toast, ToastCount, type ToastLease } from "../ui/index.ts";
 import type { UpdateInfo } from "../types.ts";
 import type { UpdateToastModel } from "./updateView.ts";
 import { confirmModel } from "./updateView.ts";
@@ -39,15 +39,18 @@ export function UpdateConfirm({ targets, onConfirm, onCancel }: UpdateConfirmPro
   );
 }
 
-/// 更新之后右下那一窗：`✓ 已更新 2 个 skill` + `撤销`；做不成 / 部分成带原因
+/// 更新之后底部居中那一窗：`✓ 已更新 2 个 skill` + `撤销`；做不成 / 部分成带原因
 export function UpdateResultToast({
   toast,
   onUndo,
+  lease,
   undoing = false,
   onDismiss,
 }: {
   toast: UpdateToastModel;
   onUndo?: () => void;
+  /// 这次撤销随这一窗走（`undoLease`）
+  lease?: ToastLease;
   undoing?: boolean;
   onDismiss: () => void;
 }) {
@@ -68,6 +71,7 @@ export function UpdateResultToast({
           ? {
               label: t("market.action.undo"),
               onClick: onUndo,
+              lease,
               busy: undoing ? t("market.busy.undoing") : undefined,
             }
           : undefined
@@ -77,7 +81,7 @@ export function UpdateResultToast({
   );
 }
 
-/// 页面挂一处：确认框（有本地改动时）与更新之后右下的纸窗。状态全在 `useSkillUpdates` 里
+/// 页面挂一处：确认框（有本地改动时）与更新之后底部居中的纸窗。状态全在 `useSkillUpdates` 里
 export function UpdateFlow({ updates }: { updates: SkillUpdates }) {
   const { confirm, result } = updates;
   return (
@@ -95,6 +99,7 @@ export function UpdateFlow({ updates }: { updates: SkillUpdates }) {
             key={result.at}
             toast={result.toast}
             onUndo={updates.undo ?? undefined}
+            lease={result.lease ?? undefined}
             undoing={updates.undoing}
             onDismiss={updates.clearResult}
           />

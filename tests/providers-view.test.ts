@@ -2,40 +2,25 @@
 /// 名称规则（默认名、同名）、删除与取消启用的确认、浮层的搜索
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { ProviderAdded, ProviderModelRow, ProviderPreset, ProviderRow } from "../src/types.ts";
+import { readFileSync } from "node:fs";
+import type { ProviderPreset, ProviderRow } from "../src/types.ts";
 
 const {
   addedLead,
-  dialogRuleText,
   draftDirty,
   keyChecksNow,
   keyHintText,
   keyShapeText,
-  previewKey,
   saveBlocked,
-  saveErrorRepeats,
-  toggleChosen,
   customNamePlaceholder,
   defaultNameFor,
-  disableConfirm,
-  enableHeadNote,
-  filterProviderModels,
+  fetchDetail,
+  fetchFailed,
+  keyProblem,
   nameTakenText,
-  providerAgentsTip,
   providerSubline,
   removeConfirm,
-  searchPlaceholder,
 } = await import("../src/providersView.ts");
-
-const model = (id: string, over: Partial<ProviderModelRow> = {}): ProviderModelRow => ({
-  id,
-  displayName: null,
-  contextWindow: null,
-  manual: false,
-  enabledBy: null,
-  agents: [],
-  ...over,
-});
 
 const row = (over: Partial<ProviderRow> = {}): ProviderRow => ({
   id: "kimi",
@@ -45,10 +30,7 @@ const row = (over: Partial<ProviderRow> = {}): ProviderRow => ({
   preset: "kimi",
   key: "set",
   keyProblem: null,
-  models: [],
-  enabled: 4,
   total: 98,
-  defaultRule: "recommended",
   agents: ["codex", "claude", "workbuddy"],
   unreachable: null,
   unreachableDetail: null,
@@ -63,114 +45,39 @@ const names: Record<string, string> = {
 };
 const nameOf = (id: string) => names[id] ?? id;
 
-test("行上第二行：地址 · 已启用 N / 总数（推荐）· 几个 agent；超过 20 个一个没开时说挑几个", () => {
-  assert.equal(providerSubline(row()), "api.moonshot.cn/v1 · 已启用 4 / 98（推荐）· 3 个 agent");
-  assert.equal(
-    providerSubline(
-      row({
-        name: "我的中转",
-        baseUrl: "https://relay.example.com/v1",
-        enabled: 12,
-        total: 12,
-        defaultRule: "all",
-        agents: ["codex", "workbuddy"],
-      }),
-    ),
-    "relay.example.com/v1 · 已启用 12 / 12 · 2 个 agent",
-  );
-  assert.equal(
-    providerSubline(
-      row({
-        baseUrl: "https://openrouter.ai/api/v1",
-        enabled: 0,
-        total: 456,
-        defaultRule: "tooMany",
-        agents: [],
-      }),
-    ),
-    "openrouter.ai/api/v1 · 已启用 0 / 456 · 模型太多，挑几个常用的",
-  );
-  // 用户改过启用（不再是默认）：不写规则
-  assert.equal(
-    providerSubline(row({ defaultRule: null, agents: [] })),
-    "api.moonshot.cn/v1 · 已启用 4 / 98",
-  );
+test("行上第二行：地址 · 获取到 N 个模型；正在获取时说正在获取", () => {
+  assert.equal(providerSubline(row()), "api.moonshot.cn/v1 · 获取到 98 个模型");
+  assert.equal(providerSubline(row({ total: 0 })), "api.moonshot.cn/v1 · 获取到 0 个模型");
+  assert.equal(providerSubline(row(), true), "api.moonshot.cn/v1 · 正在获取模型");
+  // 获取失败：只写地址，旧的数不挂（灰面板说原因）
+  assert.equal(providerSubline(row(), false, true), "api.moonshot.cn/v1");
+  assert.equal(providerSubline(row(), true, true), "api.moonshot.cn/v1 · 正在获取模型");
 });
 
-test("停在「N 个 agent」上：说是哪几个", () => {
-  assert.equal(
-    providerAgentsTip(row(), nameOf),
-    "Codex、Claude 桌面应用、WorkBuddy 选了这一家的模型",
-  );
-  // 名单以汉字收尾时不空格
-  assert.equal(
-    providerAgentsTip(row({ agents: ["codex", "claude"] }), nameOf),
-    "Codex、Claude 桌面应用选了这一家的模型",
-  );
-  assert.equal(providerAgentsTip(row({ agents: [] }), nameOf), null);
+test("加完一家的提示条：获取到几个就说几个；没拿到列表只说加上了", () => {
+  assert.equal(addedLead({ name: "DeepSeek" }, 4), "已加上 DeepSeek，获取到 4 个模型");
+  assert.equal(addedLead({ name: "我的中转" }, 2), "已加上「我的中转」，获取到 2 个模型");
+  assert.equal(addedLead({ name: "DeepSeek" }, null), "已加上 DeepSeek");
 });
 
-test("加完一家的提示条主句（画板第 9 屏 ⑥）：说启用了几个；一个没启用说加上了哪一家", () => {
-  const added = (over: Partial<ProviderAdded>): ProviderAdded => ({
-    id: "deepseek",
-    name: "DeepSeek",
-    rule: "recommended",
-    enabled: 2,
-    total: 6,
-    ...over,
-  });
-  assert.equal(addedLead(added({})), "已启用 2 个模型");
-  assert.equal(
-    addedLead(added({ name: "OpenRouter", rule: "tooMany", enabled: 0 })),
-    "已加上 OpenRouter",
-  );
-  assert.equal(addedLead(added({ name: "我的中转", enabled: 0 })), "已加上「我的中转」");
+test("拿不到列表的灰面板：后端记着原因，或刚才这一下失败了", () => {
+  assert.equal(fetchFailed(row(), false), false);
+  assert.equal(fetchFailed(row({ unreachable: "连不上" }), false), true);
+  assert.equal(fetchFailed(row(), true), true);
 });
 
-test("添加弹窗「启用的模型」下那一句：没改过照三种情况说，改过只说启用了几个", () => {
-  assert.equal(
-    dialogRuleText({ rule: "recommended", enabled: ["a", "b"] }, ["b", "a"]),
-    "按推荐启用了 2 个",
-  );
-  assert.equal(dialogRuleText({ rule: "all", enabled: ["a", "b"] }, ["a", "b"]), "2 个都启用了");
-  assert.equal(
-    dialogRuleText({ rule: "tooMany", enabled: [] }, []),
-    "模型太多，默认一个都没启用，挑几个常用的",
-  );
-  assert.equal(dialogRuleText({ rule: "recommended", enabled: ["a", "b"] }, ["a"]), "启用了 1 个");
-  assert.equal(dialogRuleText({ rule: "tooMany", enabled: [] }, ["x", "y", "z"]), "启用了 3 个");
-});
-
-test("添加弹窗勾选：勾上追加、取消拿掉，同一个不重复", () => {
-  assert.deepEqual(toggleChosen(["a"], "b", true), ["a", "b"]);
-  assert.deepEqual(toggleChosen(["a", "b"], "a", false), ["b"]);
-  assert.deepEqual(toggleChosen(["a"], "a", true), ["a"]);
-});
-
-test("添加弹窗什么时候拉列表：地址与密钥都填了才拉，按两者去首尾空白认", () => {
-  assert.equal(previewKey(" https://api.deepseek.com ", ""), null);
-  assert.equal(previewKey("", "sk-11111111"), null);
-  assert.equal(
-    previewKey(" https://api.deepseek.com ", " sk-11111111 "),
-    previewKey("https://api.deepseek.com", "sk-11111111"),
-  );
-  assert.notEqual(previewKey("https://a", "sk-11111111"), previewKey("https://a", "sk-22222222"));
-});
-
-// 走查 2026-10-08：密钥不像密钥（含空白、太短）时不拉列表，密钥框下就地一句，保存禁用并说同一句
-test("密钥的形状：含空白或不到 8 位不像密钥（同后端 keystore::validate_shape）；空着不说", () => {
-  const said = "这看起来不是密钥（含空白字符或太短）。请确认复制的是密钥本身，而不是命令";
+// 走查 2026-10-08：API Key 不像 API Key（含空白、太短）时不拉列表，API Key 框下就地一句，保存禁用并说同一句
+test("API Key 的形状：含空白或不到 8 位不像 API Key（同后端 keystore::validate_shape）；空着不说", () => {
+  const said = "这看起来不是 API Key（含空白字符或太短）。请确认复制的是 API Key 本身，而不是命令";
   assert.equal(keyShapeText(""), null);
   assert.equal(keyShapeText("   "), null);
   assert.equal(keyShapeText("sk-1234"), said);
   assert.equal(keyShapeText("export KEY=sk-12345678"), said);
   assert.equal(keyShapeText(" sk-12345678 "), null);
-  assert.equal(previewKey("https://a", "sk-1234"), null);
-  assert.equal(previewKey("https://a", "curl -H sk-12345678"), null);
 });
 
-// 产品负责人 2026-10-08：密钥框那一句不边打边报。粘贴（一次进来多个字符）当即判断；手打等离开密钥框、或停手 0.4 秒
-test("密钥那一句什么时候判断：一次进来多个字符（粘贴、选中后粘贴替换）当即判断；逐个打、删字等一会儿", () => {
+// 产品负责人 2026-10-08：API Key 框那一句不边打边报。粘贴（一次进来多个字符）当即判断；手打等离开 API Key 框、或停手 0.4 秒
+test("API Key 那一句什么时候判断：一次进来多个字符（粘贴、选中后粘贴替换）当即判断；逐个打、删字等一会儿", () => {
   assert.equal(keyChecksNow("", "export KEY=sk-1"), true);
   assert.equal(keyChecksNow("sk-aaaaaaaa", "sk-bbbbbbbb"), true, "选中整段后粘贴替换");
   assert.equal(keyChecksNow("sk-1", "sk-12"), false);
@@ -179,8 +86,8 @@ test("密钥那一句什么时候判断：一次进来多个字符（粘贴、�
   assert.equal(keyChecksNow("sk-123", ""), false);
 });
 
-test("密钥框下那一句只说判断过的那一份：还在打（判断的是旧的）不说；保存键的禁用照旧实时", () => {
-  const said = "这看起来不是密钥（含空白字符或太短）。请确认复制的是密钥本身，而不是命令";
+test("API Key 框下那一句只说判断过的那一份：还在打（判断的是旧的）不说；保存键的禁用照旧实时", () => {
+  const said = "这看起来不是 API Key（含空白字符或太短）。请确认复制的是 API Key 本身，而不是命令";
   assert.equal(keyHintText("sk-1234", "sk-123"), null);
   assert.equal(keyHintText("sk-1234", "sk-1234"), said);
   assert.equal(keyHintText("sk-12345678", "sk-12345678"), null);
@@ -190,7 +97,7 @@ test("密钥框下那一句只说判断过的那一份：还在打（判断的�
   );
 });
 
-test("弹窗里有没有没保存的改动：选了预设没动不算；填了密钥、改了名称或地址算；编辑时对照原值", () => {
+test("弹窗里有没有没保存的改动：选了预设没动不算；填了 API Key、改了名称或地址算；编辑时对照原值", () => {
   const preset = {
     id: "deepseek",
     name: "DeepSeek",
@@ -211,13 +118,18 @@ test("弹窗里有没有没保存的改动：选了预设没动不算；填了�
   assert.equal(draftDirty(editing, "custom", same), false);
   assert.equal(draftDirty(editing, "custom", { ...same, key: "sk-new" }), true);
   assert.equal(draftDirty(editing, "custom", { ...same, baseUrl: "https://x" }), true);
+  // 改了又改回原样（只差首尾空白、API Key 框打了又删光）不算改动：点遮罩、Esc 直接收起，不问
+  assert.equal(
+    draftDirty(editing, "custom", { ...same, name: ` ${editing.name} `, key: "  " }),
+    false,
+  );
 });
 
-test("保存按不了的原因：先填地址；添加时先粘贴密钥；密钥不像密钥；同名", () => {
+test("保存按不了的原因：先填地址；添加时先粘贴 API Key；API Key 不像 API Key；同名", () => {
   assert.equal(saveBlocked({ adding: true, baseUrl: " ", key: "sk", taken: null }), "先填地址");
-  const shape = "这看起来不是密钥（含空白字符或太短）。请确认复制的是密钥本身，而不是命令";
+  const shape = "这看起来不是 API Key（含空白字符或太短）。请确认复制的是 API Key 本身，而不是命令";
   assert.equal(saveBlocked({ adding: true, baseUrl: "https://a", key: "sk", taken: null }), shape);
-  // 编辑时密钥留空＝不改，可以保存；填了就得像密钥
+  // 编辑时 API Key 留空＝不改，可以保存；填了就得像 API Key
   assert.equal(saveBlocked({ adding: false, baseUrl: "https://a", key: "sk", taken: null }), shape);
   assert.equal(
     saveBlocked({ adding: true, baseUrl: "https://a", key: "sk-12345678", taken: null }),
@@ -225,7 +137,7 @@ test("保存按不了的原因：先填地址；添加时先粘贴密钥；密�
   );
   assert.equal(
     saveBlocked({ adding: true, baseUrl: "https://a", key: "", taken: null }),
-    "请先粘贴密钥",
+    "请先粘贴 API Key",
   );
   assert.equal(saveBlocked({ adding: false, baseUrl: "https://a", key: "", taken: null }), null);
   assert.equal(
@@ -237,20 +149,6 @@ test("保存按不了的原因：先填地址；添加时先粘贴密钥；密�
     }),
     "已经有一家叫 Kimi 了，换个名字",
   );
-});
-
-test("「启用模型」浮层顶上那一句：写明默认用了哪条规则", () => {
-  assert.equal(enableHeadNote(row()), "默认启用了 Kimi 推荐的 4 个。关掉的不会出现在任何 agent 里");
-  assert.equal(
-    enableHeadNote(row({ defaultRule: "all", enabled: 12, total: 12 })),
-    "默认全部启用了（12 个）。关掉的不会出现在任何 agent 里",
-  );
-  assert.equal(
-    enableHeadNote(row({ defaultRule: "tooMany", enabled: 0, total: 456 })),
-    "模型太多，默认一个都没启用，先挑几个常用的",
-  );
-  assert.equal(enableHeadNote(row({ defaultRule: null })), "关掉的不会出现在任何 agent 里");
-  assert.equal(searchPlaceholder(row()), "搜索 Kimi 的 98 个对话模型");
 });
 
 test("名称：自定义的不填取地址主体；同名不让保存", () => {
@@ -274,49 +172,114 @@ test("名称：自定义的不填取地址主体；同名不让保存", () => {
   );
 });
 
-test("删除确认：点名受影响的 agent，说清密钥一并删除且无法恢复", () => {
+test("删除确认：点名受影响的 agent，说清 API Key 一并删除且无法恢复", () => {
   assert.deepEqual(removeConfirm(row(), nameOf), {
-    title: "删掉 Kimi？",
-    body: "Codex、Claude 桌面应用、WorkBuddy 选了它的模型，删除后会从这几个 agent 中移除。它的密钥一并删除，无法恢复。",
+    title: "删除 Kimi？",
+    body: "Codex、Claude 桌面应用、WorkBuddy 选了它的模型，删除后会从中移除。它的 API Key 一并删除，无法恢复。",
   });
+  // 只有一个 agent 时不再说「这几个」（中文没有单复数，用不带数量的写法）
+  assert.equal(
+    removeConfirm(row({ agents: ["codex"] }), nameOf).body,
+    "Codex 选了它的模型，删除后会从中移除。它的 API Key 一并删除，无法恢复。",
+  );
   assert.deepEqual(removeConfirm(row({ agents: [] }), nameOf), {
-    title: "删掉 Kimi？",
-    body: "它的密钥一并删除，无法恢复。",
+    title: "删除 Kimi？",
+    body: "它的 API Key 一并删除，无法恢复。",
   });
 });
 
-test("取消启用：有 agent 选了才确认，点名是哪几个", () => {
-  assert.equal(disableConfirm(model("kimi-k2.6"), nameOf), null);
-  assert.deepEqual(disableConfirm(model("kimi-k2.6", { agents: ["codex", "workbuddy"] }), nameOf), {
-    title: "取消启用 kimi-k2.6？",
-    body: "Codex、WorkBuddy 选了它，取消启用后会从这几个 agent 中移除。",
+// #447 U07-03：「!」里的原文以后端记下的为准（改完 API Key 保存后马上悬停，不再是上一次的）；后端没记下时才用刚才这一下的
+test("拿不到列表的原文：后端记着的优先，没有时用刚才这一下的，再没有用后端那一句", () => {
+  const stale = "GET …/models → 401 Unauthorized";
+  const now = "GET …/models → 500 Internal Server Error";
+  assert.equal(fetchDetail(row({ unreachable: "出了问题", unreachableDetail: now }), stale), now);
+  assert.equal(fetchDetail(row({ unreachable: "出了问题" }), stale), stale);
+  assert.equal(fetchDetail(row({ unreachable: "出了问题" })), "出了问题");
+  assert.equal(fetchDetail(row()), undefined);
+});
+
+// #447 U07-02：API Key 无效那一行的「!」是详情键（停上去出原文卡、可复制）；后端没记原文时照旧是静态记号
+test("API Key 无效：有原文时「!」是详情键，没有时是静态记号", async () => {
+  const { render } = await import("./ui-render.ts");
+  const { KeyProblemMark } = await import("../src/ProvidersPage.tsx");
+  const live = render(KeyProblemMark, {
+    text: "API Key 无效",
+    detail: "GET …/models → 401 Unauthorized",
   });
+  assert.match(live, /ss-markbtn[^]*API Key 无效/);
+  assert.doesNotMatch(live, /401 Unauthorized/, "原文只在悬浮卡里");
+  const bare = render(KeyProblemMark, { text: "API Key 无效", detail: null });
+  assert.doesNotMatch(bare, /ss-markbtn/);
+  assert.match(bare, /API Key 无效/);
+  // ` · ` 不在这一块里：它是 inline-flex，打头的空格会被吞掉（#472：`获取到 4 个模型· ! API Key 无效`）
+  assert.doesNotMatch(bare, /·/);
+  const page = readFileSync(new URL("../src/ProvidersPage.tsx", import.meta.url), "utf8");
+  // 第二行是 flex：点号后的空格写成不换行空格（普通空格在一段文字末尾会被吞）
+  assert.match(page, /\{" ·\\u00a0"\}\s*<KeyProblemMark/);
 });
 
-test("浮层搜索：按 id 与显示名，不分大小写；空串全部", () => {
-  const list = [
-    model("kimi-k2.6"),
-    model("moonshot-v1-8k", { displayName: "Moonshot 8K" }),
-    model("kimi-for-coding"),
-  ];
-  assert.equal(filterProviderModels(list, "").length, 3);
+// #472 Q2：没有 API Key、API Key 读不出接在第二行（同 `! API Key 无效`），不再起灰面板 + `编辑`
+test("API Key 的问题都在第二行：没有 API Key、读不出、无效；正在获取时不说无效", () => {
+  assert.deepEqual(keyProblem(row({ key: "missing" })), { text: "还没有 API Key", detail: null });
+  assert.deepEqual(keyProblem(row({ key: "unreadable", keyProblemDetail: "errSecAuthFailed" })), {
+    text: "API Key 不可用",
+    detail: "errSecAuthFailed",
+  });
   assert.deepEqual(
-    filterProviderModels(list, "KIMI").map((m) => m.id),
-    ["kimi-k2.6", "kimi-for-coding"],
+    keyProblem(row({ key: "unreadable", keyProblem: "钥匙串被锁住了", keyProblemDetail: null })),
+    { text: "钥匙串被锁住了", detail: null },
   );
-  assert.deepEqual(
-    filterProviderModels(list, "moonshot 8").map((m) => m.id),
-    ["moonshot-v1-8k"],
-  );
+  const invalid = row({ keyInvalid: true, unreachableDetail: "401" });
+  assert.deepEqual(keyProblem(invalid), { text: "API Key 无效", detail: "401" });
+  assert.equal(keyProblem(invalid, true), null);
+  assert.equal(keyProblem(row()), null);
+  const page = readFileSync(new URL("../src/ProvidersPage.tsx", import.meta.url), "utf8");
+  assert.doesNotMatch(page, /row\.key === "missing"/, "灰面板那一支已拿掉");
 });
 
-// 走查 2026-10-08 第 13 张：拉不到列表的灰面板已经说了「模型提供商拒绝了这个密钥」，按保存又失败、原因一样，
-// 下面不再出第二块说同一句——同一原因只说一处
-test("保存失败的原因与上面「拉不到模型列表」说的一样：不再另出一块；原因不同、或列表拉到了，照常出", () => {
-  const reason = "模型提供商拒绝了这个密钥（HTTP 401），请检查密钥是否正确";
-  const failed = { status: "failed" as const, message: reason };
-  assert.equal(saveErrorRepeats(failed, { message: reason }), true);
-  assert.equal(saveErrorRepeats(failed, { message: "连不上 api.example.com" }), false);
-  assert.equal(saveErrorRepeats({ status: "loading" as const }, { message: reason }), false);
-  assert.equal(saveErrorRepeats(null, { message: reason }), false);
+// #472：行下的灰面板占满列表宽（section 档）；列表行里的图标键读屏名带上这一家的名字
+test("提供商页：行下灰面板是 section 档、图标键读屏名带名字、页面头到列表线 24", () => {
+  const page = readFileSync(new URL("../src/ProvidersPage.tsx", import.meta.url), "utf8");
+  assert.equal(page.match(/<NoticePanel\s+scope="section"/g)?.length, 3);
+  assert.match(page, /label=\{t\("models\.providers\.editTitle", \{ name: row\.name \}\)\}/);
+  assert.match(page, /label=\{t\("models\.providers\.removeRow", \{ name: row\.name \}\)\}/);
+  const css = readFileSync(new URL("../src/ProvidersPage.css", import.meta.url), "utf8");
+  assert.match(css, /\.providers__list \{\s*margin-top: var\(--space-xl\);/);
+  const ui = readFileSync(new URL("../src/ui/ui.css", import.meta.url), "utf8");
+  assert.match(ui, /\.ss-listrow__notice \{[^}]*flex-direction: column;/);
+});
+
+// #652：页尾那句只在列表里至少有一家时出。静态渲染不跑副作用，停在读取中（rows 还是 null）
+test("提供商页：读取中不出页尾端口那句", async () => {
+  const { render } = await import("./ui-render.ts");
+  const { ProvidersPage } = await import("../src/ProvidersPage.tsx");
+  const html = render(ProvidersPage, { port: 47328, nameOf: (id: string) => id, onClose() {} });
+  assert.match(html, /模型提供商/, "页面本身画出来了");
+  assert.doesNotMatch(html, /providers__via|47328/);
+});
+
+// #447 U07-03：编辑弹窗保存后，这一家刚才那一下的失败作废（保存时已重新获取过）
+test("保存一家后清掉这一家刚才的获取失败", () => {
+  const page = readFileSync(new URL("../src/ProvidersPage.tsx", import.meta.url), "utf8");
+  assert.match(page, /onSaved=\{\(next, info\) => \{[^]*?setFetchError\(/);
+});
+
+test("删除确认（英文）：一个 agent 用单数，两个、三个按英文列法写", async () => {
+  const { setLocale } = await import("../src/i18n.ts");
+  const en = (agents: string[]) => removeConfirm(row({ agents }), (id) => id).body;
+  const tail = " Its API key will be deleted too. This can't be undone.";
+  setLocale("en");
+  try {
+    assert.equal(en(["A"]), "A uses models from this provider. They'll be removed from A." + tail);
+    assert.equal(
+      en(["A", "B"]),
+      "A and B use models from this provider. They'll be removed from those agents." + tail,
+    );
+    assert.equal(
+      en(["A", "B", "C"]),
+      "A, B, and C use models from this provider. They'll be removed from those agents." + tail,
+    );
+  } finally {
+    setLocale("zh-Hans");
+  }
 });

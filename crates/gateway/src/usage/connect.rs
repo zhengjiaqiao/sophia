@@ -1,12 +1,12 @@
-//! 「连接 Claude 用量」（票 #208；spec #195「修订」「画板定稿」「修订：代理」；#218 真机核对）：用户点一颗键，
-//! Sophia 替他找到（找不到就装好）Claude Code，再运行 `claude auth login` 让他在浏览器里授权，连上后立刻取一次用量。
+//! 「登录 Claude Code」（#608；前身是票 #208 的「连接 Claude 用量」，spec #195、#218 真机核对）：命令行没登录、
+//! 或走 API Key / 第三方服务时，用户点一颗键，Sophia 运行 `claude auth login` 让他在浏览器里用当前登录的
+//! claude.ai 账号授权，登上后立刻取一次用量。没装 Claude Code 时不替用户装（界面给安装方法）。
 //!
 //! 分三层：
-//! - [`Connector`]：过程走到哪（`ConnectState`，托盘与用量页共用一份）、同一时刻只有一个连接、取消回到点之前、
-//!   「再打开 ↗」。真实副作用都经 [`ConnectSystem`] 注入，测试用假的；
-//! - 起进程的三件事：[`download_installer`]（只认官方地址）、[`run_installer`]（官方安装脚本，15 分钟上限）、
-//!   [`run_login`]（`claude auth login`，10 分钟上限，可取消；授权页地址经 `BROWSER` 小脚本交回来）。
-//!   都是新进程组、stdin 为空、环境按白名单（[`super::probe::child_env`]）；超时与取消先 SIGTERM 整组，
+//! - [`Connector`]：过程走到哪（`ConnectState`，托盘与用量页共用一份）、同一时刻只有一个登录、取消回到点之前、
+//!   「再打开 ↗」、登上后的「已登录为」何时收起。真实副作用都经 [`ConnectSystem`] 注入，测试用假的；
+//! - 起进程：[`run_login`]（`claude auth login`，10 分钟上限，可取消；授权页地址经 `BROWSER` 小脚本交回来）。
+//!   新进程组、stdin 为空、环境按白名单（[`super::probe::child_env`]）；超时与取消先 SIGTERM 整组，
 //!   等 2 秒再 SIGKILL 整组；自己正常退出后也 SIGKILL 整组一次，不留子孙；
 //! - [`RealConnect`]：上面几件事接到真实的程序、目录与调度。
 //!
@@ -17,9 +17,10 @@ use super::probe::{child_env, kill_process_group};
 use super::{claude_executables, Account};
 use futures_util::future::BoxFuture;
 use sophia_core::usage::connect::{
-    classify_install, classify_login, login_succeeded, login_timed_out, ConnectFailure,
-    ConnectState, FailureKind, INSTALL_TIMEOUT_MINUTES, LOGIN_TIMEOUT_MINUTES,
+    classify_login, login_succeeded, login_timed_out, ConnectFailure, ConnectState, FailureKind,
+    LOGIN_TIMEOUT_MINUTES,
 };
+use sophia_core::usage::LastAccount;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
@@ -28,19 +29,9 @@ use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 use tokio::sync::watch;
 
-/// 官方安装入口（https://code.claude.com/docs/en/setup）
-pub const INSTALL_URL: &str = "https://claude.ai/install.sh";
-/// 官方入口跳到的地方（#218 实测 302 到这里）。只作说明与测试样本：最终地址只要求 https 且主机恰为
-/// [`BOOTSTRAP_HOST`]，官方换了路径也照装
-pub const BOOTSTRAP_URL: &str = "https://downloads.claude.ai/claude-code-releases/bootstrap.sh";
-/// 下载完的最终地址必须在这台主机上（官方下载服务），不认它的子域、也不认别的主机
-pub const BOOTSTRAP_HOST: &str = "downloads.claude.ai";
-
-/// 下载安装脚本本身的上限（curl 的 `--max-time` 同值）
-const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(60);
 /// SIGTERM 之后等进程自己收尾多久，再 SIGKILL（#218：`claude auth login` 收到 SIGTERM 1 秒内退出）
 const TERM_GRACE: Duration = Duration::from_secs(2);
-/// 登录成功后等首轮取数最多多久：到点也算连上，后面交给调度（这一段不可取消）
+/// 登录成功后等首轮取数最多多久：到点也算登上，后面交给调度（这一段不可取消）
 pub const CONNECTED_LIMIT: Duration = Duration::from_secs(60);
 /// 等授权时多久看一次授权页地址、取消与超时
 const POLL: Duration = Duration::from_millis(200);
@@ -49,10 +40,6 @@ const OUTPUT_LIMIT: usize = 16 * 1024;
 
 pub fn login_timeout() -> Duration {
     Duration::from_secs(LOGIN_TIMEOUT_MINUTES * 60)
-}
-
-pub fn install_timeout() -> Duration {
-    Duration::from_secs(INSTALL_TIMEOUT_MINUTES * 60)
 }
 
 // ---------------- 起一个子进程：超时、取消、整组结束 ----------------
@@ -67,7 +54,7 @@ pub(crate) enum ChildEnd {
         stderr: String,
     },
     /// 到点被 Sophia 结束（整组）
-    TimedOut { stderr: String },
+    TimedOut,
     /// 用户在 Sophia 里点了取消，被结束（整组）
     Canceled,
 }
@@ -141,7 +128,7 @@ pub(crate) async fn run_child(
             status = child.wait() => {
                 let code = status?.code();
                 poll(); // 退出前刚写下的东西（授权页地址）也收一次
-                // 组长自己退出了，它留下的后台子孙（安装脚本里的 curl 之类）照样结束整组
+                // 组长自己退出了，它留下的后台子孙照样结束整组
                 if let Some(pgid) = pgid {
                     kill_process_group(pgid).await;
                 }
@@ -169,9 +156,9 @@ pub(crate) async fn run_child(
         terminate_group(pgid, &mut child).await;
     }
     let _ = join_output(stdout).await;
-    let stderr = join_output(stderr).await;
+    let _ = join_output(stderr).await;
     Ok(match stop {
-        Stop::Timeout => ChildEnd::TimedOut { stderr },
+        Stop::Timeout => ChildEnd::TimedOut,
         Stop::Cancel => ChildEnd::Canceled,
     })
 }
@@ -186,152 +173,6 @@ async fn terminate_group(pgid: u32, child: &mut tokio::process::Child) {
     let _ = tokio::time::timeout(TERM_GRACE, child.wait()).await;
     kill_process_group(pgid).await;
     let _ = child.wait().await;
-}
-
-// ---------------- 安装 ----------------
-
-/// 下载官方安装脚本到 `dest`（不 `curl | bash`：半截脚本也会被执行）。只走 https、最多跳 3 次，
-/// 最终地址必须恰好是 [`BOOTSTRAP_URL`]、文件以 bash 的 `#!` 开头，否则删掉、按「安装失败」。
-/// 不写死脚本哈希（官方经常更新，#218）；脚本自己只从官方下载服务拉程序并按清单校验
-pub(crate) async fn download_installer(
-    curl: &Path,
-    dest: &Path,
-    cwd: &Path,
-    env: &[(String, String)],
-) -> Result<(), ConnectFailure> {
-    let dest_str = dest.to_string_lossy().into_owned();
-    let args = [
-        // 必须第一个：不读用户的 `~/.curlrc`（里面的设置可能改掉下载行为）
-        "-q",
-        "--proto",
-        "=https",
-        "--proto-redir",
-        "=https",
-        "--tlsv1.2",
-        "-fsSL",
-        "--max-redirs",
-        "3",
-        "--connect-timeout",
-        "15",
-        "--max-time",
-        "60",
-        "-w",
-        "%{url_effective}",
-        "-o",
-        &dest_str,
-        INSTALL_URL,
-    ];
-    let (_never, mut never) = watch::channel(false);
-    let end = run_child(
-        curl,
-        &args,
-        cwd,
-        env,
-        DOWNLOAD_TIMEOUT + Duration::from_secs(5),
-        &mut never,
-        || {},
-    )
-    .await
-    .map_err(|e| install_failure(format!("{}: {e}", curl.display())))?;
-    let fail = |failure: ConnectFailure| {
-        let _ = std::fs::remove_file(dest);
-        Err(failure)
-    };
-    match end {
-        ChildEnd::Exited {
-            code: Some(0),
-            stdout,
-            ..
-        } => {
-            if !official_download(stdout.trim()) {
-                log::warn!("安装脚本最终地址不在官方下载服务上，不执行");
-                return fail(install_failure(format!(
-                    "installer redirected to an unexpected address: {}",
-                    stdout.trim()
-                )));
-            }
-            let head = std::fs::read(dest).unwrap_or_default();
-            // 只认 bash（#218：脚本用了 bash 的写法）
-            let is_bash =
-                head.starts_with(b"#!/bin/bash") || head.starts_with(b"#!/usr/bin/env bash");
-            if !is_bash {
-                return fail(install_failure(
-                    "downloaded installer is not a shell script".into(),
-                ));
-            }
-            Ok(())
-        }
-        ChildEnd::Exited { code, stderr, .. } => fail(classify_install(code, &stderr)),
-        ChildEnd::TimedOut { stderr } => fail(classify_install(None, &stderr)),
-        ChildEnd::Canceled => fail(classify_install(None, "")),
-    }
-}
-
-/// 下载的最终地址是官方下载服务吗：https、主机恰为 [`BOOTSTRAP_HOST`]（不带端口、不带账号）。
-/// 安全上仍只认官方域名；路径不管（官方换了路径照装）
-fn official_download(effective: &str) -> bool {
-    let Ok(url) = url::Url::parse(effective) else {
-        return false;
-    };
-    url.scheme() == "https"
-        && url.host_str() == Some(BOOTSTRAP_HOST)
-        && url.port().is_none()
-        && url.username().is_empty()
-        && url.password().is_none()
-}
-
-/// 「安装失败」+ 一句技术原文（Sophia 自己判出来的，不是安装脚本说的）
-fn install_failure(detail: String) -> ConnectFailure {
-    ConnectFailure::with_detail(FailureKind::Install, detail)
-}
-
-/// 运行官方安装脚本：`/bin/bash <脚本>`（不带参数＝latest，同官方文档），不用 sudo。用户不可取消；`cancel`
-/// 只在 Sophia 退出时发（[`Connector::shutdown`]）。`timeout` 到点或收到取消就结束整组并删掉
-/// `~/.claude/downloads/claude-*` 的半份。退出码 0 算装好（调用方再重新找程序，不假设路径）。
-/// 输出里「~/.local/bin is not in your PATH」是从图形界面起的必然提示，不当失败
-pub(crate) async fn run_installer(
-    bash: &Path,
-    script: &Path,
-    cwd: &Path,
-    env: &[(String, String)],
-    home: &Path,
-    timeout: Duration,
-    cancel: &mut watch::Receiver<bool>,
-) -> Result<(), ConnectFailure> {
-    let script = script.to_string_lossy().into_owned();
-    let end = run_child(bash, &[&script], cwd, env, timeout, cancel, || {})
-        .await
-        .map_err(|e| install_failure(format!("{}: {e}", bash.display())))?;
-    match end {
-        ChildEnd::Exited { code: Some(0), .. } => Ok(()),
-        ChildEnd::Exited { code, stderr, .. } => Err(classify_install(code, &stderr)),
-        ChildEnd::TimedOut { stderr } => {
-            remove_partial_downloads(home);
-            Err(classify_install(None, &stderr))
-        }
-        ChildEnd::Canceled => {
-            remove_partial_downloads(home);
-            Err(classify_install(None, ""))
-        }
-    }
-}
-
-/// 安装脚本下到一半被结束：删掉 `~/.claude/downloads/` 里它留下的 `claude-*`（只删这一种名字的文件）
-fn remove_partial_downloads(home: &Path) {
-    let dir = home.join(".claude").join("downloads");
-    let Ok(entries) = std::fs::read_dir(&dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let is_partial = entry
-            .file_name()
-            .to_str()
-            .is_some_and(|n| n.starts_with("claude-"))
-            && entry.file_type().is_ok_and(|t| t.is_file());
-        if is_partial {
-            let _ = std::fs::remove_file(entry.path());
-        }
-    }
 }
 
 // ---------------- 登录 ----------------
@@ -414,9 +255,12 @@ pub(crate) async fn run_login(
         if valid_auth_url(&url) {
             on_url(url.trim().to_owned());
         } else {
-            log::warn!("Claude Code 交来的授权页地址不认得，不打开");
+            log::warn!("authorization URL from Claude Code not recognized, not opening it");
         }
     };
+    let label = format!("claude for login ({})", super::describe_claude(program));
+    let started = std::time::Instant::now();
+    log::info!("usage login: started {label}");
     let end = run_child(
         program,
         &["auth", "login"],
@@ -427,11 +271,24 @@ pub(crate) async fn run_login(
         &mut take_url,
     )
     .await;
+    let took = started.elapsed().as_secs_f64();
+    match &end {
+        Ok(ChildEnd::Exited { code, .. }) => {
+            log::info!("usage login: {label} exited on its own after {took:.1}s, code {code:?}")
+        }
+        Ok(ChildEnd::TimedOut) => {
+            log::warn!("usage login: {label} timed out, ended it after {took:.1}s")
+        }
+        Ok(ChildEnd::Canceled) => {
+            log::info!("usage login: {label} canceled, ended it after {took:.1}s")
+        }
+        Err(e) => log::warn!("usage login: {label} did not start: {e}"),
+    }
     let _ = std::fs::remove_file(&url_file);
     match end {
         Err(e) => LoginEnd::Failed(login_failure(format!("{}: {e}", program.display()))),
         Ok(ChildEnd::Canceled) => LoginEnd::Canceled,
-        Ok(ChildEnd::TimedOut { .. }) => LoginEnd::Failed(login_timed_out()),
+        Ok(ChildEnd::TimedOut) => LoginEnd::Failed(login_timed_out()),
         Ok(ChildEnd::Exited {
             code,
             stdout,
@@ -475,14 +332,12 @@ fn login_failure(detail: String) -> ConnectFailure {
 
 // ---------------- 编排 ----------------
 
-/// 连接要用到的真实副作用（测试换成假的）
+/// 登录要用到的真实副作用（测试换成假的）
 pub trait ConnectSystem: Send + Sync + 'static {
     /// 找 Claude Code：命令行候选 → 桌面应用自带的那份（#205），每次现找
     fn find_claude(&self) -> Option<PathBuf>;
-    /// 命令行登录了没有（`oauthAccount` 在不在，不读值）
+    /// 命令行登录了没有（`oauthAccount` 在不在，不读值）：登录说成功后复核
     fn signed_in(&self) -> bool;
-    /// 下载并运行官方安装脚本；`cancel` 只在 Sophia 退出时变真（结束整组）
-    fn install(&self, cancel: watch::Receiver<bool>) -> BoxFuture<'_, Result<(), ConnectFailure>>;
     /// 运行 `claude auth login`；拿到授权页地址时调 `on_url`
     fn login(
         &self,
@@ -492,39 +347,44 @@ pub trait ConnectSystem: Send + Sync + 'static {
     ) -> BoxFuture<'_, LoginEnd>;
     /// 在默认浏览器里打开授权页（不等浏览器，不阻塞调用方）
     fn open_url(&self, url: &str) -> std::io::Result<()>;
-    /// 连上了：立刻取一次用量，取完才返回（这期间界面是 `Finishing`，不闪回连接键；最多等 [`CONNECTED_LIMIT`]）
+    /// 登上了：立刻取一次用量，取完才返回（这期间界面是 `Finishing`，不闪回登录键；最多等 [`CONNECTED_LIMIT`]）
     fn connected(&self) -> BoxFuture<'_, ()>;
     /// 过程走到了新的一步：交给界面
     fn changed(&self, state: &ConnectState);
+    /// 上次登录的是哪个账号（#687）：点下去那一刻记下，登上后比对换没换账号
+    fn last_account(&self) -> Option<LastAccount>;
 }
 
-/// 点「连接 Claude 用量」的结果
+/// 点「登录 Claude Code」的结果
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ConnectStart {
-    /// 已经开始（找到了程序，或用户确认过安装）
+    /// 已经开始
     Started,
-    /// 找不到 Claude Code、还没问过：界面先问一句「安装 Claude Code？」，确认后带 `allow_install` 再来
-    NeedsInstall,
-    /// 已经有一个连接在跑（托盘与用量页共用一份）
+    /// 找不到 Claude Code（刚被卸掉之类）：不替用户装，调用方让调度当场再认一次，界面就换成「没找到 Claude Code」
+    NotFound,
+    /// 已经有一个登录在跑（托盘与用量页共用一份）
     Busy,
 }
 
 #[derive(Default)]
 struct Inner {
     /// 有一条流程在跑：`start` 持锁时同步占上，流程结束时清掉。判断 Busy 只看它——状态要等后台任务跑起来
-    /// 才写成「正在安装 / 等授权」，看状态挡不住紧接着的第二次点
+    /// 才写成「等授权」，看状态挡不住紧接着的第二次点
     running: bool,
     state: ConnectState,
     /// 进行中的取消开关（等授权时用户的「取消」、Sophia 退出时的收尾）
     cancel: Option<watch::Sender<bool>>,
     /// 点之前的样子：取消时回到它
     before: ConnectState,
-    /// 授权页地址（「再打开 ↗」用）：只在内存里，连接结束就丢
+    /// 授权页地址（「再打开 ↗」用）：只在内存里，登录结束就丢
     auth_url: Option<String>,
+    /// 点下去那一刻上次登录的账号（#687）：登上后「已登录为」与它比，换了账号就明说。
+    /// 不放进 `ConnectState`：那份会交给界面回调、带 `Debug`，邮箱不该跟着走。看过、再点时换掉
+    prior: Option<LastAccount>,
 }
 
-/// 连接过程的状态与遥控。托盘与用量页共用一份（`Arc` 包着放进壳的共享状态）
+/// 登录过程的状态与遥控。托盘与用量页共用一份（`Arc` 包着放进壳的共享状态）
 pub struct Connector<S: ConnectSystem> {
     sys: Arc<S>,
     inner: Arc<Mutex<Inner>>,
@@ -552,34 +412,35 @@ impl<S: ConnectSystem> Connector<S> {
         lock(&self.inner).running
     }
 
-    /// 点「连接 Claude 用量」（或失败后的「再试一次」）。`allow_install`：用户已确认安装；
-    /// `force_login`：需要重新登录（命令行登录记录还在、令牌失效），找到程序后不看登录记录、直接登录。
-    /// 要在 tokio 运行时里调（过程在后台任务里跑）
-    pub fn start(&self, allow_install: bool, force_login: bool) -> ConnectStart {
-        let program = self.sys.find_claude();
+    /// 点「登录 Claude Code」（或失败后再点）：总是运行 `claude auth login`，不看登录记录——走 API Key 的、
+    /// 账号文件里留着旧账号的，都要真的登一次订阅账号（#608）。要在 tokio 运行时里调（过程在后台任务里跑）
+    pub fn start(&self) -> ConnectStart {
+        // 先取上次的账号再上锁：取它要读调度交出的状态，不在持着这把锁时去拿别的锁
+        let prior = self.sys.last_account();
         let mut inner = lock(&self.inner);
         if inner.running {
             return ConnectStart::Busy;
         }
-        if program.is_none() && !allow_install {
-            return ConnectStart::NeedsInstall;
-        }
+        let Some(program) = self.sys.find_claude() else {
+            return ConnectStart::NotFound;
+        };
         let (cancel_tx, cancel_rx) = watch::channel(false);
         inner.running = true;
         inner.before = inner.state.clone();
         inner.cancel = Some(cancel_tx);
         inner.auth_url = None;
+        inner.prior = prior;
         drop(inner);
         let sys = Arc::clone(&self.sys);
         let shared = Arc::clone(&self.inner);
         tokio::spawn(async move {
-            let end = flow(&sys, &shared, program, force_login, cancel_rx).await;
+            let end = flow(&sys, &shared, program, cancel_rx).await;
             let mut inner = lock(&shared);
             inner.running = false;
             inner.cancel = None;
             inner.auth_url = None;
             inner.state = match end {
-                FlowEnd::Connected => ConnectState::Idle,
+                FlowEnd::Connected => ConnectState::SignedIn,
                 FlowEnd::Failed(failure) => ConnectState::Failed(failure),
                 FlowEnd::Canceled => std::mem::take(&mut inner.before),
             };
@@ -590,7 +451,7 @@ impl<S: ConnectSystem> Connector<S> {
         ConnectStart::Started
     }
 
-    /// Sophia 退出：不论走到哪都发取消——正在装就结束安装脚本整组、正在登录就结束登录。只发信号、不等；
+    /// Sophia 退出：不论走到哪都发取消——正在登录就结束登录。只发信号、不等；
     /// 调用方用 [`Connector::running`] 等它收尾
     pub fn shutdown(&self) {
         if let Some(cancel) = &lock(&self.inner).cancel {
@@ -598,8 +459,8 @@ impl<S: ConnectSystem> Connector<S> {
         }
     }
 
-    /// 在 Sophia 里点「取消」（等授权时）：结束登录进程，回到点之前的样子。安装中、取首轮用量时不可取消
-    /// （画板定稿 4；后者界面上也不给「取消」）
+    /// 在 Sophia 里点「取消」（等授权时）：结束登录进程，回到点之前的样子。取首轮用量时不可取消
+    /// （界面上也不给「取消」）
     pub fn cancel(&self) {
         let inner = lock(&self.inner);
         if matches!(inner.state, ConnectState::Waiting { .. }) {
@@ -607,6 +468,27 @@ impl<S: ConnectSystem> Connector<S> {
                 let _ = cancel.send(true);
             }
         }
+    }
+
+    /// 点下去那一刻上次登录的账号（#687）：只在刚登上（`SignedIn`）时给，界面拿它比换没换账号
+    pub fn prior(&self) -> Option<LastAccount> {
+        let inner = lock(&self.inner);
+        if inner.state != ConnectState::SignedIn {
+            return None;
+        }
+        inner.prior.clone()
+    }
+
+    /// 看过「已登录为 邮箱」了（离开用量页、托盘收起，#608 画板 B1）：回到 Idle。别的状态不动
+    pub fn seen(&self) {
+        let mut inner = lock(&self.inner);
+        if inner.state != ConnectState::SignedIn {
+            return;
+        }
+        inner.state = ConnectState::Idle;
+        inner.prior = None;
+        drop(inner);
+        self.sys.changed(&ConnectState::Idle);
     }
 
     /// 「没看到授权页 · 再打开 ↗」：再在浏览器里打开同一个授权页
@@ -633,80 +515,55 @@ fn set_state<S: ConnectSystem>(sys: &S, shared: &Mutex<Inner>, state: ConnectSta
     sys.changed(&state);
 }
 
-/// 一次连接：（需要时）安装 →（需要时）登录 → 取一次用量
+/// 一次登录：`claude auth login` → 取一次用量
 async fn flow<S: ConnectSystem>(
     sys: &Arc<S>,
     shared: &Arc<Mutex<Inner>>,
-    program: Option<PathBuf>,
-    force_login: bool,
+    program: PathBuf,
     cancel: watch::Receiver<bool>,
 ) -> FlowEnd {
-    let program = match program {
-        Some(program) => program,
-        None => {
-            set_state(sys.as_ref(), shared, ConnectState::Installing);
-            if let Err(failure) = sys.install(cancel.clone()).await {
-                // Sophia 在退出：不记失败
-                if *cancel.borrow() {
-                    return FlowEnd::Canceled;
-                }
-                return FlowEnd::Failed(failure);
+    set_state(
+        sys.as_ref(),
+        shared,
+        ConnectState::Waiting { reopen: false },
+    );
+    let on_url = {
+        let sys = Arc::clone(sys);
+        let shared = Arc::clone(shared);
+        Box::new(move |url: String| {
+            if let Err(e) = sys.open_url(&url) {
+                log::warn!("opening the authorization page failed: {e}");
             }
-            // 装好后重新找，不假设装在哪
-            match sys.find_claude() {
-                Some(program) => program,
-                None => {
-                    return FlowEnd::Failed(install_failure(
-                        "installer finished but Claude Code was not found".into(),
-                    ))
-                }
+            let mut inner = lock(&shared);
+            inner.auth_url = Some(url);
+            if matches!(inner.state, ConnectState::Waiting { reopen: false }) {
+                inner.state = ConnectState::Waiting { reopen: true };
+                let state = inner.state.clone();
+                drop(inner);
+                sys.changed(&state);
             }
-        }
+        })
     };
-    if force_login || !sys.signed_in() {
-        set_state(
-            sys.as_ref(),
-            shared,
-            ConnectState::Waiting { reopen: false },
-        );
-        let on_url = {
-            let sys = Arc::clone(sys);
-            let shared = Arc::clone(shared);
-            Box::new(move |url: String| {
-                if let Err(e) = sys.open_url(&url) {
-                    log::warn!("打开授权页失败：{e}");
-                }
-                let mut inner = lock(&shared);
-                inner.auth_url = Some(url);
-                if matches!(inner.state, ConnectState::Waiting { reopen: false }) {
-                    inner.state = ConnectState::Waiting { reopen: true };
-                    let state = inner.state.clone();
-                    drop(inner);
-                    sys.changed(&state);
-                }
-            })
-        };
-        match sys.login(program, cancel, on_url).await {
-            LoginEnd::Succeeded => {
-                // 退出码 0 但登录记录没写下（换完令牌后的校验没过之类）：按连接失败
-                if !sys.signed_in() {
-                    return FlowEnd::Failed(login_failure(
-                        "login reported success but no sign-in record was written".into(),
-                    ));
-                }
+    match sys.login(program, cancel, on_url).await {
+        LoginEnd::Succeeded => {
+            // 退出码 0 但登录记录没写下（换完令牌后的校验没过之类）：按登录失败
+            if !sys.signed_in() {
+                return FlowEnd::Failed(login_failure(
+                    "login reported success but no sign-in record was written".into(),
+                ));
             }
-            LoginEnd::Failed(failure) => return FlowEnd::Failed(failure),
-            LoginEnd::Canceled => return FlowEnd::Canceled,
         }
+        LoginEnd::Failed(failure) => return FlowEnd::Failed(failure),
+        LoginEnd::Canceled => return FlowEnd::Canceled,
     }
-    // 取首轮用量：不可取消（登录已经成了，回到点之前不对），最多等 CONNECTED_LIMIT，到点也算连上、交给调度
+    // 取首轮用量：不可取消（登录已经成了，回到点之前不对），最多等 CONNECTED_LIMIT，到点也算登上、交给调度
     set_state(sys.as_ref(), shared, ConnectState::Finishing);
     if tokio::time::timeout(CONNECTED_LIMIT, sys.connected())
         .await
         .is_err()
     {
         log::info!(
-            "连上后首轮取数超过 {} 秒，交给调度",
+            "first fetch after signing in exceeded {} s, handing over to the scheduler",
             CONNECTED_LIMIT.as_secs()
         );
     }
@@ -715,7 +572,7 @@ async fn flow<S: ConnectSystem>(
 
 // ---------------- 真实的 ----------------
 
-/// 安装与登录子进程的环境（见 [`RealConnect`] 的 `env`）：父环境只取白名单，加不自动更新、用户的
+/// 登录子进程的环境（见 [`RealConnect`] 的 `env`）：父环境只取白名单，加不自动更新、用户的
 /// `CLAUDE_CONFIG_DIR`、补上的代理
 pub(crate) fn connect_env(
     parent: Option<&[(String, String)]>,
@@ -733,11 +590,13 @@ pub(crate) fn connect_env(
     child_env(parent, &extra)
 }
 
-/// 真实的连接：真实的程序、目录与调度。`on_change` 交给界面，`on_connected` 取一次用量（取完才返回）
+/// 真实的登录：真实的程序、目录与调度。`on_change` 交给界面，`on_connected` 取一次用量（取完才返回），
+/// `last_account` 从调度最近交出的状态里取上次登录的账号（#687）
 pub struct RealConnect {
     pub account: Account,
     pub on_change: Box<dyn Fn(&ConnectState) + Send + Sync>,
     pub on_connected: Box<dyn Fn() -> BoxFuture<'static, ()> + Send + Sync>,
+    pub last_account: Box<dyn Fn() -> Option<LastAccount> + Send + Sync>,
 }
 
 impl RealConnect {
@@ -754,7 +613,7 @@ impl RealConnect {
         )
     }
 
-    /// 0700 的临时工作目录（放安装脚本、`BROWSER` 小脚本）：在系统临时目录下（路径不带空格），用完删
+    /// 0700 的临时工作目录（放 `BROWSER` 小脚本）：在系统临时目录下（路径不带空格），用完删
     fn work_dir() -> std::io::Result<WorkDir> {
         use std::os::unix::fs::DirBuilderExt;
         let nanos = std::time::SystemTime::now()
@@ -786,33 +645,6 @@ impl ConnectSystem for RealConnect {
         self.account.claude_signed_in()
     }
 
-    fn install(
-        &self,
-        mut cancel: watch::Receiver<bool>,
-    ) -> BoxFuture<'_, Result<(), ConnectFailure>> {
-        Box::pin(async move {
-            let work = Self::work_dir().map_err(|e| install_failure(e.to_string()))?;
-            let env = self.env().await;
-            let script = work.0.join("install.sh");
-            download_installer(Path::new("/usr/bin/curl"), &script, &work.0, &env).await?;
-            let result = run_installer(
-                Path::new("/bin/bash"),
-                &script,
-                &work.0,
-                &env,
-                &self.account.home,
-                install_timeout(),
-                &mut cancel,
-            )
-            .await;
-            match &result {
-                Ok(()) => log::info!("Claude Code 安装脚本跑完"),
-                Err(failure) => log::warn!("Claude Code 安装失败：{:?}", failure.kind),
-            }
-            result
-        })
-    }
-
     fn login(
         &self,
         program: PathBuf,
@@ -835,10 +667,10 @@ impl ConnectSystem for RealConnect {
             )
             .await;
             match &end {
-                LoginEnd::Succeeded => log::info!("claude auth login 成功"),
-                LoginEnd::Canceled => log::info!("claude auth login 被取消"),
+                LoginEnd::Succeeded => log::info!("claude auth login succeeded"),
+                LoginEnd::Canceled => log::info!("claude auth login canceled"),
                 LoginEnd::Failed(failure) => {
-                    log::warn!("claude auth login 失败：{:?}", failure.kind)
+                    log::warn!("claude auth login failed: {:?}", failure.kind)
                 }
             }
             end
@@ -856,8 +688,10 @@ impl ConnectSystem for RealConnect {
             .spawn()?;
         std::thread::spawn(move || match child.wait() {
             Ok(status) if status.success() => {}
-            Ok(status) => log::warn!("打开授权页失败：open exited with {status}"),
-            Err(e) => log::warn!("打开授权页失败：{e}"),
+            Ok(status) => {
+                log::warn!("opening the authorization page failed: open exited with {status}")
+            }
+            Err(e) => log::warn!("opening the authorization page failed: {e}"),
         });
         Ok(())
     }
@@ -868,6 +702,10 @@ impl ConnectSystem for RealConnect {
 
     fn changed(&self, state: &ConnectState) {
         (self.on_change)(state)
+    }
+
+    fn last_account(&self) -> Option<LastAccount> {
+        (self.last_account)()
     }
 }
 

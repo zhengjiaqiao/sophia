@@ -111,7 +111,7 @@ jobs:
         run: |
           if [ -z "$SOPHIA_REPORT_URL" ]; then
             echo "::error::仓库变量 SOPHIA_REPORT_URL 是空的：公开版会没有自动上报和「反馈问题」。"
-            echo "::error::gh variable set SOPHIA_REPORT_URL -R zhengjiaqiao/sophia --body 'https://api.sophiakit.workers.dev'（部署见 server/README.md）。"
+            echo "::error::gh variable set SOPHIA_REPORT_URL -R zhengjiaqiao/sophia --body 'https://api.sophiakit.com'（部署见 server/README.md）。"
             exit 1
           fi
 
@@ -180,11 +180,6 @@ jobs:
           - name: public
             features: ""
             publish: true
-          # 内部版的口子：Cargo feature 名定下来之后，把下面四行的注释去掉即可。
-          # publish: false ⇒ 不往公开 Release 上挂，只落在 workflow artifacts 里。
-          # - name: weibo
-          #   features: weiboap
-          #   publish: false
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.98.0
@@ -214,11 +209,10 @@ jobs:
           APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           # 自动上报的接收服务地址（spec 2026-10-04-reporting-feedback R9），编译期注入（src-tauri/src/report.rs 的
-          # option_env!）。只给公开版：内部版本来就不编上报模块，这里也不给地址。仓库变量（Settings → Variables）
-          # 没设或为空＝这个包不上报
+          # option_env!）。仓库变量（Settings → Variables）没设或为空＝这个包不上报
           SOPHIA_REPORT_URL: ${{ matrix.variant.name == 'public' && vars.SOPHIA_REPORT_URL || '' }}
         with:
-          # 空字符串＝不往 Release 上挂，只构建（排练，以及内部版）
+          # 空字符串＝不往 Release 上挂，只构建（排练）
           releaseId: ${{ (matrix.variant.publish && needs.draft.outputs.releaseId) || '' }}
           uploadUpdaterJson: ${{ matrix.variant.publish }}
           uploadWorkflowArtifacts: true
@@ -286,6 +280,21 @@ jobs:
           gh api --method PATCH \
             "repos/${GITHUB_REPOSITORY}/releases/${{ needs.draft.outputs.releaseId }}" \
             -F draft=false
+      # 两个 dmg 各传一份固定文件名的副本 Sophia_<aarch64|x64>.dmg（#548）：官网境外那份（Cloudflare Pages）的下载键
+      # 跳到 releases/latest/download/<固定文件名>，GitHub 的最新版直链要求文件名不带版本号。文件名与 COS 上的副本
+      # 一致（packaging/cos-manifest.mjs 的 LATEST_DMG）；render-cask.mjs 认 dmg 时排除它们。转正之后才传：
+      # 草稿按 tag 下载不到。这一步红了不回滚 Release：用 gh release upload 手动补传同样两个文件
+      - name: 传固定文件名的 dmg 副本
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          ver="${TAG#v}"
+          mkdir -p latest
+          for arch in aarch64 x64; do
+            gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p "Sophia_${ver}_${arch}.dmg" -O "latest/Sophia_${arch}.dmg"
+          done
+          gh release upload "$TAG" -R "$GITHUB_REPOSITORY" latest/Sophia_aarch64.dmg latest/Sophia_x64.dmg --clobber
 
   # 转正之后把产物与改写过地址的清单传到腾讯云 COS（issue #263），步骤在 cos-sync.yml，那边也有手动入口。
   # 排练不建 Release，publish 跳过，这一步跟着跳过。它红了不回滚 Release：按报错修好，再用手动入口对同一个 tag 重跑

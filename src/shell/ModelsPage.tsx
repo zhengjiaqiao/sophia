@@ -1,13 +1,27 @@
-import { useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { api } from "../api.ts";
 import { t } from "../i18n.ts";
 import { parseBackendError } from "../backendError.ts";
 import { PORT_FIRST, routerTodo, routerUnavailable } from "../modelsView.ts";
+import type { Failure } from "../modelsView.ts";
+import { FailurePanel, failureOf } from "../modelsFailure.tsx";
 import { PickModels } from "../PickModels.tsx";
-import { pickButtonLabel, pickOptimistic, reorderOptimistic, unpicksLast } from "../pickView.ts";
+import {
+  noticeHome,
+  pickButtonLabel,
+  pickOptimistic,
+  reorderOptimistic,
+  unpicksLast,
+} from "../pickView.ts";
 import { agentGateway, withAgentGateway } from "../types.ts";
-import type { GatewayAgent, GatewayState, GatewayUnreadable, ModelRef } from "../types.ts";
+import type {
+  GatewayAgent,
+  GatewayState,
+  GatewayUnreadable,
+  ModelRef,
+  ProviderAdded,
+} from "../types.ts";
 import { copyDetails } from "../diagnostics.ts";
 import { HINTS, useHint } from "../hints.ts";
 import {
@@ -16,8 +30,12 @@ import {
   Empty,
   IconChevronDown,
   NoticePanel,
+  NoticeQueueLive,
+  NoticeQueueMore,
   PageHead,
   PageTitle,
+  useNoticeQueue,
+  type NoticeSlot,
 } from "../ui/index.ts";
 import { ProvidersPage } from "../ProvidersPage.tsx";
 import {
@@ -29,37 +47,42 @@ import {
 } from "./agentRegistry.ts";
 import "./ModelsPage.css";
 
+/// 页面头下那个队位里放的几条（DOM 里的先后，不是队的先后）
+const HEAD_KEYS = ["unreadable", "router", "first-models"];
+
 /// 模型页（#259，ADR 0003，画板 9UGdeLt4rvg2dm8SpStvHo 第 1、1′ 屏；DESIGN「### 模型」）：**一层**——一个 agent 一行，
 /// 没有二级页。只列装了的、能接第三方模型的 agent（注册表的节级 `available`，不看设置）。
 ///
 /// - 页面头：`模型`（与侧栏同名）+ 右端 `模型提供商`（推入全局提供商页）。读不到状态、路由没在跑、另一个 Sophia 在跑这类
 ///   影响每一家的灰面板挂在页面头下、列表之上
 /// - 一行：16 图标 + 8 + 名字；第二行按提供商的计数（`官方 2 · Kimi 2 · DeepSeek 1`，注册表 `listRow.status`），
-///   后面接一句灰字（开着时的代价、换了端口，`listRow.note`）；右端 `已选 N 个模型 ▾`（一个没选 `选模型 ▾`）打开
+///   开关关着时照样写、同一种灰（选的还记着，名字后不另写「关着」，spec 2026-10-08-models-rework R5；#472 起不再变淡）；后面接一句灰字
+///   （开着时的代价、换了端口，`listRow.note`）；右端 `已选 N 个模型 ▾`（一个没选 `选模型 ▾`）打开
 ///   选模型浮层（PickModels），再后面是条件键（`重启生效` …）与开关（`listRow.Controls`）
-/// - 行下：待办条（接管、重新写入，`listRow.Todos`）与没写成的灰面板（控件经 `onNotice` 交过来）
+/// - 行下：待办条（接管、修复，`listRow.Todos`）与没写成的灰面板（控件经 `onNotice` 交过来）
 /// - 勾选与排序在浮层里：先画成做成之后的样子，写盘在后台；没成退回后端给的状态、行下说原因。
 ///   开着时取消最后一个第三方模型＝关掉这一家（同今天的规则，不确认）
 ///
 /// 整页限宽 776、左沿＝机面内左沿（App.css `.agent-page`）。
 /// `loading`：还没问出后端支不支持第三方模型（上次停在这一页、刚打开时）——出忙碌空态，不留一张只有标题的空页
 
-const describeError = (error: unknown): string => parseBackendError(String(error)).message;
-
 // ===== 页面头下的灰面板 =====
 
 /// 读不到第三方模型的状态（spec 2026-10-04-local-diagnostics R11，画板 AuPbAQHePv3L1U3g1PAtH8）：页面头下一块灰面板
 /// `读不到第三方模型的状态 · <文件> <原因>`，键按种类给往前走的路，都带 `详情`（原文在浮层里）——
 /// 没权限 `修复权限`（系统密码框，做成后自动重读）；格式有误 `打开文件 ↗` + `再试一次`；别的 `再试一次`。
-/// 入口不因此消失（原来读不到就把侧栏「模型」藏掉）
+/// 入口不因此消失（原来读不到就把侧栏「模型」藏掉）。
+/// 2026-10-09 #418：进页面头下的队（带 `!`、排在最前），始终一行——原因（哪个文件、哪一种）进悬停
 function UnreadableNotice({
   issue,
   onGatewayState,
   onError,
+  slot,
 }: {
   issue: GatewayUnreadable;
   onGatewayState: (state: GatewayState) => void;
   onError: (message: string) => void;
+  slot: NoticeSlot;
 }) {
   const [busy, setBusy] = useState<string | null>(null);
   const run = async (label: string, job: () => Promise<GatewayState>) => {
@@ -68,8 +91,8 @@ function UnreadableNotice({
       onGatewayState(await job());
     } catch (error) {
       const parsed = parseBackendError(String(error));
-      // 在系统密码框里点了取消：不是错，什么都不说
-      if (parsed.code !== "cancelled") onError(parsed.message);
+      // 在系统密码框里点了取消：不是错，什么都不说。别的整串交给横幅（原文进「!」，#447 U07-09）
+      if (parsed.code !== "cancelled") onError(String(error));
     } finally {
       setBusy(null);
     }
@@ -89,8 +112,7 @@ function UnreadableNotice({
         ? {
             label: t("models.unreadable.openFile"),
             leave: true,
-            onClick: () =>
-              void api.gatewayOpenFile(issue.path).catch((e) => onError(describeError(e))),
+            onClick: () => void api.gatewayOpenFile(issue.path).catch((e) => onError(String(e))),
           }
         : retry;
   return (
@@ -103,6 +125,9 @@ function UnreadableNotice({
       action={action}
       secondary={issue.kind === "format" ? retry : undefined}
       busy={busy ?? undefined}
+      {...slot}
+      flush
+      oneLine
     />
   );
 }
@@ -129,7 +154,7 @@ export function ModelsPage({
   const [notices, setNotices] = useState<Record<string, ReactNode>>({});
   /// 启动时的自愈试过了没有：试过仍没起来才出「路由没在跑」
   const [healed, setHealed] = useState(false);
-  const [routerFailure, setRouterFailure] = useState<string | null>(null);
+  const [routerFailure, setRouterFailure] = useState<Failure | null>(null);
   const [restartingRouter, setRestartingRouter] = useState(false);
   const mounted = useRef(true);
   /// 最新的模型状态：连着勾几下时，每一下都在上一下乐观更新之后的样子上改
@@ -146,7 +171,7 @@ export function ModelsPage({
           try {
             next = await api.gatewayRestart();
           } catch (error) {
-            if (mounted.current) setRouterFailure(describeError(error));
+            if (mounted.current) setRouterFailure(failureOf(error));
           }
         }
         if (mounted.current) onGatewayState(next);
@@ -179,7 +204,7 @@ export function ModelsPage({
       onGatewayState(next);
       setRouterFailure(null);
     } catch (error) {
-      if (mounted.current) setRouterFailure(describeError(error));
+      if (mounted.current) setRouterFailure(failureOf(error));
     } finally {
       if (mounted.current) setRestartingRouter(false);
     }
@@ -218,25 +243,22 @@ export function ModelsPage({
       if (!mounted.current) return;
       setNotice(
         entry.id,
-        <NoticePanel
+        <FailurePanel
           message={
             on
               ? t("models.pick.failed", { model: shown.displayName })
               : t("models.pick.unpickFailed", { model: shown.displayName })
           }
-          reason={describeError(error)}
-          action={{
-            label: t("models.notice.retry"),
-            onClick: () => void pick(entry, agent, ref, on, shown),
-          }}
+          failure={failureOf(error)}
+          retry={() => void pick(entry, agent, ref, on, shown)}
           onClose={() => setNotice(entry.id, null)}
         />,
       );
     }
   };
 
-  /// 「已选」排序（#265）：`order` 给了就先画成新顺序再写（拖动、⌥↑ / ⌥↓）；不给是 `恢复默认顺序`，
-  /// 默认顺序要按启用先后排、只有后端知道，等它回来再画。没成退回后端给的状态、行下说原因
+  /// 「已选」排序（#265）：`order` 给了就先画成新顺序再写（拖动、⌥← / ⌥→）；不给是 `恢复默认顺序`，
+  /// 默认顺序按提供商名单与获取到的列表排、只有后端知道，等它回来再画。没成退回后端给的状态、行下说原因
   const reorder = async (entry: AgentEntry, agent: GatewayAgent, order: ModelRef[] | null) => {
     const gateway = latest.current;
     const view = gateway === null ? null : agentGateway(gateway, agent);
@@ -266,13 +288,10 @@ export function ModelsPage({
       if (!mounted.current) return;
       setNotice(
         entry.id,
-        <NoticePanel
+        <FailurePanel
           message={t("models.pick.reorderFailed")}
-          reason={describeError(error)}
-          action={{
-            label: t("models.notice.retry"),
-            onClick: () => void reorder(entry, agent, order),
-          }}
+          failure={failureOf(error)}
+          retry={() => void reorder(entry, agent, order)}
           onClose={() => setNotice(entry.id, null)}
         />,
       );
@@ -295,15 +314,72 @@ export function ModelsPage({
   const unreadable = state.gateway?.unreadable ?? state.gatewayError ?? null;
 
   // 新手提示 `first-models`（DESIGN「新手提示条」）：列着任意一家、状态读回来（连同启动时的自愈）之后出，
-  // 页面头下、列表之上。让位：壳的错误横幅、页面头下的灰面板、各行下的灰面板。打开过任意一家的第三方模型就算学会
+  // 页面头下、列表之上。让位：壳的错误横幅、各行下的灰面板（页面头下那几条与它同一个队，不再让位，#418）。
+  // 打开过任意一家的第三方模型就算学会
   const modelsHint = useHint("first-models", {
     eligible: listed.length > 0 && healed,
-    blocked:
-      Boolean(props.banner) ||
-      router !== null ||
-      unreadable !== null ||
-      Object.keys(notices).length > 0,
+    blocked: Boolean(props.banner) || Object.keys(notices).length > 0,
   });
+  // 页面头下的提示排一个队（#418 定稿）：读不了状态、路由待办（带 !、不能关）在前，首次说明在后；
+  // 一次只露一条，薄边下「还有 N 条 ˅」浮起一层列出全部（#579）。各 agent 行下的灰面板不进队
+  const headQueue = useNoticeQueue([
+    {
+      key: "unreadable",
+      want: unreadable !== null,
+      tier: "fix",
+      say: t("models.unreadable.title"),
+    },
+    { key: "router", want: router !== null, tier: "fix", say: router?.message },
+    { key: "first-models", want: modelsHint.visible, tier: "intro" },
+  ]);
+  /// 页面头下队里的一条：页面上画一份，「还有 N 条 ˅」的浮层里再画一份（#579，`slot.quiet`）
+  const headPanel = (key: string, slot: NoticeSlot): ReactNode => {
+    switch (key) {
+      case "unreadable":
+        return unreadable ? (
+          <UnreadableNotice
+            issue={unreadable}
+            onGatewayState={onGatewayState}
+            onError={props.onError}
+            slot={slot}
+          />
+        ) : null;
+      case "router":
+        return router ? (
+          // 路由没在跑或没接上：影响每一家，挂在页面头下、列表之上；原因进悬停（始终一行）
+          <NoticePanel
+            scope="section"
+            {...slot}
+            flush
+            oneLine
+            message={router.message}
+            reason={router.reason ?? undefined}
+            technical={router.detail ?? undefined}
+            onCopy={(text) => copyDetails(text)}
+            busy={restartingRouter ? router.busy : undefined}
+            action={{
+              label: router.label,
+              onClick: () => void restartRouter(),
+              disabledReason: restartingRouter ? t("models.control.busyPrev") : undefined,
+            }}
+          />
+        ) : null;
+      case "first-models":
+        return (
+          <NoticePanel
+            scope="section"
+            mark={false}
+            {...slot}
+            onClose={modelsHint.dismiss}
+            flush
+            oneLine
+            message={HINTS["first-models"]({ agents: [], skills: 0 })}
+            tip={t("hints.firstModelsTip")}
+          />
+        );
+    }
+    return null;
+  };
   const gateway = state.gateway;
   const anyOn =
     gateway !== null &&
@@ -322,9 +398,40 @@ export function ModelsPage({
       ? agentGateway(state.gateway, pickingRow.entry.gateway)
       : null;
 
-  const openProviders = () => {
-    setPicking(null);
-    setProvidersOpen(true);
+  /// 重读一次状态（浮层里加了一家、再试一次之后：提供商名单变了，各家的分组跟着变）
+  const reread = async () => {
+    try {
+      const next = await api.gatewayState();
+      if (mounted.current) onGatewayState(next);
+    } catch {
+      // 读不到：壳的轻查还会再读
+    }
+  };
+
+  /// `+ 填模型 id`：试通了选进来（返回新状态）；试不通原样抛给浮层，浮层在输入框下说
+  const pickTyped = async (
+    entry: AgentEntry,
+    agent: GatewayAgent,
+    provider: string,
+    model: string,
+  ) => {
+    setNotice(entry.id, null);
+    const next = await api.gatewayPickTyped(agent, provider, model);
+    if (mounted.current) onGatewayState(next);
+  };
+
+  /// 浮层里加完一家：获取它的模型，再重读状态；返回获取到几个（拿不到为 null，原因记在那一家上）
+  /// 浮层里加了一家（保存时已获取过一次；拿不到的那一家在左栏带 `!`，右栏说原因）：重读这一页
+  const providerAdded = async (_added: ProviderAdded): Promise<void> => {
+    await reread();
+  };
+
+  const retryFetch = async (provider: string) => {
+    try {
+      await api.providersRefetch(provider);
+    } finally {
+      await reread();
+    }
   };
 
   return (
@@ -332,47 +439,21 @@ export function ModelsPage({
       <PageHead
         lead={<PageTitle>{t("models.page.title")}</PageTitle>}
         actions={
-          // 全局模型提供商（ADR 0003）：所有 agent 共用一份，在推入的一页里加、改、启用模型
+          // 全局模型提供商（ADR 0003）：所有 agent 共用一份，在推入的一页里加、改、删（只管连接）
           <span ref={providersKey}>
             <Button onClick={() => setProvidersOpen(true)}>{t("models.providers.title")}</Button>
           </span>
         }
       >
         {loading ? <Empty description={t("models.page.loading")} busy art="scanning" /> : null}
-        {unreadable ? (
-          <div className="models-list__todo">
-            <UnreadableNotice
-              issue={unreadable}
-              onGatewayState={onGatewayState}
-              onError={props.onError}
-            />
-          </div>
-        ) : null}
-        {router ? (
-          // 路由没在跑或没接上：影响每一家，挂在页面头下、列表之上；原因跟在主句后同一行
-          <div className="models-list__todo">
-            <NoticePanel
-              scope="section"
-              message={router.message}
-              reason={router.reason ?? undefined}
-              busy={restartingRouter ? router.busy : undefined}
-              action={{
-                label: router.label,
-                onClick: () => void restartRouter(),
-                disabledReason: restartingRouter ? t("models.control.busyPrev") : undefined,
-              }}
-            />
-          </div>
-        ) : null}
+        {/* 页面头下一个位置排队（#418）：一次只露一条；读屏区念压在下面的问题 */}
         <div className="models-list__hint">
-          <NoticePanel
-            scope="section"
-            mark={false}
-            open={modelsHint.visible}
-            onClose={modelsHint.dismiss}
-            flush
-            message={HINTS["first-models"]({ agents: [], skills: 0 })}
-          />
+          <NoticeQueueLive say={headQueue.buried} />
+          {HEAD_KEYS.map((key) => (
+            <Fragment key={key}>{headPanel(key, headQueue.slot(key))}</Fragment>
+          ))}
+          {/* 「还有 N 条 ˅」归队位（#579）：浮层里的各条由 headPanel 再画一份 */}
+          <NoticeQueueMore queue={headQueue} keys={HEAD_KEYS} render={headPanel} />
         </div>
         {!loading && state.gateway !== null && listed.length === 0 ? (
           <Empty description={t("models.row.empty")} />
@@ -385,7 +466,9 @@ export function ModelsPage({
               const note = row.note?.(state) ?? null;
               const Controls = row.Controls;
               const Todos = row.Todos;
-              const notice = notices[entry.id];
+              // 选模型浮层开着的这一行：失败面板由浮层自己画（行下被遮罩盖住，#526）
+              const notice =
+                noticeHome(picking?.id ?? null, entry.id) === "row" ? notices[entry.id] : undefined;
               const name = modelsNameOf(entry);
               const view =
                 entry.gateway && state.gateway ? agentGateway(state.gateway, entry.gateway) : null;
@@ -434,7 +517,9 @@ export function ModelsPage({
                       <span className="models-row__name">{name}</span>
                       {status || note ? (
                         <span className="models-row__sub">
-                          {status}
+                          {/* 关着照样写、同一种灰（ink-faint，#472 Q1：原来淡到 ctl-edge，约 1.9:1 看不清）；
+                            名字后不另写「关着」（开关已经说了） */}
+                          <span className="models-row__counts">{status}</span>
                           {note ? <span className="models-row__note">{note}</span> : null}
                         </span>
                       ) : null}
@@ -471,6 +556,7 @@ export function ModelsPage({
         <PickModels
           agent={pickingRow.entry.gateway}
           name={modelsNameOf(pickingRow.entry)}
+          icon={pickingRow.entry.id}
           models={pickingView.models}
           trigger={picking.trigger}
           onPick={(ref, on, shown) =>
@@ -478,8 +564,19 @@ export function ModelsPage({
           }
           onReorder={(order) => void reorder(pickingRow.entry, pickingRow.entry.gateway!, order)}
           onRestoreOrder={() => void reorder(pickingRow.entry, pickingRow.entry.gateway!, null)}
-          onManage={openProviders}
-          onClose={() => setPicking(null)}
+          onPickTyped={(provider, model) =>
+            pickTyped(pickingRow.entry, pickingRow.entry.gateway!, provider, model)
+          }
+          onLoadProviders={api.providersList}
+          onProviderAdded={providerAdded}
+          onRetryFetch={retryFetch}
+          onProviderEdited={reread}
+          notice={notices[pickingRow.entry.id]}
+          onClose={() => {
+            // 浮层在窗口正中、不挂在键上：收起后焦点还给打开它的那颗键（程序放的焦点不画框，inputModality）
+            picking.trigger.querySelector("button")?.focus({ preventScroll: true });
+            setPicking(null);
+          }}
         />
       ) : null}
       {providersOpen ? (
@@ -491,10 +588,10 @@ export function ModelsPage({
           }}
           host={() => document.querySelector(".face")}
           covers={() => document.querySelector(".face__scroll")}
+          returnFocus={() => providersKey.current?.querySelector("button") ?? null}
           onClose={() => {
             setProvidersOpen(false);
-            providersKey.current?.querySelector("button")?.focus({ preventScroll: true });
-            // 提供商页里的改动（取消启用、删一家、改地址）会改各家的「已选」：回来时重读一次
+            // 提供商页里的改动（删一家、改地址、获取到的模型变了）会改各家的「已选」与分组：回来时重读一次
             void api
               .gatewayState()
               .then((next) => {

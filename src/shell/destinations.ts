@@ -3,7 +3,7 @@
 ///
 /// 快捷键按 id 写死在表里，不按先后推算：以后在 MCP 后插「会话」（⌘5），已有项的键不变（⌘4 留给用量）。
 /// `设置` 不进表：它贴底、走 ⌘, 与 `settings` 命令。
-/// 名字写在文案目录里（`labelKey`，`shell.dest.*`）：拉丁结构词原样小写写（`skills` `mcp`），侧栏经 `Cap`、菜单经 `toUpperCase` 显示为大写；中文词（`模型`）不受影响。
+/// 名字写在文案目录里（`labelKey`，`shell.dest.*`）：`Skills` `MCP` `模型`，侧栏与应用菜单都原样显示、不大写（#313 R4）。
 
 import { t, type MessageKey } from "../i18n.ts";
 import table from "./destinations.json" with { type: "json" };
@@ -36,10 +36,8 @@ export function destinationOfCommand(command: string): TableDestination | null {
 export const isScoped = (d: Destination): boolean =>
   DESTINATIONS.some((e) => e.id === d && e.scoped);
 
-/// 侧栏与菜单上的名字：拉丁结构词大写，中文原样（原生菜单没有 `Cap`，直接转大写）
+/// 侧栏与菜单上的名字：原样
 export const destinationLabel = (d: DestinationEntry): string => t(d.labelKey);
-export const destinationMenuLabel = (d: DestinationEntry): string =>
-  destinationLabel(d).toUpperCase();
 
 /// 应用菜单「显示」里的目的地项（与 `src-tauri/src/menu.rs` 的 `dest_item` 同一条规则）
 export function destinationMenuItems(
@@ -47,7 +45,7 @@ export function destinationMenuItems(
 ): Array<{ command: string; label: string; accelerator: string }> {
   return entries.map((d) => ({
     command: destCommand(d.id),
-    label: destinationMenuLabel(d),
+    label: destinationLabel(d),
     accelerator: d.shortcut,
   }));
 }

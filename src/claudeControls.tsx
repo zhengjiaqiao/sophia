@@ -16,7 +16,8 @@ import {
   claudeViaRestart,
 } from "./claudeView.ts";
 import type { ClaudeSwitchPlace } from "./claudeView.ts";
-import { parseBackendError } from "./backendError.ts";
+import { FailurePanel, failureOf } from "./modelsFailure.tsx";
+import type { Failure } from "./modelsFailure.tsx";
 import { RESTART_POLL_MS } from "./modelsView.ts";
 import type { RestartPhase } from "./modelsView.ts";
 import type { AgentListRowProps } from "./shell/agentRegistry.ts";
@@ -28,19 +29,18 @@ import {
   FloatingToast,
   NoticePanel,
   Switch,
+  TipLines,
   Toast,
   Tooltip,
 } from "./ui/index.ts";
 import "./claudeControls.css";
 
 /// Claude 桌面应用的第三方模型控件（#259 起没有 Claude 的页了：都在模型页那一行上）：开关、开关旁那一位
-/// （`重启生效` / `打开 Claude`）、行下的待办条（别家配置在生效 + `接管`、被改掉了 + `重新写入`、切回没做完 + `再试一次`）。
+/// （`重启生效` / `启动 Claude`）、行下的待办条（别家配置在生效 + `接管`、被改了 + `修复`、切回没做完 + `再试一次`）。
 /// 判断与文案在 claudeView；托盘那一行另有一份画法（TrayClaudeRow），说同一句话
 
 /// 开关的读屏名（`启用 …`）：说清切的是桌面应用
 const switchLabel = () => t("models.claudePage.switchLabel");
-
-const describeError = (error: unknown): string => parseBackendError(String(error)).message;
 
 // ===== 开关与开关旁那一位（模型页那一行用） =====
 
@@ -72,7 +72,7 @@ export function ClaudeSwitch({ view, switching, busy, place, onToggle }: ClaudeS
         />
       ) : (
         <BusySlot busy={switching !== null} label={claudeSwitchText(switching ?? true).busy}>
-          <Tooltip content={claudeSwitchTip(on)} placement="bottom">
+          <Tooltip content={<TipLines {...claudeSwitchTip(on)} />} placement="bottom">
             <Switch
               checked={on}
               onChange={onToggle}
@@ -93,15 +93,15 @@ export interface ClaudeKeySlotProps {
   /// 点 `重启生效`：调用方先确认（窗口正中）
   onRestart: () => void;
   onLaunch: () => void;
-  /// `✓ 已重启 / 已打开` 那一窗到点
+  /// `✓ 已重启 / 已启动` 那一窗到点
   onDoneDismiss: () => void;
   /// section：模型页那一行（提示框、✓ 左对齐键）
   place: "section";
 }
 
-/// 开关旁那一位（DESIGN「开关＝配置里开没开」）：`重启生效` / `打开 Claude` 同一位、不同时出现（claudeKeyKind），默认键紧凑 24。
-/// 重启、打开期间原位忙碌（过了 0.3 秒门槛换成刻度 + `正在重启 Claude` / `正在打开 Claude`）；成了键消失，
-/// 原位下方浮起 `✓ 已重启 / 已打开`（约 4 秒淡出）。拨开关写配置期间这一位空着（写完才知道要不要重启）
+/// 开关旁那一位（DESIGN「开关＝配置里开没开」）：`重启生效` / `启动 Claude` 同一位、不同时出现（claudeKeyKind），默认键紧凑 24。
+/// 重启、启动期间原位忙碌（过了 0.3 秒门槛换成刻度 + `正在重启 Claude` / `正在启动 Claude`）；成了键消失，
+/// 原位下方浮起 `✓ 已重启 / 已启动`（约 4 秒淡出）。拨开关写配置期间这一位空着（写完才知道要不要重启）
 export function ClaudeKeySlot({
   view,
   phase,
@@ -110,25 +110,8 @@ export function ClaudeKeySlot({
   onLaunch,
   onDoneDismiss,
 }: ClaudeKeySlotProps) {
-  if (phase.kind === "restarting" || phase.kind === "launching") {
-    const restarting = phase.kind === "restarting";
-    return (
-      <BusySlot
-        busy
-        label={
-          restarting
-            ? t("models.control.restartingLabel", { app: "Claude" })
-            : t("models.control.openingLabel", { app: "Claude" })
-        }
-      >
-        <Button size="compact">
-          {restarting
-            ? t("models.control.restartKey")
-            : t("models.control.openKey", { app: "Claude" })}
-        </Button>
-      </BusySlot>
-    );
-  }
+  // 忙闲同一棵树（BusySlot > Tooltip > Button）：键不重挂，键盘按下后焦点留在它上面（#440）
+  const working = phase.kind === "restarting" || phase.kind === "launching";
   if (phase.kind === "done" || phase.kind === "launched") {
     // 键已消失：原位留一个不占宽、与键同高的锚，结果浮在它正下方 4、左沿对齐
     return (
@@ -136,42 +119,49 @@ export function ClaudeKeySlot({
         <FloatingToast align="start">
           <Toast
             kind="success"
-            sentence={phase.kind === "done" ? "models.control.restarted" : "models.control.opened"}
+            sentence={
+              phase.kind === "done" ? "models.control.restarted" : "models.control.launched"
+            }
             onDismiss={onDoneDismiss}
           />
         </FloatingToast>
       </span>
     );
   }
-  if (phase.kind !== "idle") return null;
-  const kind = claudeKeyKind(view);
+  if (!working && phase.kind !== "idle") return null;
+  const kind = working ? (phase.kind === "restarting" ? "restart" : "launch") : claudeKeyKind(view);
   if (kind === null) return null;
   const restart = kind === "restart";
   const label = restart
     ? t("models.control.restartKey")
-    : t("models.control.openKey", { app: "Claude" });
+    : t("models.control.launchKey", { app: "Claude" });
+  const busyLabel = restart
+    ? t("models.control.restartingLabel", { app: "Claude" })
+    : t("models.control.launchingLabel", { app: "Claude" });
   return (
-    <Tooltip
-      content={restart ? claudeRestartTip() : claudeLaunchTip()}
-      placement="bottom"
-      align="start"
-      nowrap
-    >
-      {busy ? (
-        <Button size="compact" disabled disabledReason={t("models.control.busyPrev")}>
-          {label}
-        </Button>
-      ) : (
-        <Button size="compact" onClick={restart ? onRestart : onLaunch}>
-          {label}
-        </Button>
-      )}
-    </Tooltip>
+    <BusySlot busy={working} label={busyLabel}>
+      <Tooltip
+        content={restart ? claudeRestartTip() : claudeLaunchTip()}
+        placement="bottom"
+        align="start"
+        nowrap
+      >
+        {busy && !working ? (
+          <Button size="compact" disabled disabledReason={t("models.control.busyPrev")}>
+            {label}
+          </Button>
+        ) : (
+          <Button size="compact" onClick={working ? undefined : restart ? onRestart : onLaunch}>
+            {label}
+          </Button>
+        )}
+      </Tooltip>
+    </BusySlot>
   );
 }
 
 /// 模型页里 Claude 那一行的右端控件列（注册表 `listRow.Controls`；DESIGN「模型 › 一个 agent 一行」）：条件键（`重启生效` /
-/// `打开 Claude`）+ 12 + 开关。拨了就写、不确认、乐观翻转；`重启生效` 先确认（窗口正中）；
+/// `启动 Claude`）+ 12 + 开关。拨了就写、不确认、乐观翻转；`重启生效` 先确认（窗口正中）；
 /// 禁用时按下即说原因——行上说「是什么」、提示框说「怎么办」。
 /// 没写成：重读真实状态，这一行下出行内灰面板 + `再试一次`（经 `onNotice` 交给模型页挂）。键显示着时每 5 秒轻查一次
 export function ClaudeListControls({ state, onNotice, onGatewayState, pick }: AgentListRowProps) {
@@ -206,27 +196,27 @@ export function ClaudeListControls({ state, onNotice, onGatewayState, pick }: Ag
 
   if (view === null) return null;
 
-  /// 行下灰面板：主句 + 原因 + `再试一次`
-  const fail = (message: string, reason: string, retry: () => void) =>
+  /// 行下灰面板：主句 + 原因 + `再试一次`，原文进「!」
+  const fail = (message: string, failure: Failure, retry: () => void) =>
     onNotice(
-      <NoticePanel
+      <FailurePanel
         message={message}
-        reason={reason}
-        action={{ label: t("models.notice.retry"), onClick: retry }}
+        failure={failure}
+        retry={retry}
         onClose={() => onNotice(null)}
       />,
     );
 
   /// 跑一个动作：成了把后端给的状态报给壳；没成重读并返回原因。这一行没了返回 undefined
-  const attempt = async (act: () => Promise<GatewayState>): Promise<string | null | undefined> => {
+  const attempt = async (act: () => Promise<GatewayState>): Promise<Failure | null | undefined> => {
     onNotice(null);
     setBusy(true);
-    let reason: string | null = null;
+    let reason: Failure | null = null;
     try {
       const next = await act();
       if (alive()) onGatewayState(next);
     } catch (error) {
-      reason = describeError(error);
+      reason = failureOf(error);
       await quietRefresh();
     } finally {
       if (alive()) setBusy(false);
@@ -260,7 +250,7 @@ export function ClaudeListControls({ state, onNotice, onGatewayState, pick }: Ag
     if (reason === undefined) return;
     setPhase(reason === null ? { kind: "launched" } : { kind: "idle" });
     if (reason !== null)
-      fail(t("models.notice.notOpened", { app: "Claude" }), reason, () => void launch());
+      fail(t("models.notice.notLaunched", { app: "Claude" }), reason, () => void launch());
   };
 
   return (
@@ -297,7 +287,7 @@ export function ClaudeListControls({ state, onNotice, onGatewayState, pick }: Ag
 }
 
 /// 模型页里 Claude 那一行下的待办条（注册表 `listRow.Todos`；画板第 1′ 屏「待办条挂在行下」）：别家配置在生效 + `接管`、
-/// 被改掉了 + `重新写入`、切回没做完 + `再试一次`。桌面应用在运行时 `重新写入` / `再试一次` 走 `重启生效`（先确认）。
+/// 被改了 + `修复`、切回没做完 + `再试一次`。桌面应用在运行时 `修复` / `再试一次` 走 `重启生效`（先确认）。
 /// 做不成：行下灰面板 + `再试一次`（经 `onNotice`）。问题解决自动收起，不给「稍后」
 export function ClaudeRowTodos({ state, onNotice, onGatewayState }: AgentListRowProps) {
   const view = claudeOf(state);
@@ -340,10 +330,10 @@ export function ClaudeRowTodos({ state, onNotice, onGatewayState }: AgentListRow
     } catch (error) {
       if (mounted.current)
         onNotice(
-          <NoticePanel
+          <FailurePanel
             message={failText(kind)}
-            reason={describeError(error)}
-            action={{ label: t("models.notice.retry"), onClick: () => void run(kind) }}
+            failure={failureOf(error)}
+            retry={() => void run(kind)}
             onClose={() => onNotice(null)}
           />,
         );
@@ -362,10 +352,10 @@ export function ClaudeRowTodos({ state, onNotice, onGatewayState }: AgentListRow
     } catch (error) {
       if (mounted.current)
         onNotice(
-          <NoticePanel
+          <FailurePanel
             message={t("models.notice.notRestarted", { app: "Claude" })}
-            reason={describeError(error)}
-            action={{ label: t("models.notice.retry"), onClick: () => void restart() }}
+            failure={failureOf(error)}
+            retry={() => void restart()}
             onClose={() => onNotice(null)}
           />,
         );
@@ -379,6 +369,7 @@ export function ClaudeRowTodos({ state, onNotice, onGatewayState }: AgentListRow
     <>
       {head !== null ? (
         <NoticePanel
+          scope="section"
           message={head.message}
           reason={head.reason}
           busy={resolving === "restore" ? claudeSwitchText(false).busy : undefined}
@@ -391,12 +382,14 @@ export function ClaudeRowTodos({ state, onNotice, onGatewayState }: AgentListRow
       ) : null}
       {todos.map((todo) => (
         <NoticePanel
+          scope="section"
           key={todo.kind}
           message={todo.message}
           reason={todo.reason ?? undefined}
           busy={resolving === todo.kind ? todo.busy : undefined}
           action={{
             label: todo.label,
+            tip: todo.tip,
             onClick: () => void run(todo.kind),
             disabledReason: busy ? t("models.control.busyPrev") : undefined,
           }}

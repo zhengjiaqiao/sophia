@@ -149,20 +149,6 @@ fn ac9_unparsable_body_is_unreadable_not_unreachable() {
 }
 
 #[test]
-fn registry_parse_failure_is_unreadable_too() {
-    let base = serve_once(|s| {
-        let _ = write!(
-            s,
-            "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n[]"
-        );
-    });
-    let failure = failure_of(run(
-        test_state().fetch_registry_at(&format!("{base}/v0.1/servers"), "x")
-    ));
-    assert_eq!(failure.error, NetError::Unreadable);
-}
-
-#[test]
 fn a_429_with_retry_after_carries_the_wait() {
     let base = serve_once(|s| {
         let body = r#"{"error":"slow down"}"#;

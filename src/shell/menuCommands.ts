@@ -6,7 +6,7 @@
 /// - 设置页做的：停在「关于」、开始检查更新
 /// - 壳当场做的：添加项目（弹系统文件夹选择器，不换页）
 /// - 输入框里的文字：撤销 / 全选作用于正在输入的那个框
-/// - SKILLS / MCP 页做的：筛选、撤销、全选行、添加来源、切换项目、返回——经 `menuBus` 的页面命令发给当前页
+/// - SKILLS / MCP 页做的：筛选、撤销、全选行、添加来源、从链接 / 配置安装、切换项目、返回——经 `menuBus` 的页面命令发给当前页
 ///
 /// 每一项都是界面上已有入口的另一条路，行为与那个入口完全相同，不新增能力。
 
@@ -19,6 +19,8 @@ export const FIXED_COMMANDS = [
   "about",
   "check-update",
   "settings",
+  "install-link",
+  "install-config",
   "add-source",
   "add-project",
   "switch-project",
@@ -39,7 +41,14 @@ export const MENU_COMMANDS: ReadonlyArray<MenuCommand> = [...FIXED_COMMANDS, ...
 
 /// 交给当前页的命令（各页用 `usePageCommand` 接）
 export type PageCommand =
-  "add-source" | "switch-project" | "undo" | "select-all" | "filter" | "back";
+  | "add-source"
+  | "install-link"
+  | "install-config"
+  | "switch-project"
+  | "undo"
+  | "select-all"
+  | "filter"
+  | "back";
 
 export interface MenuRoute {
   /// 按下之后停在哪（不换目的地时就是原来的同一个对象）
@@ -74,10 +83,23 @@ export function routeMenuCommand(command: MenuCommand, nav: Nav, editing: boolea
         nav: goFace(nav.destination === "skills" ? nav : goDestination(nav, "skills"), "mine"),
         page: "add-source",
       };
+    // `我的` 页面头的 `+ 从链接安装` / `+ 从配置安装`（#624）：不在对应的那一页时先切过去，停在 `发现` 时先回到 `我的`
+    // （同「订阅 skill 文件夹…」）
+    case "install-link":
+    case "install-config": {
+      const destination = command === "install-link" ? "skills" : "mcp";
+      return {
+        nav: goFace(
+          nav.destination === destination ? nav : goDestination(nav, destination),
+          "mine",
+        ),
+        page: command,
+      };
+    }
     // 设置「生效范围」的 `+ 项目` 的另一条路：在哪一页都不换页，直接弹文件夹选择器
     case "add-project":
       return { nav, addProject: true };
-    // 菜单里只在 SKILLS / MCP 时亮着（menuState）；`更多` 项目列表在 `我的` 的筛选行上，停在 `发现` 时先回来
+    // 菜单里只在 SKILLS / MCP 时亮着（menuState）；项目单子锚在 `我的` 的筛选行上，停在 `发现` 时先回来
     case "switch-project":
       return { nav: goFace(nav, "mine"), page: "switch-project" };
     case "undo":

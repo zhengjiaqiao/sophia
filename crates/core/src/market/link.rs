@@ -155,6 +155,11 @@ pub fn raw_skill_md_url(repo: &str, branch: &str, path: &str) -> String {
     )
 }
 
+/// 合集的作者清单（#651）：`https://raw.githubusercontent.com/{repo}/{branch}/.claude-plugin/{file}`，不占接口次数
+pub fn raw_plugin_file_url(repo: &str, branch: &str, file: &str) -> String {
+    format!("https://raw.githubusercontent.com/{repo}/{branch}/.claude-plugin/{file}")
+}
+
 /// `在 GitHub 打开 ↗`：`https://github.com/{repo}/tree/{branch}/{path}`（路径空时到仓库首页）
 pub fn tree_page_url(repo: &str, branch: &str, path: &str) -> String {
     if path.is_empty() {
@@ -234,6 +239,16 @@ mod tests {
     fn parses_tree_links() {
         assert_eq!(
             parse("https://github.com/anthropics/skills/tree/main/skills/pdf"),
+            Ok(gref(
+                "anthropics",
+                "skills",
+                Some("main"),
+                Some("skills/pdf")
+            ))
+        );
+        // 不带协议的写法
+        assert_eq!(
+            parse("github.com/anthropics/skills/tree/main/skills/pdf"),
             Ok(gref(
                 "anthropics",
                 "skills",

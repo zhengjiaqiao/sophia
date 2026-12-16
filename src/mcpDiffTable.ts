@@ -1,45 +1,12 @@
+import { t } from "./i18n.ts";
 import { mcpAgentName, mcpLocationSentence } from "./mcpView.ts";
-import type { McpDiff, McpFieldValue, McpIssue, McpLocation } from "./types.ts";
+import type { McpAbout, McpLocation } from "./types.ts";
 
-/// MCP「N 份不一样」那一段的表（issue #114，画板 #105 第七稿第 2 节）：行优先，一行一份。
-/// 纯数据，不碰 api、不画东西；画法在 `McpDiffPanel`（差异表 `DiffTable`）
+/// MCP 的几处怎么叫、抽屉第一行怎么说。纯数据，不碰 api、不画东西
+/// （#598 起几份不一样不再在抽屉里提示，原来的差异表与「都改成 X 的」那一段已删）
 
-export interface McpDiffTableRow {
-  /// 位置 id
-  id: string;
-  /// 与 `McpDiffTable.fields` 同序
-  values: McpFieldValue[];
-  /// 「保留这份」做不成时挡住它的那一处与原因；null＝做得成
-  blocked: McpIssue | null;
-}
-
-export interface McpDiffTable {
-  /// 不一样的字段（「原件」列不在这里，由面板放在最前）
-  fields: string[];
-  rows: McpDiffTableRow[];
-  /// 行尾「保留这份」出不出：读得出来的至少两份（只剩一份没什么可统一的）
-  keep: boolean;
-}
-
-/// 差异 → 行优先的表：读得出来的每一处一行（读不出来的不成行，由面板另写一句灰字），列是不一样的字段
-export function mcpDiffTable(diff: McpDiff): McpDiffTable {
-  const unreadable = new Set(diff.unreadable);
-  const rows = diff.locationIds.flatMap((id, i) =>
-    unreadable.has(id)
-      ? []
-      : [
-          {
-            id,
-            values: diff.fields.map((field) => field.values[i]),
-            blocked: diff.keepBlocked?.[i] ?? null,
-          },
-        ],
-  );
-  return { fields: diff.fields.map((field) => field.field), rows, keep: rows.length >= 2 };
-}
-
-/// 表里与确认框里的一份叫什么：`用户级 · Claude Code`、`sophia · Claude Code 团队共享`。
-/// 用户级只有一格 Claude Code，不写仅自己；项目里 Claude Code 两格要分开说
+/// 表里与确认框里的一份叫什么：`用户级 · Claude Code`、`sophia · Claude Code`、`sophia · Claude Code 本地配置`。
+/// 项目里 Claude Code 的本地配置与 .mcp.json 是同一列（#495），句子里要分开说
 export function mcpCopyName(
   place: string,
   location: Pick<McpLocation, "id" | "label" | "harnessId" | "domain">,
@@ -50,10 +17,26 @@ export function mcpCopyName(
 }
 
 /// 表格「配置文件」列里的值（spec #239 第 41 条，画板第 8 屏）：与确认框、挑选浮层同一套名字，只是用户级不写
-/// `用户级 ·`——`Claude Code`、`CardBox · Claude Code 团队共享`。完整路径在悬停、抽屉与右键菜单里
+/// `用户级 ·`——`Claude Code`、`CardBox · Claude Code`、`CardBox · Claude Code 本地配置`。完整路径在悬停、抽屉与右键菜单里
 export function mcpOriginName(
   place: string,
   location: Pick<McpLocation, "id" | "label" | "harnessId" | "domain">,
 ): string {
   return location.domain === "global" ? mcpAgentName(location) : mcpCopyName(place, location);
+}
+
+/// 抽屉第一行：这个服务是什么。随包榜单快照里认得的由调用方用目录的说明，这里是从定义推出来的一句
+export function mcpAboutSentence(about: McpAbout): string {
+  switch (about.kind) {
+    case "host":
+      return t("mcp.about.host", { host: about.subject });
+    case "npm":
+      return t("mcp.about.npm", { name: about.subject });
+    case "pypi":
+      return t("mcp.about.pypi", { name: about.subject });
+    case "app":
+      return t("mcp.about.app", { app: about.subject });
+    default:
+      return t("mcp.about.program", { name: about.subject });
+  }
 }

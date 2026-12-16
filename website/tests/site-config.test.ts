@@ -5,7 +5,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { LATEST_DMG } from "../../packaging/cos-manifest.mjs";
 import { siteUrl } from "../src/lib/siteUrl.ts";
-import { floorToTen, macosLabel, SITE } from "../src/site.config.ts";
+import { downloadHrefFor, DOWNLOADS, floorToTen, macosLabel, SITE } from "../src/site.config.ts";
 
 const repo = (p: string) => fileURLToPath(new URL(`../../${p}`, import.meta.url));
 
@@ -27,23 +27,37 @@ test("服务商数向下取整到十：74 → 70，70 → 70，9 → 0", () => {
 });
 
 test("SITE.providerFloor 取自内置预设的条数", () => {
-  const n = JSON.parse(readFileSync(repo("crates/core/data/provider-presets.json"), "utf8")).providers.length;
+  const n = JSON.parse(readFileSync(repo("crates/core/data/provider-presets.json"), "utf8"))
+    .providers.length;
   assert.equal(SITE.providerFloor, Math.floor(n / 10) * 10);
 });
 
-test("下载链接：两种芯片各一个，直链 COS 上固定文件名的最新版（页面不写版本号，关 JS 也能下）", () => {
+test("下载链接（#548）：正式地址指向本站路径（两份各自跳转），GitHub Pages 直链 COS；都是固定文件名的最新版", () => {
   const cos = "https://sophia-releases-1258113621.cos.ap-shanghai.myqcloud.com";
-  assert.equal(SITE.downloadHref.arm64, `${cos}/latest/Sophia_aarch64.dmg`);
-  assert.equal(SITE.downloadHref.x64, `${cos}/latest/Sophia_x64.dmg`);
-  assert.deepEqual(SITE.downloadHrefs, [SITE.downloadHref.arm64, SITE.downloadHref.x64]);
+  const gh = "https://github.com/zhengjiaqiao/sophia/releases/latest/download";
+  assert.deepEqual(DOWNLOADS.cos, {
+    arm64: `${cos}/latest/Sophia_aarch64.dmg`,
+    x64: `${cos}/latest/Sophia_x64.dmg`,
+  });
+  assert.deepEqual(DOWNLOADS.github, {
+    arm64: `${gh}/Sophia_aarch64.dmg`,
+    x64: `${gh}/Sophia_x64.dmg`,
+  });
+  assert.deepEqual(downloadHrefFor("https://www.sophiakit.com"), DOWNLOADS.path);
+  assert.deepEqual(downloadHrefFor("https://zhengjiaqiao.github.io"), DOWNLOADS.cos);
+  // 没给 SITE_URL 就是正式地址
+  assert.deepEqual(SITE.downloadHref, DOWNLOADS.path);
+  assert.deepEqual(SITE.downloadHrefs, [DOWNLOADS.path.arm64, DOWNLOADS.path.x64]);
 });
 
 test("下载链接的桶就是应用更新的 COS 线路（tauri.conf.json 里 myqcloud.com 的那条）", () => {
   const conf = JSON.parse(readFileSync(repo("src-tauri/tauri.conf.json"), "utf8"));
-  const manifest: string = conf.plugins.updater.endpoints.find((u: string) => u.includes(".myqcloud.com/"));
+  const manifest: string = conf.plugins.updater.endpoints.find((u: string) =>
+    u.includes(".myqcloud.com/"),
+  );
   const base = manifest.replace(/latest\.json$/, "");
-  assert.ok(SITE.downloadHref.arm64.startsWith(base));
-  assert.ok(SITE.downloadHref.x64.startsWith(base));
+  assert.ok(DOWNLOADS.cos.arm64.startsWith(base));
+  assert.ok(DOWNLOADS.cos.x64.startsWith(base));
 });
 
 test("部署地址：SITE_URL 拆成源与子路径；没给就是正式域名、不带子路径", () => {
@@ -54,7 +68,7 @@ test("部署地址：SITE_URL 拆成源与子路径；没给就是正式域名�
   assert.equal(gh.href("/zh-hans/"), "/sophia/zh-hans/");
   assert.equal(siteUrl("https://zhengjiaqiao.github.io/sophia").base, "/sophia/");
   const root = siteUrl(undefined);
-  assert.equal(root.origin, "https://sophiakit.com");
+  assert.equal(root.origin, "https://www.sophiakit.com");
   assert.equal(root.base, "/");
   assert.equal(root.href("/zh-hant/"), "/zh-hant/");
   assert.equal(siteUrl("").base, "/");
@@ -69,9 +83,20 @@ test("brew 命令与 cask 模板的 tap 路径一致", () => {
   assert.equal(SITE.brewCommand, "brew install --cask zhengjiaqiao/tap/sophia");
 });
 
-test("R17.1 的 agent 名单只写一处：每项有 id 与名字，id 不重复", () => {
+test("R17.1 的 agent 名单只写一处：id 不重复", () => {
   const ids = SITE.agents.map((a) => a.id);
   assert.equal(new Set(ids).size, ids.length);
   assert.ok(SITE.agents.length >= 2);
-  for (const a of SITE.agents) assert.ok(a.id && a.name);
+});
+
+test("#456：能接第三方模型的 agent 是 Codex、Claude 桌面应用、WorkBuddy；显示名取 agentName（应用目录，三语）", async () => {
+  const { agentName } = await import("../src/lib/appCopy.ts");
+  assert.deepEqual(
+    SITE.agents.map((a) => a.id),
+    ["codex", "claude", "workbuddy"],
+  );
+  assert.deepEqual(
+    SITE.agents.map((a) => agentName("en", a.id)),
+    ["Codex", "Claude Desktop", "WorkBuddy"],
+  );
 });

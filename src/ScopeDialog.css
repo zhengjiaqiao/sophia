@@ -1,0 +1,91 @@
+/* 修改生效范围的确认框（MCP 的 McpScopeDialog、Skills 的 SkillScopeDialog 共用，#498 第二版画板、#663）：去处一列单选行
+   （不带块名，紧跟标题），选中那一项名字后的「!」与 git 记号（2026-10-12 起取代后果区）。色值一律 var(--…)，唯一来源是 tokens.css */
+@import "./tokens.css";
+
+/* 去处列表：单选行（列表档）一列排开。行底左右各外扩 8，往外让出，单选圈与标题同一左沿；
+   `其余 N 个` 拉开后高过窗口时随正文一起滚（不另开一层滚动） */
+.mcp-scope__dests {
+  display: flex;
+  flex-direction: column;
+  margin: 0 calc(-1 * var(--space-xs));
+}
+
+/* 句中带连字符的名字（release-notes、sophia-site）不在连字符处折行 */
+.mcp-scope__word {
+  white-space: nowrap;
+}
+
+/* 去处列表下的 `其余 N 个 ˅` / `收起 ˄`（整句键 `SentenceKey`，DESIGN-components「拉手 › 句末补充式」，#663）：
+   字与单选行的名字左对齐（单选圈 14 + 10 = 24 之后），行高 28 */
+.mcp-scope__rest {
+  display: flex;
+  align-items: center;
+  min-height: 28px;
+  padding-left: var(--space-xl);
+}
+
+/* Skills 同名清单下的 `还有 N 个`（同名清单那一行）：字与上面的勾选框同一左沿（行内距 8，键自己外扩 4） */
+.mcp-scope__more {
+  display: flex;
+  align-items: center;
+  padding: var(--space-xxs) var(--space-xs) 0;
+}
+
+/* `还有 N 个`：文字键（#498 产品负责人 2026-10-11，同「还有 N 条」「恢复默认顺序」）——13 / 500 ink-mute，
+   悬停 hairline 浅底、字转 ink；底比字左右各外扩 4 */
+.mcp-scope__morekey {
+  margin-left: calc(-1 * var(--space-xxs));
+  padding: 2px var(--space-xxs);
+  border: 0;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--ink-mute);
+  font-family: var(--font-ui);
+  font-size: var(--size-label);
+  font-weight: var(--weight-label);
+  line-height: var(--leading-label);
+  cursor: default;
+  transition:
+    background-color var(--motion-fast) var(--ease-mech),
+    color var(--motion-fast) var(--ease-mech);
+}
+
+.mcp-scope__morekey:hover {
+  background: var(--hairline);
+  color: var(--ink);
+}
+
+/* Skills 项目 → 用户级：去处列表下的同名清单（要勾选，不进提示框）。块名一行（14 ink-mute），下面一行一个勾选行
+   （小档：名字 14，与块名同一档，同 MCP 的 `不随仓库提交`），最多露 3 行；底比文字左沿外扩 8，往左让出，框与块名同一左沿 */
+.mcp-scope__same {
+  margin-top: var(--space-sm);
+}
+
+.mcp-scope__sametitle {
+  margin: 0;
+  font-size: var(--size-caption);
+  line-height: var(--leading-caption);
+  color: var(--ink-mute);
+}
+
+.mcp-scope__check {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  margin-top: var(--space-xxs);
+  margin-left: calc(-1 * var(--space-xs));
+}
+
+/* 选中那一项名字后的记号（「!」、git，计划问不出来时的详情与 `再试一次`）：一排、键间 2，短词不折行 */
+.mcp-scope__marks {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  white-space: nowrap;
+}
+
+/* 计划问不出来时短词后的 `再试一次`：离短词 6（键间 2 + 4） */
+.mcp-scope__retry {
+  display: inline-flex;
+  margin-left: var(--space-xxs);
+}

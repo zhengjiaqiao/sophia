@@ -14,7 +14,7 @@ use url::Url;
 
 /// `scutil --proxy` 输出中与转发相关的子集：各代理是否启用、host/port，以及例外列表。
 /// 网关转发（[`Settings::proxy_for`]）只用 HTTP/HTTPS；SOCKS 只给 Sophia 起的子进程（`proxy_env`，
-/// 「连接 Claude 用量」与后台用量探测）。自动代理（PAC）不支持，只记下开没开，供日志。
+/// 「登录 Claude Code」与后台用量探测）。自动代理（PAC）不支持，只记下开没开，供日志。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Settings {
     pub http_enabled: bool,

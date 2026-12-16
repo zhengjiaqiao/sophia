@@ -32,7 +32,7 @@ test("AC12 没登录改用独立服务商：一行说明接法与后果", () => 
   setLocale("zh-Hans");
   assert.equal(
     modeNote(state({ mode: "provider", modeReason: "signedOut" })),
-    "Codex 没有登录 OpenAI，已改用免登录的方式接入：官方模型暂时用不了；这期间的会话和登录后的会话分开保存，互相看不到",
+    "Codex 没有登录 OpenAI，已改用免登录的方式接入：官方模型暂时无法使用；这期间的会话和登录后的会话分开保存，彼此不互通",
   );
 });
 
@@ -103,7 +103,7 @@ const usage = (
 test("额度用到 100 且借用内置：出说明", () => {
   setLocale("zh-Hans");
   const text =
-    "ChatGPT 额度已用完，Codex 可能连第三方模型也用不了。要接着用：在 Codex 里退出登录，再关开一次上面的开关";
+    "ChatGPT 额度已用完，Codex 可能连第三方模型也无法使用。要接着用：在 Codex 里退出登录，再关闭并重新打开上面的开关";
   assert.equal(quotaNote(state(), usage([window_()])), text);
   assert.equal(quotaNote(state(), usage([window_({ usedPercent: 120 })])), text);
 });

@@ -1,7 +1,21 @@
 {
   "tray.menu.open": "Open Sophia",
   "tray.menu.quit": "Quit",
-  "tray.closeHint.title": "Sophia is still in the menu bar",
-  "tray.closeHint.message": "To quit, click Quit in the menu bar icon's menu. Third-party models stop working after you quit.",
-  "tray.closeHint.ok": "OK"
+  "tray.usage.title": "Usage",
+  "tray.usage.all": "View all usage",
+  "tray.usage.more": {
+    "one": "{count} more ›",
+    "other": "{count} more ›"
+  },
+  "tray.models.title": "Third-party models",
+  "tray.models.unreadable": "Couldn't read status",
+  "tray.models.view": "View",
+  "tray.models.viewName": "View in Sophia",
+  "tray.key.launch": "Launch",
+  "tray.key.restart": "Restart",
+  "tray.router.restartName": "Restart the third-party model connection",
+  "tray.key.restartName": "Restart {app}",
+  "tray.connect.signIn": "Sign in",
+  "tray.connect.which": "Uses the claude.ai account signed in to your browser",
+  "tray.connect.whichLast": "Uses the claude.ai account signed in to your browser. Last signed in as {email}"
 }

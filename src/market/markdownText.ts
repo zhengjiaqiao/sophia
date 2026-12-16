@@ -12,6 +12,20 @@ export function stripFrontmatter(text: string): { body: string; description: str
   return { body, description: frontmatterValue(m[1], "description") };
 }
 
+/// 正文开头的一级标题与 skill 名字相同就去掉（合集页只有一个 skill 时，名字已经写在正文上面那一行，#651 后续）：
+/// 只看第一个非空行的 `# 标题`；比较时不分大小写，空格、连字符、下划线视同，标题外的 `**` 与反引号不算
+export function dropTitle(body: string, name: string): string {
+  const m = /^(?:[ \t]*\r?\n)*[ \t]{0,3}#[ \t]+(.+?)[ \t#]*(?:\r?\n|$)/.exec(body);
+  if (!m) return body;
+  const norm = (v: string) =>
+    v
+      .replace(/^[*_`]+|[*_`]+$/g, "")
+      .toLowerCase()
+      .replace(/[\s_-]+/g, "-");
+  if (norm(m[1]) !== norm(name)) return body;
+  return body.slice(m[0].length).replace(/^(?:[ \t]*\r?\n)+/, "");
+}
+
 function frontmatterValue(yaml: string, key: string): string | null {
   const lines = yaml.split(/\r?\n/);
   const at = lines.findIndex((line) => new RegExp(`^${key}\\s*:`).test(line));
@@ -63,7 +77,7 @@ interface MdNode {
 }
 
 /// 成块的容器：块级的 HTML 在这里要包成一段
-const BLOCK_PARENTS = new Set(["root", "blockquote", "listItem"]);
+const BLOCK_PARENTS = new Set(["root", "blockquote", "listItem", "footnoteDefinition"]);
 /// 行内成对出现时，开与关之间的文字也不显示
 const DROP_BETWEEN = /^<(script|style|iframe|object|embed|template|noscript)\b/i;
 
@@ -105,7 +119,7 @@ function rewrite(node: MdNode): void {
 }
 
 /// 链接地址的取舍：只放 http(s) 与 mailto；相对地址按原文件在 GitHub 上的页补全（`base`）；
-/// 页内锚点、`javascript:` 等其余一律不当链接（null＝只显示文字）
+/// 页内锚点（含 GFM 脚注的编号与回跳）、`javascript:` 等其余一律不当链接（null＝只显示文字）
 export function safeHref(href: string | null | undefined, base: string | null): string | null {
   if (!href) return null;
   const raw = href.trim();

@@ -7,6 +7,8 @@ use serde_json::json;
 
 fn harness(id: &str, name: &str) -> Harness {
     Harness {
+        reads: Vec::new(),
+        project_reads: Vec::new(),
         id: id.into(),
         display_name: name.into(),
         brand: id.into(),
@@ -14,9 +16,6 @@ fn harness(id: &str, name: &str) -> Harness {
         project_dir: None,
         global_dir: None,
         universal: false,
-        agent_dirs: Vec::new(),
-        managed_global_dir: false,
-        agent_labels: None,
     }
 }
 
@@ -293,10 +292,10 @@ fn only_workbuddy_needs_trust_after_writing() {
     }
 }
 
-/// 评审 #15（#256）：WorkBuddy 自己的字段（`disabled`、`disabledTools`、`description`）认得：「保留这份」改写
-/// WorkBuddy 那一项时换定义、留下它们；带着它们写进别家照跨家规则拒绝、说是 WorkBuddy 专属的设置
+/// 评审 #15（#256）：WorkBuddy 自己的字段（`disabled`、`disabledTools`、`description`）认得：带着它们写进别家
+/// 照跨家规则拒绝、说是 WorkBuddy 专属的设置
 #[test]
-fn workbuddy_own_fields_stay_on_rewrite_and_block_moving_elsewhere() {
+fn workbuddy_own_fields_block_moving_elsewhere() {
     let t = TempTree::new();
     let home = t.root();
     let wb = t.dir(".workbuddy");
@@ -326,18 +325,4 @@ fn workbuddy_own_fields_stay_on_rewrite_and_block_moving_elsewhere() {
         "{:?}",
         plan.issues
     );
-
-    // 选 Claude Code 那份改写 WorkBuddy：定义换掉，它自己的字段留着
-    let ids = ["claude-code".to_owned(), "workbuddy".to_owned()];
-    let report = execute_keep(
-        prepare_keep(&found, "fetch", "claude-code", &ids),
-        backups(),
-    );
-    assert_eq!(report.entries[0].outcome, "updated", "{:?}", report.entries);
-    let all: Value = serde_json::from_slice(&fs::read(wb.join("mcp.json")).unwrap()).unwrap();
-    let fetch = &all["mcpServers"]["fetch"];
-    assert_eq!(fetch["args"], json!(["new"]));
-    assert_eq!(fetch["disabled"], json!(true));
-    assert_eq!(fetch["disabledTools"], json!(["x"]));
-    assert_eq!(fetch["description"], json!("抓网页"));
 }

@@ -6,6 +6,7 @@ import {
   IconEdit,
   IconSettings,
   IconTrash,
+  SentenceKey,
   UpdateKey,
 } from "../index.ts";
 import { Block, Family, Specimen } from "./Gallery.tsx";
@@ -108,6 +109,20 @@ export function KeysFamily() {
             打开
           </Button>
         </Specimen>
+        <Specimen label="surface 底上（表格行带、灰面板）· 键面 paper">
+          <span className="gallery-surface">
+            <Button variant="quiet" onClick={noop}>
+              打开
+            </Button>
+          </span>
+        </Specimen>
+        <Specimen label="surface 底上 · 悬停" force="hover">
+          <span className="gallery-surface">
+            <Button variant="quiet" onClick={noop}>
+              打开
+            </Button>
+          </span>
+        </Specimen>
       </Block>
 
       <Block
@@ -133,32 +148,61 @@ export function KeysFamily() {
       </Block>
 
       <Block
+        name="SentenceKey"
+        guide="整句可点的灰字 + 拉手那枚箭头：› 推入别的页（发现页节头「全部 ›」）；˅ / ˄ 原位显示其余、收回（合集页长节、修改生效范围的去处，「其余 N 个 ˅」「收起 ˄」）｜ 不画键面，不是第四种键；做一件事用默认键"
+      >
+        <Specimen label="静止">
+          <SentenceKey ariaLabel="查看全部近一周热门" onClick={noop}>
+            全部
+          </SentenceKey>
+        </Specimen>
+        <Specimen label="悬停" force="hover">
+          <SentenceKey ariaLabel="查看全部近一周热门" onClick={noop}>
+            全部
+          </SentenceKey>
+        </Specimen>
+        <Specimen label="键盘焦点" force="focus">
+          <SentenceKey ariaLabel="查看全部近一周热门" onClick={noop}>
+            全部
+          </SentenceKey>
+        </Specimen>
+        <Specimen label="原位显示其余 / 收回">
+          <SentenceKey glyph="down" expanded={false} onClick={noop}>
+            其余 4 个
+          </SentenceKey>
+          <SentenceKey glyph="up" expanded onClick={noop}>
+            收起
+          </SentenceKey>
+        </Specimen>
+      </Block>
+
+      <Block
         name="AddButton"
-        guide="开始一个添加流程，写「+ 名词」（+ 来源、+ 网关）｜ 侧栏的 + 项目 是侧栏行，不是它"
+        guide="开始一个添加流程，写「+ 名词」（+ 来源、+ 提供商）｜ 侧栏的 + 项目 是侧栏行，不是它"
       >
         <Specimen label="静止">
           <AddButton noun="来源" label="添加 来源" onClick={noop} />
         </Specimen>
         <Specimen label="悬停" force="hover">
-          <AddButton noun="网关" label="添加 网关" onClick={noop} />
+          <AddButton noun="提供商" label="添加 提供商" onClick={noop} />
         </Specimen>
         <Specimen label="按下" force="active">
-          <AddButton noun="网关" label="添加 网关" onClick={noop} />
+          <AddButton noun="提供商" label="添加 提供商" onClick={noop} />
         </Specimen>
-        <Specimen label="禁用 · 先保存正在编辑的网关">
-          <AddButton noun="网关" label="添加 网关" disabledReason="先保存正在编辑的网关" />
+        <Specimen label="禁用 · 先保存正在编辑的提供商">
+          <AddButton noun="提供商" label="添加 提供商" disabledReason="先保存正在编辑的提供商" />
         </Specimen>
       </Block>
 
       <Block
         name="IconButton"
-        guide="词表里有图形的工具（编辑、删掉、关掉、返回、设置）｜ 词表外的动作写字"
+        guide="词表里有图形的工具（编辑、删除、关掉、返回、设置）｜ 词表外的动作写字"
       >
         <Specimen label="静止 · 编辑">
           <IconButton icon={<IconEdit />} title="编辑" onClick={noop} />
         </Specimen>
-        <Specimen label="悬停 · 删掉 openrouter" force="hover">
-          <IconButton icon={<IconTrash />} title="删掉 openrouter" onClick={noop} />
+        <Specimen label="悬停 · 删除 openrouter" force="hover">
+          <IconButton icon={<IconTrash />} title="删除 openrouter" onClick={noop} />
         </Specimen>
         <Specimen label="键盘焦点 · 设置" force="focus">
           <IconButton icon={<IconSettings />} title="设置" onClick={noop} />
@@ -166,8 +210,8 @@ export function KeysFamily() {
         <Specimen label="禁用 · 最后一家还在供模型">
           <IconButton
             icon={<IconTrash />}
-            title="删掉 openrouter"
-            disabledReason="这是最后一家还在供模型的网关，先关掉第三方模型"
+            title="删除 openrouter"
+            disabledReason="这是最后一家还在供模型的提供商，先关掉第三方模型"
           />
         </Specimen>
       </Block>

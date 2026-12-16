@@ -5,10 +5,12 @@ import {
   LAYER_GAP,
   LAYER_MARGIN,
   LIST_LAYER_CAP,
+  anchorOutOfView,
   TIP_GAP,
   TIP_MARGIN,
   TOAST_GAP,
   TOAST_MARGIN,
+  centerLayer,
   placeLayer,
   placeTip,
   placeTipBeside,
@@ -201,7 +203,7 @@ test("提示框：行尾的键右对齐、向左展开；菜单栏面板这种�
   assert.ok(p.left + 288 <= 320 - TIP_MARGIN);
 });
 
-// 走查 2026-10-08 第 04 张：添加模型提供商弹窗里禁用的「保存」，原因提示框居中出了弹窗右沿约 70、又盖住密钥框下那一句。
+// 走查 2026-10-08 第 04 张：添加模型提供商弹窗里禁用的「保存」，原因提示框居中出了弹窗右沿约 70、又盖住 API Key 框下那一句。
 // 提示框不出弹窗（左右夹在弹窗里），键区的键说在键区这一行左边的空白里（同列表行「放在该行同一行的空白处」）
 test("提示框：在弹窗里时左右夹在弹窗之内——居中出了弹窗就右对齐触发控件", () => {
   const save = { top: 400, bottom: 432, left: 650, right: 714 };
@@ -252,4 +254,31 @@ test("长列表浮层：最高 480；下方不够高时往上挪到够高为止�
   // 不给 slide：老规矩，最高取下方剩余
   const plain = placeLayer(key, { width: 380, height: 900 }, small, { cap: LIST_LAYER_CAP });
   assert.equal(plain.maxHeight, 560 - LAYER_MARGIN - (193 + LAYER_GAP));
+});
+
+// 选模型浮层放在窗口正中（2026-10-08 真机：锚在键上时挂在右下、底部被挤矮），同填短表单的弹窗：最高＝窗口高 − 48
+test("居中的大浮层：水平垂直都在窗口正中；窗口矮时缩到窗口高 − 48；窄时贴左边距", () => {
+  assert.deepEqual(centerLayer({ width: 660, height: 480 }, view), {
+    top: 120,
+    left: 220,
+    maxHeight: 672,
+    side: "below",
+  });
+  const low = centerLayer({ width: 660, height: 480 }, { width: 1100, height: 400 });
+  assert.equal(low.maxHeight, 352);
+  assert.equal(low.top, 24);
+  assert.equal(centerLayer({ width: 660, height: 480 }, { width: 600, height: 720 }).left, 24);
+});
+
+test("触发控件还有一部分在窗口里时浮层不关", () => {
+  assert.equal(anchorOutOfView(at(100), view), false);
+  assert.equal(anchorOutOfView(at(-20), view), false);
+  assert.equal(anchorOutOfView(at(view.height - 5), view), false);
+});
+
+test("触发控件整个滚出窗口才算不见了", () => {
+  assert.equal(anchorOutOfView(at(-28), view), true);
+  assert.equal(anchorOutOfView(at(view.height), view), true);
+  assert.equal(anchorOutOfView(at(100, -70), view), true);
+  assert.equal(anchorOutOfView(at(100, view.width), view), true);
 });

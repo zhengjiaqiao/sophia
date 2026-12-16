@@ -987,7 +987,7 @@ mod tests {
         });
         let err = d.open().unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::TimedOut);
-        assert_eq!(err.to_string(), "20 秒内没看到 Claude 在运行");
+        assert_eq!(err.to_string(), "Claude 未在 20 秒内启动");
         let waited = fake.elapsed();
         assert!(waited >= OPEN_PATIENCE && waited < OPEN_PATIENCE + POLL_INTERVAL);
     }

@@ -142,6 +142,25 @@ test("下载失败：记下原因；后台再查不冲掉原因，重试先重�
   assert.deepEqual(store.get().phase, { kind: "installed", version: "0.2.0" });
 });
 
+test("装这一步没有权限：记成「没有权限」，不当成网络问题（#224，issue #411）", async () => {
+  const f = fakeBackend();
+  const store = createAppUpdateStore(f.backend);
+  f.found("0.2.0");
+  await store.checkQuietly();
+  f.downloadFails(
+    new Error(
+      "[no_permission] could not put the new app in place\n[detail] Failed to move the new app into place",
+    ),
+  );
+  await store.install();
+  assert.deepEqual(store.get().phase, {
+    kind: "failed",
+    version: "0.2.0",
+    cause: "noPermission",
+    detail: "Failed to move the new app into place",
+  });
+});
+
 test("同一时刻只查一次：后台那次还没回来，手动按下就等那一次", async () => {
   const f = fakeBackend();
   const store = createAppUpdateStore(f.backend);

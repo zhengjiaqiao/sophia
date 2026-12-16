@@ -1,15 +1,15 @@
 //! 各 agent 的「已选」接到全局模型提供商名单（ADR 0003、#259）：勾选 / 取消、整份换掉（排序，#265）、
-//! 名单变了之后让已生效的配置跟上，以及路由与试调要的上游和密钥。启用与选是两步（2026-10-08）：
-//! 在提供商那里启用不碰任何 agent 的「已选」。
+//! 名单变了之后让已生效的配置跟上，以及路由与试调要的上游和密钥。提供商只管连接（2026-10-08）：
+//! 加、改提供商不碰任何 agent 的「已选」。
 //!
 //! 名单与「已选」存在 settings.json 的 `modelProviders`（`sophia_core::model_providers`），这里经 `Deps` 读写；
 //! 改完之后各家怎么跟上沿用原来的路：Codex 开着就重写目录与路由清单（`republish`），Claude 见 `commit_claude`。
 //! 一家开着、第三方模型却一个都不剩了 → 关掉这一家（同「× 掉最后一个＝关掉」）。
-use super::{internal, Agent, App, AppError};
+use super::{data_unread, Agent, App, AppError, KeyReadError};
 use crate::router::{KeyVerdict, Protocol};
 use serde_json::value::RawValue;
 use sophia_core::codex_models::catalog::{self, Published, Slot};
-use sophia_core::model_providers::picks::{AgentModels, OfficialModel};
+use sophia_core::model_providers::picks::{AgentModels, OfficialModel, Visibility};
 use sophia_core::model_providers::{ModelProviders, ModelRef};
 
 /// 试调一个模型要用的一切。含密钥：只在内存里递给联网的那一步，不打印、不序列化
@@ -32,10 +32,29 @@ impl std::fmt::Debug for ProbeTarget {
     }
 }
 
+/// 提供商的密钥读不出：说得出原因的「主句 · 原因」，分不出的只有主句，系统原文（去隐私）进详情
+fn key_unreadable(name: &str, error: KeyReadError) -> AppError {
+    let message = match error.reason {
+        Some(reason) => {
+            sophia_core::t!(
+                "models.app.keyUnreadableReason",
+                name = name,
+                reason = reason
+            )
+        }
+        None => sophia_core::t!("models.app.keyUnreadable", name = name),
+    };
+    let app_error = AppError::new("invalid", message);
+    match error.detail {
+        Some(detail) => app_error.with_detail(sophia_core::redact::redact(&detail)),
+        None => app_error,
+    }
+}
+
 impl App {
     /// 全局名单与各 agent 的「已选」
     pub(super) fn load_models(&self) -> Result<ModelProviders, AppError> {
-        (self.deps.load_models)().map_err(internal)
+        (self.deps.load_models)().map_err(data_unread)
     }
 
     /// 在设置锁里读 → 改 → 写；`change` 返回假就不写
@@ -43,7 +62,7 @@ impl App {
         &self,
         mut change: impl FnMut(&mut ModelProviders) -> bool,
     ) -> Result<(), AppError> {
-        (self.deps.change_models)(&mut change).map_err(internal)
+        (self.deps.change_models)(&mut change).map_err(|e| self.data_unsaved(e))
     }
 
     /// Codex 官方目录里列出的模型（slug, 显示名）；读不到为空
@@ -105,8 +124,8 @@ impl App {
         Ok((order, published))
     }
 
-    /// 这一家的密钥：有就给出来（去掉首尾空白）；没有为 `Ok(None)`；读不出为 `Err(原因)`
-    pub(super) fn key_of(&self, provider: &str) -> Result<Option<String>, String> {
+    /// 这一家的密钥：有就给出来（去掉首尾空白）；没有为 `Ok(None)`；读不出为 `Err(原因与原文)`
+    pub(super) fn key_of(&self, provider: &str) -> Result<Option<String>, KeyReadError> {
         (self.deps.get_key)(provider)
             .map(|key| key.map(|k| k.trim().to_owned()).filter(|k| !k.is_empty()))
     }
@@ -131,12 +150,7 @@ impl App {
                         sophia_core::t!("models.app.providerNoKey", name = name),
                     ))
                 }
-                Err(reason) => {
-                    return Err(AppError::new(
-                        "invalid",
-                        sophia_core::t!("models.app.keyUnreadable", name = name, reason = reason),
-                    ))
-                }
+                Err(error) => return Err(key_unreadable(&name, error)),
             }
         }
         Ok(())
@@ -166,16 +180,7 @@ impl App {
                     sophia_core::t!("models.app.noKey"),
                 ))
             }
-            Err(reason) => {
-                return Err(AppError::new(
-                    "invalid",
-                    sophia_core::t!(
-                        "models.app.keyUnreadable",
-                        name = found.name,
-                        reason = reason
-                    ),
-                ))
-            }
+            Err(error) => return Err(key_unreadable(&found.name, error)),
         };
         Ok(ProbeTarget {
             api_base: found.upstream_base().to_owned(),
@@ -234,17 +239,50 @@ impl App {
     /// 在选模型浮层里勾上（追加到末尾）或取消一个；开着的那一家当场跟上。返回给用户的提示
     pub fn pick(&self, agent: Agent, model: &ModelRef, on: bool) -> Result<Vec<String>, AppError> {
         let _guard = self.guard();
+        let (officials, usable) = self.official_context(agent, self.codex_signed_in());
+        let seen = Visibility {
+            officials: Some(officials.as_slice()),
+            official_usable: usable,
+        };
         let mut outcome = Ok(false);
         let mut before = Vec::new();
         self.change_models(|list| {
             before = list.picked(agent.as_str()).to_vec();
-            outcome = list.pick(agent.as_str(), model, on);
+            outcome = list.pick_seen(agent.as_str(), model, on, seen);
             matches!(outcome, Ok(true))
         })?;
         let changed = outcome.map_err(|e| AppError::new(e.code(), e.to_string()))?;
         if !changed {
             return Ok(Vec::new());
         }
+        self.follow_or_undo(agent, before)
+    }
+
+    /// 手填一个模型 id（R8；调用方已经试调通了）：记在这一家提供商名下（别的 agent 打开这一家也看得到），
+    /// 再勾进这个 agent 的「已选」末尾；开着的那一家当场跟上。没跟上时「已选」退回，手填的 id 留在这一家名下
+    pub fn pick_typed(
+        &self,
+        agent: Agent,
+        provider: &str,
+        model: &str,
+    ) -> Result<Vec<String>, AppError> {
+        let _guard = self.guard();
+        let (officials, usable) = self.official_context(agent, self.codex_signed_in());
+        let seen = Visibility {
+            officials: Some(officials.as_slice()),
+            official_usable: usable,
+        };
+        let mut outcome = Ok(false);
+        let mut before = Vec::new();
+        self.change_models(|list| {
+            before = list.picked(agent.as_str()).to_vec();
+            outcome = list.add_manual(provider, model).and_then(|id| {
+                list.pick_seen(agent.as_str(), &ModelRef::new(provider, id), true, seen)
+                    .map(|_| true)
+            });
+            outcome.is_ok()
+        })?;
+        outcome.map_err(|e| AppError::new(e.code(), e.to_string()))?;
         self.follow_or_undo(agent, before)
     }
 
@@ -269,37 +307,48 @@ impl App {
         order: Vec<ModelRef>,
     ) -> Result<Vec<String>, AppError> {
         let _guard = self.guard();
+        let officials = self.pickable_officials(agent);
         let mut outcome = Ok(false);
+        let mut synced = false;
         let mut before = Vec::new();
         self.change_models(|list| {
             before = list.picked(agent.as_str()).to_vec();
+            // 先把此刻的官方模型并进存着的「已选」：浮层里看得见的官方模型可能只在显示时并进来（Codex 刚接上、没动过官方
+            // 模型时，存着的只有第三方的），不并进来，拖它们的新顺序在 `reorder` 里找不到、一刷新就弹回（2026-10-08 真机）
+            synced = list.sync_official(agent.as_str(), &officials);
             outcome = list.reorder(agent.as_str(), &order);
-            matches!(outcome, Ok(true))
+            synced || matches!(outcome, Ok(true))
         })?;
-        let changed = outcome.map_err(|e| AppError::new(e.code(), e.to_string()))?;
-        if !changed {
+        let reordered = outcome.map_err(|e| AppError::new(e.code(), e.to_string()))?;
+        if !reordered && !synced {
             return Ok(Vec::new());
         }
         self.follow_or_undo(agent, before)
     }
 
-    /// 恢复默认顺序（#265）：官方的在前、按官方目录自己的顺序，第三方的按启用先后；开着的那一家当场跟上
-    pub fn restore_order(&self, agent: Agent) -> Result<Vec<String>, AppError> {
-        let _guard = self.guard();
-        let officials: Vec<String> = match agent {
+    /// 官方模型能选的那一家此刻的官方目录（Codex）；别家的官方模型不进「已选」或它自己管，空
+    fn pickable_officials(&self, agent: Agent) -> Vec<String> {
+        match agent {
             Agent::Codex => self
                 .codex_officials()
                 .into_iter()
                 .map(|(slug, _)| slug)
                 .collect(),
-            // WorkBuddy 的官方模型它自己管、不进「已选」
             Agent::Claude | Agent::WorkBuddy => Vec::new(),
-        };
+        }
+    }
+
+    /// 恢复默认顺序（#265）：官方的在前、按官方目录自己的顺序，第三方的按提供商名单与列表顺序；开着的那一家当场跟上
+    pub fn restore_order(&self, agent: Agent) -> Result<Vec<String>, AppError> {
+        let _guard = self.guard();
+        let officials = self.pickable_officials(agent);
         let mut changed = false;
         let mut before = Vec::new();
         self.change_models(|list| {
             before = list.picked(agent.as_str()).to_vec();
-            changed = list.restore_order(agent.as_str(), &officials);
+            // 同 `reorder_picks`：显示时才并进来的官方模型先存进「已选」，再按默认顺序排
+            let synced = list.sync_official(agent.as_str(), &officials);
+            changed = list.restore_order(agent.as_str(), &officials) || synced;
             changed
         })?;
         if !changed {
@@ -320,7 +369,7 @@ impl App {
         })
     }
 
-    /// 提供商名单变了（删了一家、取消启用、改了地址、重拉后接口基址变了）之后：开着的每一家照现在的名单重写，
+    /// 提供商名单变了（删了一家、改了地址、重拉后接口基址变了）之后：开着的每一家照现在的名单重写，
     /// 第三方模型一个不剩的关掉。各家互不连累，没跟上的原因收进提示
     pub fn models_changed(&self) -> Vec<String> {
         let _guard = self.guard();
@@ -334,7 +383,7 @@ impl App {
         warnings
     }
 
-    /// 真实调用（路由转发的请求、启用前的试调）对这一家密钥的结论（#144）：被拒记成「密钥无效」并带上原文，
+    /// 真实调用（路由转发的请求、手填模型 id 的试调）对这一家密钥的结论（#144）：被拒记成「密钥无效」并带上原文，
     /// 成功清掉真实调用记下的那一条。状态没变不写；这一家已经不在了不算错。返回写没写
     pub fn record_key_verdict(
         &self,
@@ -354,10 +403,17 @@ impl App {
         Ok(changed)
     }
 
-    /// 某一家的选模型视图（模型页那一行与浮层）
-    pub(super) fn models_view(&self, agent: Agent, codex_signed_in: bool) -> AgentModels {
-        let list = self.load_models().unwrap_or_default();
-        let (officials, usable) = match agent {
+    /// 官方模型此刻用不用得了的依据：Codex 按登录状态（没登录时接法是独立服务商，官方模型发不出去）。
+    /// 读不了设置当作登录着
+    pub(super) fn codex_signed_in(&self) -> bool {
+        self.read_config()
+            .map(|snapshot| self.decide_mode(&snapshot.text).0.is_builtin())
+            .unwrap_or(true)
+    }
+
+    /// 这一家的官方模型（Codex：官方目录里列出的）与此刻用不用得了。视图与勾选的上限同用它，「已选 N」才是同一个数
+    fn official_models(&self, agent: Agent, codex_signed_in: bool) -> (Vec<OfficialModel>, bool) {
+        match agent {
             Agent::Codex => (
                 self.codex_officials()
                     .into_iter()
@@ -368,7 +424,24 @@ impl App {
             // Claude 桌面应用：开关开着（接第三方模型）时官方模型用不了
             Agent::Claude => (Vec::new(), !self.load_claude().is_ok_and(|s| s.enabled)),
             Agent::WorkBuddy => (Vec::new(), false),
-        };
+        }
+    }
+
+    /// 勾选的上限要的：官方目录列出的标识与此刻用不用得了（同 `models_view`）
+    fn official_context(&self, agent: Agent, codex_signed_in: bool) -> (Vec<String>, bool) {
+        let (officials, usable) = self.official_models(agent, codex_signed_in);
+        let slugs = officials
+            .into_iter()
+            .filter(|o| !o.id.is_empty())
+            .map(|o| o.id)
+            .collect();
+        (slugs, usable)
+    }
+
+    /// 某一家的选模型视图（模型页那一行与浮层）
+    pub(super) fn models_view(&self, agent: Agent, codex_signed_in: bool) -> AgentModels {
+        let list = self.load_models().unwrap_or_default();
+        let (officials, usable) = self.official_models(agent, codex_signed_in);
         sophia_core::model_providers::picks::agent_models(&list, agent.as_str(), &officials, usable)
     }
 }

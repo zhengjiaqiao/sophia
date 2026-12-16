@@ -105,7 +105,7 @@ test("ShotTile 准备中（粘贴 / 拖进来当下）：已占一格，还没�
   assert.doesNotMatch(html, /去掉截图/);
 });
 
-test("FeedbackFoot 发送中：取消与发送都禁用，理由「正在发送」（键盘也按不动）", () => {
+test("FeedbackFoot 发送中：取消与发送都按不动（aria-disabled，不用 disabled：焦点不丢），理由「正在发送」", () => {
   const html = render(FeedbackFoot, {
     text: "打不开",
     failed: null,
@@ -116,12 +116,13 @@ test("FeedbackFoot 发送中：取消与发送都禁用，理由「正在发送�
   });
   assert.match(
     html,
-    /<button[^>]*class="ss-btn ss-btn--row"[^>]*disabled=""[^>]*>取消<\/button><span[^>]*role="tooltip"[^>]*>正在发送</,
+    /<button[^>]*class="ss-btn ss-btn--row"[^>]*aria-disabled="true"[^>]*>取消<\/button><span[^>]*role="tooltip"[^>]*>正在发送</,
   );
   assert.match(
     html,
-    /<button[^>]*class="ss-btn ss-btn--primary ss-btn--row"[^>]*disabled=""[^>]*>发送<\/button><span[^>]*role="tooltip"[^>]*>正在发送</,
+    /<button[^>]*class="ss-btn ss-btn--primary ss-btn--row"[^>]*aria-disabled="true"[^>]*>发送<\/button><span[^>]*role="tooltip"[^>]*>正在发送</,
   );
+  assert.doesNotMatch(html, /\sdisabled=""/);
   // 没失败：按钮行里没有 `在 GitHub 提` 那颗浅键
   assert.doesNotMatch(html, /ss-btn--quiet/);
 });

@@ -7,8 +7,8 @@
 //! 任何情况下都不进入 Codex 的分流与官方转发。
 use super::parse::{load_routing_catalog, model_key, replace_request_model, top_level_model};
 use super::{
-    decode_zstd, describe, header_str, is_key_rejection, json_error, key_off_thread, key_rejected,
-    log_safe, passthrough, path_is_safe, read_limited, rejection_detail, resolve_target,
+    decode_zstd, header_str, is_key_rejection, json_error, key_off_thread, key_rejected, log_safe,
+    passthrough, path_is_safe, read_limited, rejection_detail, resolve_target,
     send_with_connect_retry, Agent, Body, KeyVerdict, LoggedEntry, Route, Router,
 };
 use bytes::Bytes;
@@ -243,7 +243,10 @@ pub(super) async fn handle(
                 &model,
                 StatusCode::BAD_GATEWAY,
                 "upstream_error",
-                &format!("upstream unreachable: {}", describe(&e)),
+                &format!(
+                    "upstream unreachable: {}",
+                    router.unreachable_text(&e, &upstream.url)
+                ),
             )
         }
     };

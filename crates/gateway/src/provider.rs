@@ -191,7 +191,7 @@ fn for_each_cause(
 }
 
 /// 连接错误的原文：整条源错误链用 `: ` 接起来（reqwest 自己的那一环只说「发请求出错」，带着地址，跳过）
-fn send_error_text(error: &reqwest::Error) -> String {
+pub(crate) fn send_error_text(error: &reqwest::Error) -> String {
     let mut parts: Vec<String> = Vec::new();
     for_each_cause(error, &mut |cause| {
         let text = cause.to_string();
@@ -206,7 +206,7 @@ fn send_error_text(error: &reqwest::Error) -> String {
 }
 
 /// 详情去掉密钥与隐私（地址的查询参数、家目录、长得像密钥的串）
-fn detail_text(text: &str, key: &str) -> String {
+pub(crate) fn detail_text(text: &str, key: &str) -> String {
     sophia_core::redact::redact(&scrub(text, key))
 }
 
@@ -221,7 +221,7 @@ const ERROR_BODY_CAP: usize = 64 * 1024;
 const ERROR_BODY_WAIT: Duration = Duration::from_secs(2);
 
 /// 读返回体的开头：到上限、读完、读断或到时间都停，交回已读到的
-async fn body_head(mut resp: reqwest::Response) -> Vec<u8> {
+pub(crate) async fn body_head(mut resp: reqwest::Response) -> Vec<u8> {
     let deadline = tokio::time::Instant::now() + ERROR_BODY_WAIT;
     let mut body = Vec::new();
     while body.len() < ERROR_BODY_CAP {
@@ -236,7 +236,7 @@ async fn body_head(mut resp: reqwest::Response) -> Vec<u8> {
 
 /// 返回体给详情看的样子：是 JSON 就解开再写回（`\/`、`\u…` 这类转义还原，转义过的密钥才认得出），
 /// 不是就原样；之后才抹密钥、去隐私，**最后**才截到 [`DETAIL_BODY_CHARS`]（先截会把跨在边界上的密钥留下一截）
-fn body_detail(body: &[u8], key: &str) -> String {
+pub(crate) fn body_detail(body: &[u8], key: &str) -> String {
     let clean = clean_upstream_text(&String::from_utf8_lossy(body), key);
     let mut chars = clean.chars();
     let head: String = chars.by_ref().take(DETAIL_BODY_CHARS).collect();
@@ -404,6 +404,31 @@ const CONTEXT_FIELDS: [&[&str]; 6] = [
     &["max_input_tokens"],
 ];
 
+/// 列表明说了只收文字：OpenRouter 在 `architecture.input_modalities`，有的网关直接放 `input_modalities`——
+/// 是数组且里面没有 `image`。没给这个字段的不算（不知道就当能看图，见 `Model::text_only`）
+fn text_only_of(rest: &serde_json::Map<String, Value>) -> bool {
+    let modalities = rest.get("input_modalities").or_else(|| {
+        rest.get("architecture")
+            .and_then(|a| a.get("input_modalities"))
+    });
+    modalities
+        .and_then(Value::as_array)
+        .is_some_and(|list| !list.iter().any(|m| m.as_str() == Some("image")))
+}
+
+/// 列表明说了支持思考强度：数组 `supported_parameters` 里有 `reasoning` 或 `reasoning_effort`
+/// （OpenRouter 的写法；Vercel AI Gateway 的条目也带同名字段），或数组 `tags` 里有 `reasoning`（Vercel AI Gateway）。
+/// 没给这些字段的不算（不知道就当不支持，见 `Model::reasoning`）
+fn reasoning_of(rest: &serde_json::Map<String, Value>) -> bool {
+    let has = |key: &str, names: &[&str]| {
+        rest.get(key).and_then(Value::as_array).is_some_and(|list| {
+            list.iter()
+                .any(|v| v.as_str().is_some_and(|s| names.contains(&s)))
+        })
+    };
+    has("supported_parameters", &["reasoning", "reasoning_effort"]) || has("tags", &["reasoning"])
+}
+
 /// 一项里的上下文长度：见 [`CONTEXT_FIELDS`]。只认正整数（`131072.0` 这种整数值的小数也算），
 /// 字符串、零、负数、超出 u32 的都当没有
 fn context_window_of(rest: &serde_json::Map<String, Value>) -> Option<u32> {
@@ -495,7 +520,7 @@ async fn fetch_models_at(
         let (kind, message) = match code {
             401 | 403 => (
                 FetchErrorKind::Auth,
-                sophia_core::t!("models.fetch.keyRejected", status = code),
+                sophia_core::t!("models.fetch.keyRejected"),
             ),
             429 => {
                 let kind = FetchErrorKind::RateLimited(retry_after_seconds(
@@ -511,7 +536,7 @@ async fn fetch_models_at(
             }
             _ => (
                 FetchErrorKind::Unexpected,
-                sophia_core::t!("models.fetch.badStatus", status = code),
+                FetchErrorKind::Unexpected.unreachable().text(),
             ),
         };
         let body = body_head(resp).await;
@@ -544,6 +569,8 @@ async fn fetch_models_at(
             (!id.is_empty()).then(|| Model {
                 id,
                 context_window: context_window_of(&item.rest),
+                text_only: text_only_of(&item.rest),
+                reasoning: reasoning_of(&item.rest),
                 ..Model::default()
             })
         })
@@ -660,11 +687,15 @@ const PROBE_DETAIL_CHARS: usize = 120;
 pub enum ProbeErrorKind {
     /// 存着的地址不能用来发请求（不是 https、带用户名密码…）
     Invalid,
-    /// 上游答了 401 / 403
+    /// 上游答了 401（403 不算：多半是套餐不含这个模型或账号无权限，#446）
     Auth,
     /// 连不上、超时
     Network,
-    /// 上游答了别的非 2xx
+    /// 上游答了 401、403、额度用完、限流以外的 4xx：多半是模型 id 或参数不对（手填 id 时就是「这家没有这个 id」）
+    Model,
+    /// 上游答了 403：id 是对的、这个账号用不了这个模型（套餐不含它或账号无权限，#446）
+    Forbidden,
+    /// 上游答了 5xx、额度用完，或 2xx 之后第一个事件就是报错
     Upstream,
 }
 
@@ -766,7 +797,7 @@ pub async fn probe_model(
                 .map_or(Ok(()), |detail| {
                     Err(ProbeError {
                         kind: ProbeErrorKind::Upstream,
-                        message: sophia_core::t!("models.probe.failed", detail = detail),
+                        message: sophia_core::t!("models.probe.failed"),
                         detail: detail_text(&format!("POST {url} → {status}\n{detail}"), key),
                     })
                 });
@@ -790,31 +821,29 @@ pub async fn probe_model(
         }
         let code = status.as_u16();
         let detail = status_detail("POST", &url, status, retry_after.as_deref(), &body, key);
-        // 说人话：密钥被拒、服务商出问题各一句；别的 4xx 上游那句（哪个模型 / 参数不对）就是原因
+        // 说人话：密钥被拒、余额不足、模型提供商出问题各一句，别的都是「当前账号无法使用这个模型」；状态码与上游原文只进详情。
+        // 403 不算密钥被拒：列表拿得到、调这个模型被拒，多半是套餐不含它或账号无权限，只说这个模型用不了（#446）
         let (kind, message) = match code {
-            401 | 403 => (
+            401 => (
                 ProbeErrorKind::Auth,
-                sophia_core::t!("models.fetch.keyRejected", status = code),
+                sophia_core::t!("models.fetch.keyRejected"),
+            ),
+            403 => (
+                ProbeErrorKind::Forbidden,
+                sophia_core::t!("models.probe.failed"),
             ),
             _ if quota => (
                 ProbeErrorKind::Upstream,
-                sophia_core::t!("models.probe.quota", code = code),
+                sophia_core::t!("models.probe.quota"),
             ),
             500..=599 => (
                 ProbeErrorKind::Upstream,
                 FetchErrorKind::Server(code).unreachable().text(),
             ),
+            // 上游那句（哪个模型 / 参数不对）与状态码只进详情
             _ => (
-                ProbeErrorKind::Upstream,
-                match error
-                    .message
-                    .or_else(|| status.canonical_reason().map(str::to_owned))
-                {
-                    Some(said) => {
-                        sophia_core::t!("models.probe.failedStatus", code = code, detail = said)
-                    }
-                    None => sophia_core::t!("models.probe.failedCode", code = code),
-                },
+                ProbeErrorKind::Model,
+                sophia_core::t!("models.probe.failed"),
             ),
         };
         Err(ProbeError {
@@ -1309,7 +1338,10 @@ mod tests {
             .unwrap_err();
         assert_eq!(kind_of(&err), FetchErrorKind::Auth);
         assert!(!err.message.contains("bad"));
-        assert_eq!(err.kind.unreachable().text(), "密钥无效，请换一个密钥");
+        assert_eq!(
+            err.kind.unreachable().text(),
+            "API Key 无效，请换一个 API Key"
+        );
     }
 
     /// AC9：网关不可达时在超时内报网络错误。
@@ -1760,7 +1792,8 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(err.kind, FetchErrorKind::Server(503));
-        assert_eq!(err.message, "模型提供商出了问题（HTTP 503），稍后再试");
+        // 状态码只在详情里（#344）
+        assert_eq!(err.message, "模型提供商出了问题，稍后再试");
         assert!(
             err.detail
                 .starts_with(&format!("GET {base}/models → 503 Service Unavailable\n")),
@@ -1796,6 +1829,82 @@ mod tests {
         assert!(result.is_err());
         assert!(!second_hop.load(Ordering::SeqCst));
     }
+    /// 只收文字：列表明说了（OpenRouter 的 `architecture.input_modalities`、或顶层 `input_modalities`）没有 image
+    /// 才算；没给这个字段的不算——不知道就当能看图（2026-10-08 真机：kimi-k3 在 Codex 里不能发图）
+    #[tokio::test]
+    async fn fetch_models_marks_text_only_models_only_when_the_list_says_so() {
+        let base = start_server(|_req: Request<Incoming>| async move {
+            json_response(
+                StatusCode::OK,
+                r#"{"data":[
+                  {"id":"or-text","architecture":{"input_modalities":["text"]}},
+                  {"id":"or-vision","architecture":{"input_modalities":["text","image"]}},
+                  {"id":"flat-text","input_modalities":["text"]},
+                  {"id":"unknown"}
+                ]}"#,
+            )
+        })
+        .await;
+        let result = fetch_models(&test_client(), &base, "k", Duration::from_secs(1), false)
+            .await
+            .unwrap();
+        let got: Vec<(&str, bool)> = result
+            .models
+            .iter()
+            .map(|m| (m.id.as_str(), m.text_only))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("or-text", true),
+                ("or-vision", false),
+                ("flat-text", true),
+                ("unknown", false)
+            ]
+        );
+    }
+
+    /// 支持思考强度：列表明说了才算——`supported_parameters` 有 `reasoning` / `reasoning_effort`（OpenRouter），
+    /// 或 `tags` 有 `reasoning`（Vercel AI Gateway）；没给这些字段、写了别的、写法不是数组的都不算
+    #[tokio::test]
+    async fn fetch_models_marks_reasoning_models_only_when_the_list_says_so() {
+        let base = start_server(|_req: Request<Incoming>| async move {
+            json_response(
+                StatusCode::OK,
+                r#"{"data":[
+                  {"id":"or-effort","supported_parameters":["tools","reasoning_effort"]},
+                  {"id":"or-reasoning","supported_parameters":["reasoning","include_reasoning"]},
+                  {"id":"or-plain","supported_parameters":["tools","temperature","include_reasoning"]},
+                  {"id":"tagged","tags":["tool-use","reasoning"]},
+                  {"id":"tagged-plain","tags":["tool-use","vision"]},
+                  {"id":"not-a-list","supported_parameters":"reasoning"},
+                  {"id":"unknown"}
+                ]}"#,
+            )
+        })
+        .await;
+        let result = fetch_models(&test_client(), &base, "k", Duration::from_secs(1), false)
+            .await
+            .unwrap();
+        let got: Vec<(&str, bool)> = result
+            .models
+            .iter()
+            .map(|m| (m.id.as_str(), m.reasoning))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("or-effort", true),
+                ("or-reasoning", true),
+                ("or-plain", false),
+                ("tagged", true),
+                ("tagged-plain", false),
+                ("not-a-list", false),
+                ("unknown", false)
+            ]
+        );
+    }
+
     /// 每项的上下文长度：按字段顺序取第一个正整数；各家网关的写法都认，没给就是 None
     #[tokio::test]
     async fn fetch_models_reads_context_length_from_each_field_shape() {
@@ -1947,7 +2056,7 @@ mod tests {
         );
     }
 
-    /// 额度用完（429 insufficient_quota）、密钥不对（401/403 提到 RPM 档位）不算限流；
+    /// 额度用完（429 insufficient_quota）、403 提到 RPM 档位不算限流；
     /// 回 200 的整段 JSON 里字符串带 `data:` 也不当成事件，报错照样认出来
     #[tokio::test]
     async fn probe_does_not_pass_exhausted_quota_or_json_with_data_in_text() {
@@ -2054,7 +2163,9 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(err.kind, ProbeErrorKind::Upstream);
-        assert_eq!(err.message, "调用不通：model not found");
+        // 上游原文不进这一句，只进详情（第二层）
+        assert_eq!(err.message, "当前账号无法使用这个模型");
+        assert!(err.detail.contains("model not found"), "{}", err.detail);
 
         let responses = serve_once(
             "event: response.failed\ndata: {\"type\":\"response.failed\",\"response\":{\"error\":{\"message\":\"quota exceeded\"}}}\n\n",
@@ -2063,11 +2174,12 @@ mod tests {
         let err = probe(&responses, Protocol::Responses, Duration::from_secs(5))
             .await
             .unwrap_err();
-        assert_eq!(err.message, "调用不通：quota exceeded");
+        assert_eq!(err.message, "当前账号无法使用这个模型");
+        assert!(err.detail.contains("quota exceeded"), "{}", err.detail);
     }
 
     /// 实测：网关列着 `weibo/glm-5`，一调就 404。原因取上游 `error.message`；
-    /// 不是 JSON 就取原文前 120 个字符；密钥被回显时抹掉；401/403 归为 Auth
+    /// 不是 JSON 就取原文前 120 个字符；密钥被回显时抹掉；401 归为 Auth，403 归为 Forbidden（#446）
     #[tokio::test]
     async fn probe_reports_http_errors_with_the_upstream_message() {
         let answer = |status: StatusCode, body: &'static str| {
@@ -2086,10 +2198,9 @@ mod tests {
         let err = probe(&base, Protocol::Chat, Duration::from_secs(2))
             .await
             .unwrap_err();
-        assert_eq!(err.kind, ProbeErrorKind::Upstream);
-        // 别的 4xx：上游那句（说的是哪个模型 / 参数不对）就是原因；请求与返回体另在详情里（R13）
-        // 全角右括号接全角冒号空隙偏大（走查 2026-10-08）：状态码不放括号里
-        assert_eq!(err.message, "调用不通，返回 404：404 Not Found");
+        assert_eq!(err.kind, ProbeErrorKind::Model);
+        // 别的 4xx：这一句不带状态码与上游原文，请求与返回体在详情里（R13，#344）
+        assert_eq!(err.message, "当前账号无法使用这个模型");
         assert!(
             err.detail.starts_with(&format!(
                 "POST {base}/v1/chat/completions → 404 Not Found\n"
@@ -2106,10 +2217,32 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(err.kind, ProbeErrorKind::Upstream);
-        assert_eq!(err.message, "模型提供商出了问题（HTTP 502），稍后再试");
+        assert_eq!(err.message, "模型提供商出了问题，稍后再试");
         assert!(err.detail.contains("<html>网关维护中"), "{}", err.detail);
 
-        // 401 / 403：说密钥被拒，上游原文（抹掉密钥）进详情
+        // 403：列表拿得到、调这个模型被拒，多半是套餐不含它或账号无权限——只说这个模型用不了，不算密钥被拒（#446）
+        let base = probe_server(
+            Arc::clone(&seen),
+            answer(
+                StatusCode::FORBIDDEN,
+                r#"{"error":"plan does not include this model: Bearer sk-probe-secret"}"#,
+            ),
+        )
+        .await;
+        let err = probe(&base, Protocol::Chat, Duration::from_secs(2))
+            .await
+            .unwrap_err();
+        assert_eq!(err.kind, ProbeErrorKind::Forbidden);
+        assert_eq!(err.message, "当前账号无法使用这个模型");
+        assert!(err.detail.contains("403"), "{}", err.detail);
+        assert!(
+            err.detail.contains("plan does not include"),
+            "{}",
+            err.detail
+        );
+        assert!(!err.detail.contains("sk-probe-secret"), "{}", err.detail);
+
+        // 401：说密钥被拒，上游原文（抹掉密钥）进详情
         let base = probe_server(
             Arc::clone(&seen),
             answer(
@@ -2122,10 +2255,7 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(err.kind, ProbeErrorKind::Auth);
-        assert_eq!(
-            err.message,
-            "模型提供商拒绝了这个密钥（HTTP 401），请检查密钥是否正确"
-        );
+        assert_eq!(err.message, "API Key 无效，请检查是否填对");
         assert!(err.detail.contains("invalid token"), "{}", err.detail);
         assert!(!err.detail.contains("sk-probe-secret"), "{}", err.detail);
 
@@ -2137,7 +2267,8 @@ mod tests {
         let err = probe(&base, Protocol::Chat, Duration::from_secs(2))
             .await
             .unwrap_err();
-        assert_eq!(err.message, "模型提供商出了问题（HTTP 503），稍后再试");
+        // 状态码只在详情里（#344）
+        assert_eq!(err.message, "模型提供商出了问题，稍后再试");
         assert!(
             err.detail.ends_with("→ 503 Service Unavailable"),
             "{}",
@@ -2164,10 +2295,7 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(err.kind, ProbeErrorKind::Upstream);
-        assert_eq!(
-            err.message,
-            "额度不足（HTTP 429），请检查模型提供商账户的余额"
-        );
+        assert_eq!(err.message, "账户余额不足");
     }
 
     /// 普通限流的返回体里出现 `quota` 字样（`quota_remaining`）不算额度用完：原文里只认明确的说法（第 3 轮 a）

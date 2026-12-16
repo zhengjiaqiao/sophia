@@ -19,7 +19,9 @@ import type { ReactElement, ReactNode } from "react";
 /// 看到模型片弹灰框）：悬停要读到的一律经它，读屏走 `aria-label` / 它自带的 `aria-describedby`。
 ///
 /// - 材质：墨窗（全应用唯一的墨色浮窗）白字 12/400，重点词 600（调用方用 <b> 包）；`control` 7 圆角、
-///   浮层投影、无箭头；内边距 6 8；最大宽 240，超出换行
+///   浮层投影、无箭头；内边距 6 8；最大宽 240，超出换行；**最多 8 行**（#689，取代 #667 的「窗口高减 32」兜底）：
+///   纯文字超出的在第 8 行末尾以 `…` 收尾，结构化内容按 8 行高整行裁掉（`tipClamps` / `wholeLinesHeight`）；
+///   窗口比 8 行还矮时仍夹在窗口四边 16 之内。只是视觉截断，读屏照旧读全文。提示框是补一句，不是读全文的地方
 /// - 表格格子只一行「动词」；快捷键（` · 空格`）只在键盘焦点唤起时写，鼠标悬停不写
 ///   （`.ss-tip__keyhint` 默认不显示，触发控件 `:focus-visible` 时才显示，见 ui.css）
 /// - 位置：锚在触发控件上，正上方 6、水平居中（≤16px 就近）；上方放不下才放下方，
@@ -108,6 +110,11 @@ export interface TooltipProps {
   align?: ToastAlign;
   /// 这一句按画板单行显示，不受 240 上限折行；窗口放不下时才折行
   nowrap?: boolean;
+  /// 宽档（说明记号键 `HintMark`，#498 2026-10-12）：最宽 344（＝确认框的内容宽 384 − 20 × 2），几条说明一条一行、
+  /// 各尽量一到两行；在弹窗里时左右夹在弹窗的内容左右沿之内（与正文对齐，不贴着弹窗边）
+  wide?: boolean;
+  /// 内容就是触发控件的读屏名（它的 `aria-label` 已是这几句，`HintMark`）：不再挂 `aria-describedby`，免得同样几句读两遍
+  named?: boolean;
   /// 触发点本身不可聚焦（标签、记号、禁用的控件）时给 true：包裹层接住键盘焦点
   focusable?: boolean;
   /// 触发控件点了做不了（禁用）：按下当即弹出说明、不等延时，再按收起；
@@ -137,6 +144,38 @@ export function isClipped(root: Element | null): boolean {
   if (!root) return false;
   const all = [root, ...Array.from(root.querySelectorAll("*"))];
   return all.some((el) => el.clientWidth > 0 && el.scrollWidth > el.clientWidth + 1);
+}
+
+/// 提示框最多 8 行（#689）的两条路：内容是一段纯文字（截断的长说明多半是）就按行数截断、第 8 行末尾 `…`
+/// （`ss-tip--clamp`，ui.css）；结构化的（`TipLines`、原因 + 细节、带等宽片段的）与带快捷键的只按 8 行高限高，
+/// 溢出时再由 `wholeLinesHeight` 收到最后一整行
+export function tipClamps(content: ReactNode, shortcut?: string): boolean {
+  return typeof content === "string" && !shortcut;
+}
+
+/// 结构化内容被限高裁到时，限高收到最后一整行的下沿，不露半行（几条之间有间隙、等宽片段行高不齐时，
+/// 8 行高的裁切线不一定落在行与行之间）。`bottoms`：各段文字每一行的下沿（视口坐标）；`top`：内容区上沿；
+/// `limit`：此刻的裁切线。返回内容区该留的高
+export function wholeLinesHeight(bottoms: readonly number[], top: number, limit: number): number {
+  let keep = top;
+  for (const b of bottoms) if (b <= limit + 0.5 && b > keep) keep = b;
+  return keep - top;
+}
+
+/// 结构化内容溢出时（`wholeLinesHeight`）：量气泡里每段文字的行，把限高收到最后一整行。没溢出就不动
+function trimToWholeLines(el: HTMLElement) {
+  el.style.maxHeight = "";
+  if (el.classList.contains("ss-tip--clamp") || el.scrollHeight <= el.clientHeight + 1) return;
+  const top = el.getBoundingClientRect().top + el.clientTop;
+  const bottoms: number[] = [];
+  const range = document.createRange();
+  const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+  for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+    range.selectNodeContents(n);
+    for (const r of Array.from(range.getClientRects())) bottoms.push(r.bottom);
+  }
+  const keep = wholeLinesHeight(bottoms, top, top + el.clientHeight);
+  if (keep > 0) el.style.maxHeight = `${keep + el.offsetHeight - el.clientHeight}px`;
 }
 
 /// 打开后算好的位置；`keyed`：这次是键盘焦点唤起的，写快捷键
@@ -173,6 +212,8 @@ export function Tooltip({
   placement = "top",
   align = "center",
   nowrap = false,
+  wide = false,
+  named = false,
   focusable,
   explain = false,
   truncated = false,
@@ -296,6 +337,8 @@ export function Tooltip({
     // 焦点在触发控件里、而且本窗口最近一次操作是按键（2026-09-27 真人测试 KEY-6：不看 `:focus-visible`）
     const keyed = isKeyboardFocus() && w.contains(document.activeElement);
     el.classList.toggle("is-keyed", keyed);
+    // 最多 8 行：结构化内容溢出时收到最后一整行，再量大小
+    trimToWholeLines(el);
     const r = w.getBoundingClientRect();
     const anchor = { top: r.top, bottom: r.bottom, left: r.left, right: r.right };
     const size = { width: el.offsetWidth, height: el.offsetHeight };
@@ -306,8 +349,14 @@ export function Tooltip({
       setPos({ ...beside, side: "top", keyed });
       return;
     }
-    const box = w.closest(".ss-confirm")?.getBoundingClientRect();
-    const bounds = box ? { left: box.left, right: box.right } : undefined;
+    const dialog = w.closest(".ss-confirm");
+    const box = dialog?.getBoundingClientRect();
+    // 宽档夹在弹窗的内容左右沿之内（与正文同宽对齐）；别的夹在弹窗左右沿之内
+    const inset = (side: "paddingLeft" | "paddingRight") =>
+      wide && dialog ? parseFloat(getComputedStyle(dialog)[side]) || 0 : 0;
+    const bounds = box
+      ? { left: box.left + inset("paddingLeft"), right: box.right - inset("paddingRight") }
+      : undefined;
     let p = placeTip(anchor, size, view, {
       prefer: placement === "top" ? "above" : "below",
       align,
@@ -318,7 +367,7 @@ export function Tooltip({
       p = placeTip(anchor, size, view, { prefer: "below", align, bounds });
     }
     setPos({ top: p.top, left: p.left, side: p.side === "above" ? "top" : "bottom", keyed });
-  }, [shown, pos, placement, align, ceiling]);
+  }, [shown, pos, placement, align, ceiling, wide]);
 
   // 打开期间滚动（任何一层滚动容器）或改窗口大小：当即收起，不让它离开触发控件漂在原处
   useEffect(() => {
@@ -342,17 +391,26 @@ export function Tooltip({
   const wrapFocus = focusable && !idle;
   // 没有内容、只给完整值的：不碰触发控件的 aria-describedby——外层提示框经 Button 等转进来的描述
   // 要留着（禁用原因撤了的里层包层曾把它清成 undefined，外层的说明读屏就读不到了）
+  // 触发控件自己已挂着的描述（单选行选中时念出的那几句）留着，提示框的接在后面
   const trigger =
-    !wrapFocus && !idle && !truncated && isValidElement<{ "aria-describedby"?: string }>(children)
-      ? cloneElement(children, { "aria-describedby": id })
+    !wrapFocus &&
+    !idle &&
+    !truncated &&
+    !named &&
+    isValidElement<{ "aria-describedby"?: string }>(children)
+      ? cloneElement(children, {
+          "aria-describedby": [children.props["aria-describedby"], id].filter(Boolean).join(" "),
+        })
       : children;
 
   // 打开时挂到 body（服务端渲染没有 document，就地画）
   const floating = shown && typeof document !== "undefined";
   const classes = ["ss-tip", `ss-tip--${pos?.side ?? placement}`];
   if (nowrap) classes.push("ss-tip--nowrap");
+  if (wide) classes.push("ss-tip--wide");
   if (shown) classes.push("is-open");
   if (floating) classes.push("is-floating");
+  if (floating && tipClamps(content, shortcut)) classes.push("ss-tip--clamp");
   if (pos?.keyed) classes.push("is-keyed");
   // 受控时悬停、按下、焦点都归调用方：包层只是个锚
   const passive = idle || controlled;
@@ -433,6 +491,7 @@ export function ReasonTip({
   placement,
   nowrap,
   fit,
+  selfFocusable,
   children,
 }: {
   reason: string | undefined;
@@ -444,6 +503,8 @@ export function ReasonTip({
   nowrap?: boolean;
   /// 同 `Tooltip fit`：禁用的控件占着一行余下的宽时（侧栏 `+ 项目`、整格宽的目标框）给 `grow`
   fit?: TipFit;
+  /// 触发控件自己就能聚焦（`aria-disabled` 的键 / 开关）：包层不再 tabIndex=0，免得一颗键两个 Tab 站，提示框挂在键上
+  selfFocusable?: boolean;
   children: ReactElement;
 }) {
   return (
@@ -461,7 +522,7 @@ export function ReasonTip({
       placement={placement}
       nowrap={nowrap}
       fit={fit}
-      focusable={reason !== undefined}
+      focusable={reason !== undefined && !selfFocusable}
       explain={reason !== undefined}
     >
       {children}
@@ -488,4 +549,16 @@ export function tipCeiling(el: HTMLElement): number {
 /// 完整显示着就什么都不出。读屏不挂 `aria-describedby`——截断只是视觉的，文字本身读得全
 export function TruncTip(props: Omit<TooltipProps, "truncated" | "explain">) {
   return <Tooltip {...props} truncated />;
+}
+
+/// 提示框的两行：一行「是什么 / 拨下去会怎样」+ 一行墨面上的次字（`ctl-border`，DESIGN-components「提示框」：
+/// 改的是哪个文件、切过去后的限制这类第二层的话）。`detail` 为空时只有一行
+export function TipLines({ main, detail }: { main: ReactNode; detail?: ReactNode }) {
+  if (!detail) return <>{main}</>;
+  return (
+    <>
+      <span className="ss-tip__line">{main}</span>
+      <span className="ss-tip__line ss-tip__detail">{detail}</span>
+    </>
+  );
 }

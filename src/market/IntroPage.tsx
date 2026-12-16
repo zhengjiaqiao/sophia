@@ -1,20 +1,21 @@
 /// 介绍页（spec 2026-09-27-skill-mcp-market R5B、R7；DESIGN「发现与安装 › 介绍页（推入页）」，画板 04B / 08B）。
 ///
-/// - 骨架是 `PushedPage`（同来源管理页）：只替换机面、侧栏留着；`←` / Esc / ⌘[ 回到列表，列表的搜索词与滚动照旧
+/// - 骨架是 `PushedPage`（同来源管理页）：只替换机面、侧栏留着；`←` / Esc / ⌘[ 退回下面那一层，列表的搜索词与滚动照旧。
+///   是发现一面推入层栈里的一层（`discoverNav.ts`）：上面可以再叠合集介绍页、安装页，装完整叠一起滑回列表
 /// - 页面头右端是这一页的主动作：墨键 `安装`（按下交给 `onInstall`，由安装页再推入一层）；
-///   装过的换成状态 `✓ 已安装`，来历行下多一句 `装在 用户级、CardBox`
+///   装过的换成状态 `✓ 已安装`，来历行下多一句 `安装在 用户级、CardBox`
 /// - 来历一行（页面头下 10）：
-///   skill：`来自 <作者>`（悬停出等宽的 `owner/repo · 仓库内路径`，#307）· 装过的人 + `在 GitHub 打开 ↗`
-///   MCP：发布方 · `精选` / `官方目录` + 离开键 `查看说明 ↗`（包名进它的悬停，#276）
+///   skill：`来自 <作者>`（悬停出等宽的 `owner/repo · 仓库内路径`，#307）· 装过的人 + `在 GitHub 打开 ↗`；
+///   同一个仓库里还有别的 skill 时，来历行下一句 `同一个仓库里还有 18 个 skill` + `查看合集`（R46，推入合集介绍页）
+///   MCP：发布方 · `数据来自 GitHub MCP Registry` / `… Official MCP Registry`（#695）+ 离开键 `查看说明 ↗`（包名进它的悬停，#276）
 /// - MCP 来历下先列两行事实：`运行方式`（`本地运行` / `在线服务`，命令与地址进悬停）、`要填的`——决定要不要装的就这两件
 /// - 其下 16 一条 hairline，再 16 起正文：渲染后的 SKILL.md / README，读宽 640，自己滚（边缘渐隐）；
-///   frontmatter 去掉、其 description 作首段。取的时候 `正在取说明`；
+///   frontmatter 去掉、其 description 作首段。取的时候 `正在读取说明`；
 ///   skill 取不到写 `说明读取失败` + `在 GitHub 打开 ↗`；MCP 取不到只留两行事实
 import { useEffect, useRef, useState } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { api } from "../api";
 import { t } from "../i18n";
-import { useMenuFlag, usePageCommand } from "../shell/menuBus";
 import type { McpRow, SkillReadme, SkillRow } from "../types";
 import {
   BusySlot,
@@ -26,7 +27,6 @@ import {
   Tag,
   Tooltip,
   useEdgeFades,
-  usePushedPage,
 } from "../ui";
 import {
   rateLimited,
@@ -38,12 +38,15 @@ import {
   mcpConnection,
   mcpFieldFacts,
   mcpSourceLabel,
+  siblingsText,
   skillOrigin,
+  viewCollectionLabel,
 } from "./discoverView";
 import { InstalledMark } from "./InstalledMark";
 import { mcpOrigin } from "./installView";
 import { MarkdownBody } from "./markdown";
 import { linkBase, stripFrontmatter } from "./markdownText";
+import { FACE, FACE_SCROLL, useLayerPage, type LayerSlot } from "./useLayer";
 import "./IntroPage.css";
 
 export type IntroPageProps =
@@ -52,6 +55,10 @@ export type IntroPageProps =
       item: SkillRow;
       onClose: () => void;
       onInstall?: (item: SkillRow) => void;
+      /// R46 `查看合集`：推入这个仓库的合集介绍页；不给就不出这一句
+      onCollection?: (repo: string) => void;
+      /// 从合集介绍页的成员行进来：`查看合集` 回到原来的合集（＝`←`），不推新页
+      fromCollection?: boolean;
     } & IntroLayer)
   | ({
       kind: "mcp";
@@ -60,24 +67,20 @@ export type IntroPageProps =
       onInstall?: (item: McpRow) => void;
     } & IntroLayer);
 
-/// 介绍页上再推入安装页时（两层推入，同来源管理页上再推入添加来源页）：
-/// Esc 只归上面那一层；装完两层一起滑回
+/// 在推入层栈里的位置（`useLayer`）：Esc 只归最上面那一层；装完整叠一起滑回。不给＝单独一层、盖住列表
 export interface IntroLayer {
-  /// 此刻 Esc 归不归这一页（上面叠着安装页时给 false）
-  escape?: boolean;
-  /// 变了就滑回（装完：安装页滑回的同时这一页也滑回列表）
-  leaveSignal?: number;
+  slot?: LayerSlot;
 }
 
-type Readme =
+export type Readme =
   | { status: "loading" }
   | { status: "ready"; text: string; pageUrl: string | null; path: string }
   | { status: "failed"; message: string }
   /// 没有地方可取（MCP 的主页不在 GitHub 上）
   | { status: "none" };
 
-/// 取正文：推入时取一次；换了条目重取
-function useReadme(load: (() => Promise<SkillReadme>) | null, key: string): Readme {
+/// 取正文：推入时取一次；换了条目重取（合集页只有一个 skill 时也用它）
+export function useReadme(load: (() => Promise<SkillReadme>) | null, key: string): Readme {
   const [readme, setReadme] = useState<Readme>(load ? { status: "loading" } : { status: "none" });
   const live = useRef(load);
   live.current = load;
@@ -112,20 +115,8 @@ function useReadme(load: (() => Promise<SkillReadme>) | null, key: string): Read
 const open = (url: string) => void openUrl(url).catch(() => {});
 
 export function IntroPage(props: IntroPageProps) {
-  const { onClose } = props;
-  const page = usePushedPage(onClose);
-  // 装完：上面的安装页滑回时，这一页跟着一起滑回列表
-  // 只认推入之后的变化：推入那一刻的值不算
-  const leaveSignal = props.leaveSignal ?? 0;
-  const leaveAtMount = useRef(leaveSignal);
-  const { leave } = page;
-  useEffect(() => {
-    if (leaveSignal !== leaveAtMount.current) leave();
-  }, [leaveSignal, leave]);
-  // 菜单「返回」（⌘[）归这一页；⌘F 不落到被盖住的搜索框上
-  usePageCommand("back", page.leave);
-  usePageCommand("filter", () => {});
-  useMenuFlag("back", !page.leaving);
+  const { onClose, slot } = props;
+  const page = useLayerPage(slot, onClose);
 
   const installed = isInstalled(props.item);
   const placed = installedLine(props.item.installedIn);
@@ -138,7 +129,7 @@ export function IntroPage(props: IntroPageProps) {
     load = () => api.marketSkillReadme(repo, null, path, skillId ?? name);
     readmeKey = `skill:${repo}:${path ?? ""}:${skillId ?? name}`;
   } else {
-    // MCP：精选取仓库 README，官方目录取 Registry 给的仓库地址的 README；都没有就只留两行事实
+    // MCP：取 Registry 给的仓库地址的 README；都没有就只留两行事实
     const { repository, homepage, id } = props.item;
     load = repository || homepage ? () => api.marketMcpReadme(repository, homepage ?? null) : null;
     readmeKey = `mcp:${id}`;
@@ -190,8 +181,13 @@ export function IntroPage(props: IntroPageProps) {
     props.kind === "skill" ? (
       <>
         <SkillFrom repo={props.item.repo} path={skillPath} />
-        <Dot />
-        <span>{installsText(props.item.installs)}</span>
+        {/* 合集成员行不带安装数（0＝不知道）：不写「0 人安装过」 */}
+        {props.item.installs > 0 ? (
+          <>
+            <Dot />
+            <span>{installsText(props.item.installs)}</span>
+          </>
+        ) : null}
       </>
     ) : (
       <>
@@ -210,11 +206,13 @@ export function IntroPage(props: IntroPageProps) {
       {...page}
       title={props.item.name}
       actions={action}
-      escape={props.escape}
-      host={() => document.querySelector(".face")}
-      covers={() => document.querySelector(".face__scroll")}
+      escape={slot?.escape}
+      returnFocus={slot?.returnFocus}
+      returnFirst={slot?.returnFirst}
+      host={FACE}
+      covers={slot?.covers ?? FACE_SCROLL}
     >
-      <div className="intro">
+      <div className="intro" data-nav-layer={slot?.id}>
         <div className="intro__origin">
           <span className="intro__facts-line">
             {origin}
@@ -232,6 +230,12 @@ export function IntroPage(props: IntroPageProps) {
           </span>
         </div>
         {placed ? <p className="intro__placed">{placed}</p> : null}
+        {props.kind === "skill" && props.onCollection ? (
+          <Siblings
+            repo={props.item.repo}
+            onOpen={props.fromCollection ? () => page.leave() : props.onCollection}
+          />
+        ) : null}
         {props.kind === "mcp" ? <McpFacts item={props.item} /> : null}
         {showBody ? (
           <>
@@ -244,6 +248,32 @@ export function IntroPage(props: IntroPageProps) {
         ) : null}
       </div>
     </PushedPage>
+  );
+}
+
+/// R46：同一个仓库里还有别的 skill 时，来历行下一句 `同一个仓库里还有 18 个 skill` + `查看合集`。
+/// 仓库里只有这一个、或取不到个数时不出（取到之前也不占位）
+function Siblings({ repo, onOpen }: { repo: string; onOpen: (repo: string) => void }) {
+  const [count, setCount] = useState<{ repo: string; n: number | null } | null>(null);
+  useEffect(() => {
+    let alive = true;
+    api.marketRepoInfo(repo).then(
+      (info) => alive && setCount({ repo, n: info.skillCount }),
+      () => alive && setCount({ repo, n: null }),
+    );
+    return () => {
+      alive = false;
+    };
+  }, [repo]);
+  const n = count?.repo === repo ? count.n : null;
+  if (n === null || n <= 1) return null;
+  return (
+    <p className="intro__siblings">
+      <span>{siblingsText(n - 1)}</span>
+      <Button size="compact" onClick={() => onOpen(repo)}>
+        {viewCollectionLabel()}
+      </Button>
+    </p>
   );
 }
 

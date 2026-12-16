@@ -2,6 +2,8 @@ fn main() {
     guard_diag_faults();
     // 自动上报的接收服务地址由正式发版流水线注入（`option_env!`，src/report.rs）；变了要重编
     println!("cargo:rerun-if-env-changed=SOPHIA_REPORT_URL");
+    // 调试版的测试接收服务地址（Makefile 从维护者本机的 ~/.config/sophia/test-report-url 读来注入）
+    println!("cargo:rerun-if-env-changed=SOPHIA_TEST_REPORT_URL");
     tauri_build::build()
 }
 

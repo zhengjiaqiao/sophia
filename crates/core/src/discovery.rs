@@ -1,6 +1,6 @@
 //! 内置 harness 表、已安装判定、项目候选、本体位置与目标发现
 use crate::fs::{entry_kind, normalize, real_path, EntryKind};
-use crate::models::{AgentLabels, Harness, Skill, Source, SourceKind, Target, TargetScope};
+use crate::models::{Harness, Skill, Source, SourceKind, Target, TargetScope};
 use crate::skills::read_description;
 use crate::store::Settings;
 use serde::{Deserialize, Serialize};
@@ -8,11 +8,6 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Component, Path, PathBuf};
 
 const HARNESSES_JSON: &str = include_str!("../data/harnesses.json");
-
-/// 内部版增量表。`include_str!` 会把整份 JSON 原样嵌进二进制，运行时过滤删不掉
-/// 字符串常量，所以内部条目必须单独成文件、由 cfg 决定要不要 include。
-#[cfg(feature = "weiboap")]
-const WEIBOAP_HARNESSES_JSON: &str = include_str!("../data/harnesses.weiboap.json");
 
 #[derive(Debug, Deserialize)]
 struct HarnessSpec {
@@ -27,10 +22,18 @@ struct HarnessSpec {
     brand_name: String,
     #[serde(default)]
     project_dir: Option<String>,
-    /// 先新后旧：第一个能解析的是这个 agent 的列；后面的是它还认、但不再往里写的旧位置，
-    /// 只用来认出探测目录里的 skills 空壳（见 `looks_installed`）
+    /// 这个 agent 自己的文件夹（补链接落在这里）。先新后旧：第一个能解析的是这个 agent 的列；后面的是它还认、
+    /// 但不再往里写的旧位置，只用来认出探测目录里的 skills 空壳（见 `looks_installed`）
     #[serde(default)]
     global_dir: Vec<String>,
+    /// 用户级读 skill 的全部文件夹，按它自己的先后（#487，2026-10 官方文档 / 源码核实）。[`OWN_DIR`] 是自己的那个
+    /// （`global_dir` 解析出的）。不写＝只读自己的。一项写成数组是同一个文件夹的几种写法，同 `global_dir` 取第一个
+    /// 能解析的（Amp 的 `$XDG_CONFIG_HOME/amp/skills` 没设时退到 `~/.config/amp/skills`）；数组之间是同时读的几个文件夹
+    #[serde(default)]
+    reads: Vec<ReadSpec>,
+    /// 项目里读的全部文件夹（相对项目根），[`OWN_PROJECT_DIR`] 是自己的。不写＝自己的，`universal` 的再加 `.agents/skills`
+    #[serde(default)]
+    project_reads: Vec<String>,
     /// 先新后旧：任一个看起来装过就算已安装
     #[serde(default)]
     detect_dir: Vec<String>,
@@ -43,15 +46,6 @@ struct HarnessSpec {
     apps_only: bool,
     #[serde(default)]
     universal: bool,
-    /// 每个 agent 一个项目的 skill 目录模板，允许单个路径分量为 `*`
-    #[serde(default)]
-    agent_dirs: Vec<String>,
-    /// `global_dir` 由 harness 自己装配：仍是本体位置，但不生成可写列
-    #[serde(default)]
-    managed_global_dir: bool,
-    /// agent 目录名 → 显示名的查表方式
-    #[serde(default)]
-    agent_labels: Option<AgentLabels>,
     /// 只有 MCP 的 agent（Claude Desktop）：没有 skill 目录，SKILLS 页不出现它；
     /// 装了它算它的品牌已安装（设置里勾品牌），由 `mcp_columns` 带进 MCP 页
     #[serde(default)]
@@ -60,6 +54,21 @@ struct HarnessSpec {
     #[serde(default)]
     platforms: Vec<String>,
 }
+
+/// `reads` 的一项：一个文件夹，或同一个文件夹的几种写法（取第一个能解析的）
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum ReadSpec {
+    One(String),
+    Spellings(Vec<String>),
+}
+
+/// `reads` 里代表「它自己的文件夹」（解析后的 `global_dir`）
+const OWN_DIR: &str = "@global_dir";
+/// `project_reads` 里代表「它自己的项目文件夹」（`project_dir`）
+const OWN_PROJECT_DIR: &str = "@project_dir";
+/// 项目里的通用仓库
+const PROJECT_STORE: &str = ".agents/skills";
 
 /// 应用包：放应用的文件夹里叫 `name` 的包，`Info.plist` 的 `CFBundleIdentifier` 是 `bundle_id`
 /// （同名的别家应用不算）
@@ -152,7 +161,6 @@ fn substitute_one(template: &str, env: &Env) -> Option<PathBuf> {
 /// 本机系统上登记的全部条目（含只有 MCP 的）
 fn specs() -> Vec<HarnessSpec> {
     let mut specs = parse_specs(HARNESSES_JSON);
-    specs.extend(extra_specs());
     specs.retain(|s| {
         s.platforms.is_empty() || s.platforms.iter().any(|p| p == std::env::consts::OS)
     });
@@ -178,29 +186,75 @@ fn parse_specs(json: &str) -> Vec<HarnessSpec> {
     specs
 }
 
-#[cfg(feature = "weiboap")]
-fn extra_specs() -> Vec<HarnessSpec> {
-    parse_specs(WEIBOAP_HARNESSES_JSON)
-}
-
-#[cfg(not(feature = "weiboap"))]
-fn extra_specs() -> Vec<HarnessSpec> {
-    Vec::new()
-}
-
 fn resolve(spec: &HarnessSpec, env: &Env) -> Harness {
+    let global_dir = resolve_template(&spec.global_dir, env);
+    let project_reads = project_reads(spec);
     Harness {
         id: spec.id.clone(),
         display_name: spec.display_name.clone(),
         brand: spec.brand.clone().unwrap_or_else(|| spec.id.clone()),
         brand_name: spec.brand_name.clone(),
         project_dir: spec.project_dir.clone(),
-        global_dir: resolve_template(&spec.global_dir, env),
-        universal: spec.universal,
-        agent_dirs: expand_template_glob(&spec.agent_dirs, env),
-        managed_global_dir: spec.managed_global_dir,
-        agent_labels: spec.agent_labels.clone(),
+        reads: global_reads(spec, global_dir.as_ref(), env),
+        universal: project_reads.iter().any(|d| d == PROJECT_STORE),
+        project_reads,
+        global_dir,
     }
+}
+
+/// 用户级读的全部文件夹，按表里的先后、去重；用到没设的环境变量的那一项跳过
+fn global_reads(spec: &HarnessSpec, own: Option<&PathBuf>, env: &Env) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = Vec::new();
+    let mut add = |dir: Option<PathBuf>| {
+        if let Some(dir) = dir {
+            if !out.iter().any(|d| normalize(d) == normalize(&dir)) {
+                out.push(dir);
+            }
+        }
+    };
+    if spec.reads.is_empty() {
+        add(own.cloned());
+    }
+    for item in &spec.reads {
+        match item {
+            ReadSpec::One(t) if t == OWN_DIR => add(own.cloned()),
+            ReadSpec::One(t) => add(resolve_one(t, env)),
+            ReadSpec::Spellings(candidates) => add(resolve_template(candidates, env)),
+        }
+    }
+    out
+}
+
+/// 项目里读的全部文件夹（相对项目根），按表里的先后、去重
+fn project_reads(spec: &HarnessSpec) -> Vec<String> {
+    let Some(own) = spec.project_dir.as_deref() else {
+        return Vec::new();
+    };
+    let listed: Vec<&str> = if spec.project_reads.is_empty() {
+        let mut v = vec![own];
+        if spec.universal && own != PROJECT_STORE {
+            v.push(PROJECT_STORE);
+        }
+        v
+    } else {
+        spec.project_reads
+            .iter()
+            .map(|d| {
+                if d == OWN_PROJECT_DIR {
+                    own
+                } else {
+                    d.as_str()
+                }
+            })
+            .collect()
+    };
+    let mut out: Vec<String> = Vec::new();
+    for d in listed {
+        if !out.iter().any(|x| x == d) {
+            out.push(d.to_string());
+        }
+    }
+    out
 }
 
 /// 每个候选各自解析，跳过未设置的环境变量
@@ -208,54 +262,6 @@ fn resolve_all(candidates: &[String], env: &Env) -> Vec<PathBuf> {
     candidates
         .iter()
         .filter_map(|t| resolve_one(t, env))
-        .collect()
-}
-
-/// 逐个模板展开单层 `*`，返回存在的目录，按路径排序去重
-pub fn expand_template_glob(candidates: &[String], env: &Env) -> Vec<PathBuf> {
-    glob_matches(candidates, env)
-        .into_iter()
-        .map(|m| m.1)
-        .collect()
-}
-
-/// 展开结果配上通配层匹配到的目录（无通配时就是目录自身），按目录排序
-fn glob_matches(candidates: &[String], env: &Env) -> Vec<(PathBuf, PathBuf)> {
-    let mut found: BTreeMap<PathBuf, PathBuf> = BTreeMap::new();
-    for template in candidates {
-        let Some(path) = resolve_one(template, env) else {
-            continue;
-        };
-        for (root, dir) in expand_one_glob(&path) {
-            found.entry(dir).or_insert(root);
-        }
-    }
-    found.into_iter().map(|(dir, root)| (root, dir)).collect()
-}
-
-/// 只认第一个 `*` 分量：列出该层的目录，拼回剩下的路径，留下确实存在的
-fn expand_one_glob(path: &Path) -> Vec<(PathBuf, PathBuf)> {
-    let parts: Vec<Component> = path.components().collect();
-    let Some(star) = parts.iter().position(|c| c.as_os_str() == "*") else {
-        return if path.is_dir() {
-            vec![(path.to_path_buf(), path.to_path_buf())]
-        } else {
-            Vec::new()
-        };
-    };
-    let base: PathBuf = parts[..star].iter().collect();
-    let tail: PathBuf = parts[star + 1..].iter().collect();
-    let Ok(entries) = std::fs::read_dir(&base) else {
-        return Vec::new();
-    };
-    entries
-        .flatten()
-        .filter(|e| e.path().is_dir())
-        .filter_map(|e| {
-            let dir = e.path().join(&tail);
-            dir.is_dir()
-                .then(|| (canonical_if_exists(e.path()), canonical_if_exists(dir)))
-        })
         .collect()
 }
 
@@ -294,108 +300,7 @@ fn skills_in(dir: &Path) -> Vec<Skill> {
         .collect()
 }
 
-/// harness 表里配了 per-agent 目录的条目：id → 模板
-fn agent_dir_templates() -> HashMap<String, Vec<String>> {
-    skill_specs()
-        .into_iter()
-        .filter(|s| !s.agent_dirs.is_empty())
-        .map(|s| (s.id, s.agent_dirs))
-        .collect()
-}
-
-/// 标识符必须是 `[A-Za-z_][A-Za-z0-9_]*`，否则不拼进 SQL
-fn safe_identifier(s: &str) -> bool {
-    !s.is_empty()
-        && s.chars()
-            .next()
-            .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
-        && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-}
-
-/// 只读打开 harness 自己的数据库，取 agent id → 显示名。任何失败都返回空表
-fn agent_label_map(spec: &AgentLabels, env: &Env) -> HashMap<String, String> {
-    if !(safe_identifier(&spec.table)
-        && safe_identifier(&spec.id_column)
-        && safe_identifier(&spec.name_column))
-    {
-        return HashMap::new();
-    }
-    let Some(path) = resolve_template(std::slice::from_ref(&spec.path), env) else {
-        return HashMap::new();
-    };
-    // immutable=1：不加锁、不碰 WAL，与运行中的宿主应用互不干扰
-    let uri = format!("file:{}?mode=ro&immutable=1", path.display());
-    let conn = match rusqlite::Connection::open_with_flags(
-        &uri,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_URI,
-    ) {
-        Ok(c) => c,
-        Err(e) => {
-            log::warn!("打不开 {}：{e}", path.display());
-            return HashMap::new();
-        }
-    };
-    let sql = format!(
-        "SELECT {}, {} FROM {}",
-        spec.id_column, spec.name_column, spec.table
-    );
-    let mut out = HashMap::new();
-    match conn.prepare(&sql).and_then(|mut st| {
-        let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
-        Ok(rows.flatten().collect::<Vec<_>>())
-    }) {
-        Ok(pairs) => out.extend(pairs),
-        Err(e) => log::warn!("读 {} 失败：{e}", spec.table),
-    }
-    out
-}
-
-/// harness 的 per-agent 目录：agent 根当项目，标签为「harness 名 · 助手名」，
-/// 助手名取自 harness 自己的数据库，查不到时降级为 agent 目录名。
-/// `Harness.agent_dirs` 已经展开，看不出是哪一层匹配的 `*`，
-/// 只能回表按模板重新展开一次（同样的模板、同样的 env，结果一致）
-fn agent_projects(env: &Env, harnesses: &[Harness]) -> Vec<AgentProject> {
-    let templates = agent_dir_templates();
-    harnesses
-        .iter()
-        .filter_map(|h| Some((h, templates.get(&h.id)?)))
-        .flat_map(|(h, t)| {
-            // 每个 harness 只查一次数据库
-            let names = h
-                .agent_labels
-                .as_ref()
-                .map(|spec| agent_label_map(spec, env))
-                .unwrap_or_default();
-            glob_matches(t, env)
-                .into_iter()
-                .map(move |(root, dir)| {
-                    let key = dir_name(&root);
-                    let name = names.get(&key).cloned().unwrap_or(key);
-                    AgentProject {
-                        harness_id: h.id.clone(),
-                        display_name: h.display_name.clone(),
-                        label: format!("{} · {}", h.display_name, name),
-                        root,
-                        dir,
-                    }
-                })
-                .collect::<Vec<_>>()
-        })
-        .collect()
-}
-
-/// 一个 agent 项目：`root` 是通配层匹配到的 agent 目录，`dir` 是它的 skill 目录
-struct AgentProject {
-    harness_id: String,
-    /// harness 名，用作目标列名
-    display_name: String,
-    /// 「harness 名 · agent 目录名」，用作本体位置名与域名
-    label: String,
-    root: PathBuf,
-    dir: PathBuf,
-}
-
-/// 所有本体位置：通用仓库、harness 全局目录、harness 的 per-agent 项目、项目通用仓库、手动添加。
+/// 所有本体位置：通用仓库、harness 全局目录、项目通用仓库、手动添加。
 /// 一个 skill 都没有的位置不产出；按 `real_path` 去重，先到先得
 pub fn sources(
     env: &Env,
@@ -440,24 +345,40 @@ pub fn sources(
             );
         }
     }
-    for a in agent_projects(env, harnesses) {
-        push(
-            a.dir,
-            SourceKind::ProjectStore {
-                project: a.root,
-                project_label: Some(a.label.clone()),
-            },
-            a.label,
-        );
+    // 它们还读的别家文件夹（#487：Cursor 读 `~/.claude/skills`）：那一家没显示时也要成行，原件就在 agent 读的地方。
+    // 归到表里以它为自己文件夹的那一家（Claude Code）——比 `global_dir` 的每一种写法：设了 `$CODEX_HOME` 时
+    // Cursor 读的 `~/.codex/skills` 仍归 Codex；谁的都不是的（Amp 的 `~/.config/amp/skills`）归读它的这一家
+    let table = all_harnesses(env);
+    let spellings: Vec<(String, Vec<PathBuf>)> = skill_specs()
+        .into_iter()
+        .map(|s| (s.id.clone(), resolve_all(&s.global_dir, env)))
+        .collect();
+    let owner_of = |dir: &Path| -> Option<&Harness> {
+        let id = spellings
+            .iter()
+            .find(|(_, all)| all.iter().any(|g| normalize(g) == normalize(dir)))?
+            .0
+            .clone();
+        table.iter().find(|x| x.id == id)
+    };
+    for h in harnesses {
+        for dir in h.reads.iter().filter(|d| h.global_dir.as_ref() != Some(*d)) {
+            let owner = owner_of(dir).unwrap_or(h);
+            push(
+                dir.clone(),
+                SourceKind::HarnessGlobal {
+                    harness_id: owner.id.clone(),
+                },
+                owner.display_name.clone(),
+            );
+        }
     }
     for p in projects {
         push(
             p.join(".agents").join("skills"),
-            SourceKind::ProjectStore {
-                project: p.clone(),
-                project_label: None,
-            },
-            crate::t!("sources.name.projectStore", name = dir_name(p)),
+            SourceKind::ProjectStore { project: p.clone() },
+            // 项目里的 `.agents` 与用户级的同名（#503：按「这是谁的文件夹」，共用的都叫通用仓库）；生效范围另有地方说
+            crate::t!("sources.name.universal"),
         );
     }
     for p in manual {
@@ -468,6 +389,8 @@ pub fn sources(
 }
 
 /// 目标目录里指向"任何已知本体位置之外"的软链，按真实父目录合成为外部本体位置。
+/// 父目录路径里带版本号的那一级换成安装方给的稳定写法（`Versions/Current`，`version_dirs::stable`，#583），
+/// 来源与 skill 的路径都按它写：升级后还是同一个来源，Sophia 照它建的链接也不会随旧版删掉而断。
 /// 目录还不存在的目标没什么可读，跳过；整目录链接的目标读进去就是本体位置，也跳过。
 /// 同一父目录下同名不同真实路径的取首个
 pub fn external_sources(_env: &Env, targets: &[Target], known: &[Source]) -> Vec<Source> {
@@ -499,14 +422,16 @@ pub fn external_sources(_env: &Env, targets: &[Target], known: &[Source]) -> Vec
             if inside.iter().any(|k| real.starts_with(k)) {
                 continue;
             }
-            let Some(parent) = real.parent().map(Path::to_path_buf) else {
+            let (Some(parent), Some(leaf)) = (real.parent(), real.file_name()) else {
                 continue;
             };
+            let parent = crate::version_dirs::stable(parent);
+            let skill = parent.join(leaf);
             groups
                 .entry(parent)
                 .or_default()
                 .entry(name)
-                .or_insert(real);
+                .or_insert(skill);
         }
     }
     groups
@@ -531,7 +456,8 @@ pub fn external_sources(_env: &Env, targets: &[Target], known: &[Source]) -> Vec
 /// 订阅记录里、常规发现没找到的文件夹（用户在来源管理页选的，或外部位置的软链都撤了之后
 /// 记录里还留着的）：按手动位置读进来，名字与外部位置同一套取法（`folder_label`）。
 /// 这些文件夹是任意位置，里面未必都是 skill（外部位置的父目录可能就是 `~/Project`），
-/// 所以只认带 `SKILL.md` 的子目录。不在了、一个 skill 都没有、或与已知位置同一处（按
+/// 所以只认带 `SKILL.md` 的子目录。路径里带版本号的按 `subscriptions::record_now` 读它此刻该是的那一处
+/// （稳定写法，或不在了的那一版的接班，#583）。不在了、一个 skill 都没有、或与已知位置同一处（按
 /// `real_path`）的不产出。要在 `targets` 之前调用，整目录链接与外部位置才认得出它们
 pub fn subscribed_sources<'a>(
     dirs: impl IntoIterator<Item = &'a PathBuf>,
@@ -543,6 +469,9 @@ pub fn subscribed_sources<'a>(
         .collect();
     let mut out = Vec::new();
     for dir in dirs {
+        let Some(dir) = &crate::subscriptions::record_now(dir) else {
+            continue;
+        };
         let Some(key) = real_path(dir) else {
             continue;
         };
@@ -595,6 +524,20 @@ fn external_label(path: &Path) -> String {
             return app.clone();
         }
     }
+    // 按「这是谁的文件夹」（#503）：共用的 `.agents/skills` 叫通用仓库；某家 agent 的项目文件夹
+    // （`CardBox/.claude/skills`）写那一家的名字，与用户级 `~/.claude/skills` 一样叫 Claude Code
+    if let [.., dir, last] = names.as_slice() {
+        let tail = format!("{dir}/{last}");
+        if tail == PROJECT_STORE {
+            return crate::t!("sources.name.universal");
+        }
+        if let Some(spec) = skill_specs()
+            .into_iter()
+            .find(|s| s.project_dir.as_deref() == Some(tail.as_str()))
+        {
+            return spec.display_name;
+        }
+    }
     // 其余：从末尾往上找第一个不是「skills」这类泛称的分量。`~/.local/share/ego/skills`
     // 该叫 ego 不该叫 skills——末尾一级几乎总是泛称，光取它三个来源会撞成一个名字
     names
@@ -613,7 +556,9 @@ fn is_generic_dir_name(name: &str) -> bool {
     )
 }
 
-/// 同一品牌里读同一处（`same`）的产品合成一列，列 id 取表里第一个这样的产品；没有就是它自己
+/// 同一品牌里读同一处（`same`）的产品合成一列，列 id 取表里第一个这样的产品；没有就是它自己。
+/// 「同一处」＝写进去的是同一个文件夹，且读的文件夹集合也相同（#487：集合不同，同一格在两家眼里有无不一样，
+/// 合成一列就说不清）
 fn column_owner(table: &[Harness], h: &Harness, same: &dyn Fn(&Harness) -> bool) -> String {
     table
         .iter()
@@ -621,26 +566,64 @@ fn column_owner(table: &[Harness], h: &Harness, same: &dyn Fn(&Harness) -> bool)
         .map_or_else(|| h.id.clone(), |x| x.id.clone())
 }
 
+/// 用户级与 `h` 同一处：自己的文件夹相同、读的文件夹集合相同
+fn same_user_place(x: &Harness, h: &Harness) -> bool {
+    x.global_dir.is_some() && x.global_dir == h.global_dir && same_set(&x.reads, &h.reads)
+}
+
+/// 项目里与 `h` 同一处：项目文件夹是 `dir`、读的文件夹集合相同
+fn same_project_place(x: &Harness, h: &Harness, dir: &str) -> bool {
+    x.project_dir.as_deref() == Some(dir) && same_set(&x.project_reads, &h.project_reads)
+}
+
+fn same_set<T: Ord>(a: &[T], b: &[T]) -> bool {
+    a.iter().collect::<BTreeSet<_>>() == b.iter().collect::<BTreeSet<_>>()
+}
+
+/// 项目里的 skill 文件夹由同一品牌几个产品共用、而它们在用户级各读各的文件夹（Trae 与 Trae CN 都读
+/// `.trae/skills`，用户级是 `~/.trae` 与 `~/.trae-cn`，#494）。项目里只有这一列（列 id 是 [`column_owner`] 的结果，
+/// 即 `trae`）；`全部` 下它画进这几个产品用户级的那几列（[`Target::user_columns`]），写进去用第一个装了的产品
+fn shared_apart(table: &[Harness], h: &Harness, dir: &str) -> bool {
+    let readers: Vec<&Harness> = table
+        .iter()
+        .filter(|x| x.brand == h.brand && same_project_place(x, h, dir))
+        .collect();
+    readers.len() > 1
+        && readers
+            .iter()
+            .any(|x| x.global_dir != readers[0].global_dir)
+}
+
+/// 项目里的列 id：同 [`column_owner`]（几个产品共用一处的是同一个 id）
+fn project_column(table: &[Harness], h: &Harness, dir: &str) -> String {
+    column_owner(table, h, &|x| same_project_place(x, h, dir))
+}
+
 /// 这个产品的 skill 在用户级、项目里各落进哪一列（列 id，同 [`targets`]：同一品牌共用一处的是同一个 id）；
-/// 没有这一级（托管目录、没有项目级、只有 MCP）为 None。安装页的勾选行按它把同一处的产品合成一行
+/// 没有这一级（没有项目级、只有 MCP）为 None。安装页的勾选行按它把同一处的产品合成一行
 pub fn skill_columns(env: &Env, h: &Harness) -> (Option<String>, Option<String>) {
-    let table = all_harnesses(env);
+    columns_of(&all_harnesses(env), h)
+}
+
+/// 同 [`skill_columns`]，归属按给定的整张表算
+fn columns_of(table: &[Harness], h: &Harness) -> (Option<String>, Option<String>) {
     let user = h
         .global_dir
         .as_ref()
-        .filter(|_| !h.managed_global_dir)
-        .map(|dir| column_owner(&table, h, &|x| x.global_dir.as_ref() == Some(dir)));
+        .map(|_| column_owner(table, h, &|x| same_user_place(x, h)));
     let project = h
         .project_dir
         .as_ref()
-        .map(|dir| column_owner(&table, h, &|x| x.project_dir.as_ref() == Some(dir)));
+        .map(|dir| project_column(table, h, dir));
     (user, project)
 }
 
-/// 所有可写目标：每个启用 harness 一列——全局目录、per-agent 目录、每个项目的项目目录。
-/// 同一品牌的几个产品共用一个目录就合成一列（#251，Kimi Code 与 Kimi 桌面版都读 `~/.agents/skills`）：
-/// id 取表里这个品牌在这个目录的第一个产品，不随装了哪几个变；不同品牌共用同一个目录时各自成列，不合并。
-/// 列名：一个品牌在这一处（用户级 / 某个项目）只有一列时写品牌名，有几列时写各自的产品名。
+/// 所有可写目标：每个启用 harness 一列——全局目录、每个项目的项目目录。
+/// 同一品牌的几个产品写同一个目录、读的文件夹集合也相同就合成一列（#251；#487 起比集合，现在只剩项目里 Trae 与
+/// Trae CN 共用的 `.trae/skills`）：id 取表里这个品牌在这个目录的第一个产品，不随装了哪几个变；不同品牌共用同一个目录时
+/// 各自成列，不合并。每列带上它读的全部文件夹（`Target.reads`，合成的一列取并集）。
+/// 列名：一个品牌在这一级（用户级 / 项目里）按整张表只有一列时写品牌名，有几列时写各自的产品名（只装了其中一个也是，
+/// #489；几列按同一套合列判断数——Kimi Code 与 Kimi 桌面版读的文件夹不同，用户级是两列，只装了桌面版也写产品名）。
 /// 目录不存在的目标照常产出，只标 `exists == false`：它不成列，但引入弹层可选，建链时就地创建。
 /// 目标目录整个是指向某本体位置的软链时填 `linked_whole_to`，这只对已存在的目录求值
 pub fn targets(
@@ -649,64 +632,63 @@ pub fn targets(
     projects: &[PathBuf],
     sources: &[Source],
 ) -> Vec<Target> {
-    // 列 id 的归属按整张表算：只装了 Kimi 桌面版时这一列也叫 kimi-cli
+    // 列 id 的归属按整张表算：只装了 Trae CN 时项目里那一列也叫 trae
     let table = all_harnesses(env);
     let owner = |h: &Harness, same: &dyn Fn(&Harness) -> bool| column_owner(&table, h, same);
-    // 每个目标记下它的品牌（per-agent 目录不按品牌起名，记 None），最后按「这一处里这个品牌有几列」定列名
+    // 每个目标记下它的品牌，最后按「这一处里这个品牌有几列」定列名
     let mut out: Vec<Target> = Vec::new();
-    let mut brands: Vec<Option<(String, String)>> = Vec::new();
-    let mut push =
-        |id: String, label: String, brand: Option<&Harness>, path: PathBuf, scope: TargetScope| {
-            if let Some(merged) = out.iter_mut().find(|t| t.id == id) {
-                // 同一品牌的另一个产品也读这一处（列 id 相同）：记下它
-                if let Some(h) = brand {
-                    merged.readers.push(h.id.clone());
+    let mut brands: Vec<(String, String)> = Vec::new();
+    let mut push = |id: String,
+                    label: String,
+                    brand: &Harness,
+                    path: PathBuf,
+                    scope: TargetScope,
+                    reads: Vec<PathBuf>,
+                    user_column: Option<String>| {
+        if let Some(merged) = out.iter_mut().find(|t| t.id == id) {
+            // 同一品牌的另一个产品也读这一处（列 id 相同）：记下它，它读的文件夹并进来
+            merged.readers.push(brand.id.clone());
+            for dir in reads {
+                if !merged.reads.contains(&dir) {
+                    merged.reads.push(dir);
                 }
-                return;
             }
-            // 判断"目标目录是否存在"要跟随软链：整目录软链也算已存在
-            let exists = path.is_dir();
-            out.push(Target {
-                id,
-                label,
-                path,
-                scope,
-                exists,
-                linked_whole_to: None,
-                readers: brand.map(|h| vec![h.id.clone()]).unwrap_or_default(),
-            });
-            brands.push(brand.map(|h| (h.brand.clone(), h.brand_name.clone())));
-        };
+            if let Some(column) = user_column {
+                if !merged.user_columns.contains(&column) {
+                    merged.user_columns.push(column);
+                }
+            }
+            return;
+        }
+        // 判断"目标目录是否存在"要跟随软链：整目录软链也算已存在
+        let exists = path.is_dir();
+        out.push(Target {
+            reads,
+            id,
+            label,
+            path,
+            scope,
+            exists,
+            linked_whole_to: None,
+            readers: vec![brand.id.clone()],
+            user_columns: user_column.into_iter().collect(),
+        });
+        brands.push((brand.brand.clone(), brand.brand_name.clone()));
+    };
 
     for h in harnesses {
-        // 托管目录由 harness 自己装配，不给可写列
-        if h.managed_global_dir {
-            continue;
-        }
         if let Some(dir) = h.global_dir.clone() {
-            let id = owner(h, &|x| x.global_dir.as_ref() == Some(&dir));
+            let id = owner(h, &|x| same_user_place(x, h));
             push(
                 id.clone(),
                 h.display_name.clone(),
-                Some(h),
+                h,
                 dir,
                 TargetScope::Global { harness_id: id },
+                h.reads.clone(),
+                None,
             );
         }
-    }
-    for a in agent_projects(env, harnesses) {
-        let key = normalize(&a.root).to_string_lossy().into_owned();
-        push(
-            format!("project:{key}::{}", a.harness_id),
-            a.display_name,
-            None,
-            a.dir,
-            TargetScope::Project {
-                project: a.root,
-                harness_id: a.harness_id,
-                project_label: Some(a.label),
-            },
-        );
     }
     for p in projects {
         let key = normalize(p).to_string_lossy().into_owned();
@@ -714,38 +696,47 @@ pub fn targets(
             let Some(relative) = h.project_dir.as_ref() else {
                 continue;
             };
-            let id = owner(h, &|x| x.project_dir.as_ref() == Some(relative));
+            let column = project_column(&table, h, relative);
+            // 几个产品共用而用户级分开的那一列（#494）：写进去用第一个装了的产品（文件夹是同一个），列头的标志与品牌
+            // 跟着它，列 id 不随装了哪几个变；`全部` 下画进它们用户级的列，记下这些列
+            let apart = shared_apart(&table, h, relative);
+            let id = if apart { h.id.clone() } else { column.clone() };
+            let user_column =
+                (apart && h.global_dir.is_some()).then(|| owner(h, &|x| same_user_place(x, h)));
             push(
-                format!("project:{key}::{id}"),
+                format!("project:{key}::{column}"),
                 h.display_name.clone(),
-                Some(h),
+                h,
                 p.join(relative),
                 TargetScope::Project {
                     project: p.clone(),
                     harness_id: id,
-                    project_label: None,
                 },
+                h.project_reads.iter().map(|d| p.join(d)).collect(),
+                user_column,
             );
         }
     }
-    let place = |t: &Target| match &t.scope {
-        TargetScope::Global { .. } => None,
-        TargetScope::Project { project, .. } => Some(project.clone()),
-    };
+    // 这个品牌在这一级占几列按整张表数，不按装了哪几个：只装了 Trae CN 时用户级只有它一列，但那是 CN 自己的
+    // 文件夹，不能叫品牌名 Trae（那是国际版的名字）
     let named: Vec<Option<String>> = out
         .iter()
         .zip(&brands)
-        .map(|(t, brand)| {
-            let (id, name) = brand.as_ref()?;
-            let alone = out
+        .map(|(t, (id, name))| {
+            let global = matches!(t.scope, TargetScope::Global { .. });
+            let columns: BTreeSet<String> = table
                 .iter()
-                .zip(&brands)
-                .filter(|(o, b)| {
-                    place(o) == place(t) && b.as_ref().is_some_and(|(other, _)| other == id)
+                .filter(|x| &x.brand == id)
+                .filter_map(|x| {
+                    let (user, project) = columns_of(&table, x);
+                    if global {
+                        user
+                    } else {
+                        project
+                    }
                 })
-                .count()
-                == 1;
-            alone.then(|| name.clone())
+                .collect();
+            (columns.len() == 1).then(|| name.clone())
         })
         .collect();
     for (t, name) in out.iter_mut().zip(named) {
@@ -868,9 +859,137 @@ pub fn enabled(installed: Vec<Harness>, settings: &Settings) -> Vec<Harness> {
         .collect()
 }
 
-/// 列表里最多显示几个品牌（DESIGN「设置页 › 最多 4 个」，#251 起按品牌数）：矩阵、工具行、添加页底部都按
-/// 4 个品牌排版，再多就挤出窗口。唯一定义处，前端经 `list_harnesses` 拿到，不另写一个 4
-pub const MAX_SHOWN: usize = 4;
+/// 列表里最多显示几个品牌（DESIGN「设置页 › 最多 5 个」，#251 起按品牌数）：矩阵、工具行、添加页底部都按
+/// 5 个品牌排版（列头只画标志，#468），再多就挤出窗口。唯一定义处，前端经 `list_harnesses` 拿到，不另写一个 5
+pub const MAX_SHOWN: usize = 5;
+
+/// 上一版的上限（#468 之前是 4）：升级时补位只认它，见 [`reconcile_shown`]
+const PREVIOUS_MAX_SHOWN: usize = 4;
+
+/// 合品牌以前各自成一个品牌的产品（#468：Trae CN 并进 Trae）：旧名单里记的是它自己的 id
+const MERGED_INTO: &[(&str, &str)] = &[("trae-cn", "trae")];
+
+/// 读设置时把合品牌以前的老数据迁到合并后的写法（#468，读一次做一次，结果不变）。返回是否改动：
+/// - 显示名单：合进去的产品原来是自己一个品牌、名单各记一条。两家只要有一家原来是显示的，合并后就显示；
+///   两家都不显示（装了的都在不显示名单里）才不显示。上次已安装的名单（`known_installed`）换成合并后的品牌 id。
+///   旧文件没有已安装名单时说不清谁原来显示着，只有两家都在不显示名单里才不显示
+/// - 自动同步规则里项目 Trae 两列的 id 由 [`migrate_trae_columns`] 另做（只做一次）
+pub fn migrate_merged_brands(settings: &mut Settings) -> bool {
+    let mut changed = false;
+    for &(old, brand) in MERGED_INTO {
+        let known = |s: &Settings, id: &str| s.known_installed.iter().any(|x| x == id);
+        let hidden = |s: &Settings, id: &str| s.disabled_harnesses.iter().any(|x| x == id);
+        if !known(settings, old) && !hidden(settings, old) {
+            continue;
+        }
+        let was_hidden = if settings.known_installed.is_empty() {
+            hidden(settings, old) && hidden(settings, brand)
+        } else {
+            let shown = |id: &str| known(settings, id) && !hidden(settings, id);
+            !(shown(old) || shown(brand))
+        };
+        if let Some(at) = settings
+            .known_installed
+            .iter()
+            .position(|x| x == old || x == brand)
+        {
+            settings.known_installed.retain(|x| x != old && x != brand);
+            settings.known_installed.insert(at, brand.to_string());
+        }
+        settings
+            .disabled_harnesses
+            .retain(|x| x != old && x != brand);
+        if was_hidden {
+            settings.disabled_harnesses.push(brand.to_string());
+        }
+        changed = true;
+    }
+    changed
+}
+
+/// 项目里的 Trae 与 Trae CN 读同一个 `.trae/skills`，现在只有一列 `project:<路径>::trae`（#494）。自动同步规则里
+/// 记过的 `project:<路径>::trae:shared`（#468 之后）和 `project:<路径>::trae-cn`（#468 之前）都换成它：目标去重（留第一次出现
+/// 的位置），排除名单与各目标的 baseline 把落到同一个 id 的几项并成一项。用户级的 `trae` / `trae-cn` 与别的 agent 不动。
+/// 只做一次（`Settings.trae_columns_merged`）。返回是否改动过（要不要存盘）
+pub fn migrate_trae_columns(settings: &mut Settings) -> bool {
+    if settings.trae_columns_merged {
+        return false;
+    }
+    settings.trae_columns_merged = true;
+    fn merged(id: &str) -> String {
+        match id.rsplit_once("::") {
+            Some((place, "trae:shared" | "trae-cn")) if place.starts_with("project:") => {
+                format!("{place}::trae")
+            }
+            _ => id.to_string(),
+        }
+    }
+    for rule in &mut settings.auto_links {
+        let mut targets: Vec<String> = Vec::new();
+        for id in std::mem::take(&mut rule.targets) {
+            let id = merged(&id);
+            if !targets.contains(&id) {
+                targets.push(id);
+            }
+        }
+        rule.targets = targets;
+        for map in [&mut rule.target_excluded, &mut rule.target_baselines] {
+            for (key, names) in std::mem::take(map) {
+                map.entry(merged(&key)).or_default().extend(names);
+            }
+        }
+    }
+    true
+}
+
+/// #487：Kimi Code（`~/.kimi-code/skills`）与 Kimi 桌面版（`~/.agents/skills`）读的文件夹不同，用户级不再合成一列，
+/// 原来那一列的 id 是 `kimi-cli`、说的是两个产品。自动加到规则里记的 `kimi-cli`（目标、各目标的排除名单与 baseline）：
+/// 只装了桌面版的迁成 `kimi-desktop`；两个都装了的拆成 `kimi-cli` + `kimi-desktop` 两个目标（排除名单与 baseline
+/// 各一份）；只装了 Kimi Code 的不动。项目里的列（`project:…::kimi-cli`）桌面版没有项目级，不动。只做一次
+/// （`Settings.kimi_columns_split`），之后的规则按新列 id 记。返回是否改动过
+pub fn migrate_kimi_columns(settings: &mut Settings, installed: &[String]) -> bool {
+    if settings.kimi_columns_split {
+        return false;
+    }
+    settings.kimi_columns_split = true;
+    let has = |id: &str| installed.iter().any(|x| x == id);
+    if !has("kimi-desktop") {
+        return true;
+    }
+    // 桌面版那一列接过原来那一列的规则；Kimi Code 也装着时它自己那一列照旧留着
+    let keep_code = has("kimi-cli");
+    for rule in &mut settings.auto_links {
+        let mut targets: Vec<String> = Vec::new();
+        for id in std::mem::take(&mut rule.targets) {
+            let ids: Vec<String> = if id != "kimi-cli" {
+                vec![id]
+            } else if keep_code {
+                vec!["kimi-cli".into(), "kimi-desktop".into()]
+            } else {
+                vec!["kimi-desktop".into()]
+            };
+            for id in ids {
+                if !targets.contains(&id) {
+                    targets.push(id);
+                }
+            }
+        }
+        rule.targets = targets;
+        for map in [&mut rule.target_excluded, &mut rule.target_baselines] {
+            let names = if keep_code {
+                map.get("kimi-cli").cloned()
+            } else {
+                map.remove("kimi-cli")
+            };
+            if let Some(names) = names {
+                map.entry("kimi-desktop".to_string())
+                    .or_default()
+                    .extend(names);
+            }
+        }
+    }
+    true
+}
 
 /// 显示中的品牌数：已安装且不在不显示名单里
 fn shown_count(installed: &[String], settings: &Settings) -> usize {
@@ -884,15 +1003,21 @@ fn shown_count(installed: &[String], settings: &Settings) -> usize {
 /// 旧版按产品 id 记的名单不迁移：认不出的 id 当没装，清出去。
 /// - 新装的（不在 `known_installed` 里、也不在不显示名单里）：显示不满 `MAX_SHOWN` 个时照常出现，
 ///   已满就记进不显示名单——不挤掉用户已经在看的
-/// - 新用户与升级上来的老数据 `known_installed` 为空，已安装的全算新装，于是按表先后留前 4 个
-/// - 兜底：仍超出（比如文件被手改过）就按表先后留前 4 个
+/// - 新用户与升级上来的老数据 `known_installed` 为空，已安装的全算新装，于是按表先后留前 5 个
+/// - 兜底：仍超出（比如文件被手改过）就按表先后留前 5 个
 /// - 不显示名单只记已安装的：未安装的先清出去（勾选与否只对已安装的有意义），装回时按新装算
 ///
-/// 最后把 `known_installed` 换成这次的已安装集合：卸载了的从中移除，重装时再按新装算
+/// 最后把 `known_installed` 换成这次的已安装集合：卸载了的从中移除，重装时再按新装算。
+///
+/// 上限放大之后的第一次（`shown_limit` 比 [`MAX_SHOWN`] 小，#468 由 4 放到 5）补一次位：升级前显示的正好是
+/// 旧上限 [`PREVIOUS_MAX_SHOWN`] 个——说明是被旧上限挡住的——且这次新装的没占掉多出来的名额，就按表的先后把
+/// 已安装、在不显示名单里的第一个品牌补上，只补 1 个。升级前显示不到旧上限的，至少有一个是用户自己关掉的，不补。
+/// 只补这一次，之后完全照用户勾的
 pub fn reconcile_shown(installed: &[String], settings: &mut Settings) -> bool {
     let before = (
         settings.disabled_harnesses.clone(),
         settings.known_installed.clone(),
+        settings.shown_limit,
     );
     settings
         .disabled_harnesses
@@ -903,6 +1028,7 @@ pub fn reconcile_shown(installed: &[String], settings: &mut Settings) -> bool {
             settings.known_installed.contains(id) && !settings.disabled_harnesses.contains(id)
         })
         .count();
+    let shown_before = shown;
     for id in installed {
         if settings.known_installed.contains(id) || settings.disabled_harnesses.contains(id) {
             continue;
@@ -924,7 +1050,24 @@ pub fn reconcile_shown(installed: &[String], settings: &mut Settings) -> bool {
         }
     }
     settings.known_installed = installed.to_vec();
-    before.0 != settings.disabled_harnesses || before.1 != settings.known_installed
+    if settings.shown_limit < MAX_SHOWN {
+        if shown_before == PREVIOUS_MAX_SHOWN && shown_count(installed, settings) < MAX_SHOWN {
+            if let Some(id) = installed
+                .iter()
+                .find(|id| settings.disabled_harnesses.contains(id))
+                .cloned()
+            {
+                settings.disabled_harnesses.retain(|x| *x != id);
+            }
+        }
+        settings.shown_limit = MAX_SHOWN;
+    }
+    before
+        != (
+            settings.disabled_harnesses.clone(),
+            settings.known_installed.clone(),
+            settings.shown_limit,
+        )
 }
 
 /// 已显示满 `MAX_SHOWN` 个时再勾一个已安装的
@@ -1082,41 +1225,142 @@ pub fn has_project_skill_dir(project: &Path, harnesses: &[Harness]) -> bool {
             .any(|d| project.join(d).is_dir())
 }
 
-/// 自动检测的项目：Claude Code 与 Codex 记录的项目合并（spec 2026-10-05-skill-mcp-batch2「项目来源」），
-/// 其中是绝对路径、仍存在、不是主目录 / 根目录 / 主目录下的隐藏目录、且含 skill 目录（去噪）的那些，
-/// 按 `real_path` 去重（留先读到的写法，Claude Code 在前）后排序。
+/// 项目里是否有任一 agent 的项目级 MCP 配置文件（位置取 MCP agent 表，`mcp::project_config_files`）。
+/// 判断文件是否存在，跟随软链
+pub fn has_project_mcp_config(project: &Path) -> bool {
+    crate::mcp::project_config_files().any(|rel| project.join(rel).is_file())
+}
+
+/// 自动检测时排除的临时目录。主目录本身就在其中时（隔离测试主目录、测试的临时树）不算：
+/// 那里的「电脑」整个都在临时目录里
+const TEMP_ROOTS: [&str; 4] = [
+    "/tmp",
+    "/private/tmp",
+    "/var/folders",
+    "/private/var/folders",
+];
+
+/// 是不是临时目录里的文件夹（主目录也在那个临时目录里时不算）
+fn in_temp_dir(home: &Path, path: &Path) -> bool {
+    TEMP_ROOTS
+        .iter()
+        .map(Path::new)
+        .any(|root| path.starts_with(root) && !home.starts_with(root))
+}
+
+/// 主目录之下、路径里有以 `.` 开头的一段：`~/.claude`、`<项目>/.claude/worktrees/…` 是工具的文件夹，不是项目
+fn under_dot_dir(home: &Path, path: &Path) -> bool {
+    path.strip_prefix(home).is_ok_and(|rest| {
+        rest.components().any(|c| {
+            matches!(c, Component::Normal(name) if name.to_str().is_some_and(|n| n.starts_with('.')))
+        })
+    })
+}
+
+/// Claude Code、Codex 记录过的一个项目算哪一档
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Detected {
+    /// 自动勾上：有 skill 文件夹、项目级 MCP 配置，或是 git 仓库根目录
+    Auto,
+    /// 没勾的待选：列在「不显示的 N 个」里，不进筛选行
+    Pending,
+    /// 不列：worktree、工具的隐藏文件夹、临时目录等
+    Excluded,
+}
+
+/// 按 #632 的条件给一个记录过的项目分档。`home` 与 `real` 都是真实路径；`p` 是记录的写法
+fn classify(home: &Path, p: &Path, real: &Path, harnesses: &[Harness]) -> Detected {
+    if real == home || real.parent().is_none() {
+        return Detected::Excluded;
+    }
+    // 记录的写法和解析后的真实路径都要过这几关：`~/.tool` 可能是指向别处的软链
+    if [p, real]
+        .iter()
+        .any(|x| under_dot_dir(home, x) || in_temp_dir(home, x))
+    {
+        return Detected::Excluded;
+    }
+    let git = entry_kind(&real.join(".git"));
+    if git == EntryKind::File {
+        // `.git` 是文件：git worktree（子模块也是）
+        return Detected::Excluded;
+    }
+    if git == EntryKind::Dir || has_project_skill_dir(p, harnesses) || has_project_mcp_config(p) {
+        Detected::Auto
+    } else {
+        Detected::Pending
+    }
+}
+
+/// 自动检测的结果：两组都按 `real_path` 去重（留先读到的写法，Claude Code 在前）后按路径排序
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DetectedProjects {
+    /// 默认勾上的
+    pub auto: Vec<PathBuf>,
+    /// 没勾的待选
+    pub pending: Vec<PathBuf>,
+}
+
+/// 自动检测：Claude Code 与 Codex 记录的项目合并（spec 2026-10-05-skill-mcp-batch2「项目来源」），
+/// 是绝对路径、仍存在的，按 [`classify`] 分成自动勾上的与没勾的待选（#632，取代原来的「含 skill 目录」去噪）。
 /// 手动选的项目（`projects.json`）不在这里并入，见 `projects`
-pub fn project_candidates(env: &Env, harnesses: &[Harness]) -> Vec<PathBuf> {
+pub fn detect_projects(env: &Env, harnesses: &[Harness]) -> DetectedProjects {
     let home = real_path(&env.home).unwrap_or_else(|| env.home.clone());
     let mut seen = BTreeSet::new();
-    let mut found: Vec<PathBuf> = claude_recorded_projects(&env.home)
+    let mut found = DetectedProjects::default();
+    let recorded = claude_recorded_projects(&env.home)
         .into_iter()
         .chain(codex_recorded_projects(env))
         // 判断目标目录是否存在，要跟随软链
-        .filter(|p| p.is_absolute() && p.is_dir())
-        // 记录的写法和解析后的真实路径都要过隐藏目录这关：`~/.tool` 可能是指向别处的软链
-        .filter(|p| !is_hidden_home_dir(&env.home, p))
-        .filter(|p| {
-            real_path(p).is_some_and(|real| {
-                real != home
-                    && real.parent().is_some()
-                    && !is_hidden_home_dir(&home, &real)
-                    && seen.insert(real)
-            })
-        })
-        .filter(|p| has_project_skill_dir(p, harnesses))
-        .collect();
-    found.sort();
+        .filter(|p| p.is_absolute() && p.is_dir());
+    for p in recorded {
+        // 记录的写法先按记录里的主目录写法比一次（主目录本身可能是软链）
+        if under_dot_dir(&env.home, &p) {
+            continue;
+        }
+        let Some(real) = real_path(&p) else {
+            continue;
+        };
+        if seen.contains(&real) {
+            continue;
+        }
+        match classify(&home, &p, &real, harnesses) {
+            Detected::Auto => found.auto.push(p),
+            Detected::Pending => found.pending.push(p),
+            Detected::Excluded => continue,
+        }
+        seen.insert(real);
+    }
+    found.auto.sort();
+    found.pending.sort();
     found
 }
 
-/// 全部项目：自动检测的（`project_candidates`）加手动选的（`projects.json`）。手动选的**不受「含 skill 目录」去噪**
+/// 自动勾上的项目（[`detect_projects`] 的 `auto`）
+pub fn project_candidates(env: &Env, harnesses: &[Harness]) -> Vec<PathBuf> {
+    detect_projects(env, harnesses).auto
+}
+
+/// 默认勾上的项目：自动勾上的（`project_candidates`）加手动选的（`projects.json`）。手动选的**不受自动检测的条件管**
 /// ——空文件夹也是一格，好从零开始装——但仍要是绝对路径、此刻存在、不是主目录或根目录；不存在了就不列。
 /// 按 `real_path` 去重：自动检测到的写法在前，手动的按加入先后；结果按路径排序。
-/// 设置「生效范围」列的就是这一份；扫描与筛选行只用其中勾着的（`shown_projects`）
+/// 设置「生效范围」列的是这一份加上没勾的待选（`pending_projects`）；扫描与筛选行只用这一份里勾着的（`shown_projects`）
 pub fn projects(env: &Env, harnesses: &[Harness], manual: &[PathBuf]) -> Vec<PathBuf> {
+    projects_from(env, project_candidates(env, harnesses), manual)
+}
+
+/// 没勾的待选（[`detect_projects`] 的 `pending`），去掉手动选过的（按 `real_path` 认）：它们勾上过，默认勾着
+pub fn pending_projects(env: &Env, harnesses: &[Harness], manual: &[PathBuf]) -> Vec<PathBuf> {
+    let manual: Vec<PathBuf> = manual.iter().filter_map(|m| real_path(m)).collect();
+    detect_projects(env, harnesses)
+        .pending
+        .into_iter()
+        .filter(|p| real_path(p).is_none_or(|real| !manual.contains(&real)))
+        .collect()
+}
+
+fn projects_from(env: &Env, auto: Vec<PathBuf>, manual: &[PathBuf]) -> Vec<PathBuf> {
     let home = real_path(&env.home).unwrap_or_else(|| env.home.clone());
-    let auto = project_candidates(env, harnesses);
     let mut seen: BTreeSet<PathBuf> = auto.iter().filter_map(|p| real_path(p)).collect();
     let mut found = auto;
     for p in manual {
@@ -1161,17 +1405,29 @@ pub struct ProjectScope {
     pub shown: bool,
 }
 
-/// 「生效范围」一节的全部项目格，先后同 `projects`
-pub fn project_scopes(projects: Vec<PathBuf>, hidden: &[PathBuf]) -> Vec<ProjectScope> {
+/// 「生效范围」一节的全部项目格：默认勾上的（`projects`）与没勾的待选（`pending_projects`）合在一起按路径排序。
+/// 待选的一直没勾；默认勾上的进了 `hidden` 才没勾
+pub fn project_scopes(
+    projects: Vec<PathBuf>,
+    pending: Vec<PathBuf>,
+    hidden: &[PathBuf],
+) -> Vec<ProjectScope> {
     let is_hidden = hidden_test(hidden);
-    projects
+    let mut cells: Vec<ProjectScope> = projects
         .into_iter()
         .map(|path| ProjectScope {
             name: dir_name(&path),
             shown: !is_hidden(&path),
             path,
         })
-        .collect()
+        .chain(pending.into_iter().map(|path| ProjectScope {
+            name: dir_name(&path),
+            shown: false,
+            path,
+        }))
+        .collect();
+    cells.sort_by(|a, b| a.path.cmp(&b.path));
+    cells
 }
 
 /// 两个写法是否同一处：规范化后相同，或都存在且解析到同一个真实路径
@@ -1194,6 +1450,66 @@ pub fn set_project_shown(settings: &mut Settings, path: &Path, shown: bool) -> b
         hidden.push(real_path(path).unwrap_or_else(|| normalize(path)));
         true
     }
+}
+
+/// 「生效范围」里点一格之后要写回哪些：`manual` 是这一下记成手动选的那个写法（要写 `projects.json`、记加入时间），
+/// `settings` 是 `hidden_projects` 有没有变
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Toggled {
+    pub manual: Option<PathBuf>,
+    pub settings: bool,
+}
+
+/// 设置「生效范围」里勾上 / 取消勾一格（#632）。没勾的待选（`pending_projects`）勾上时记成手动选的
+/// （同 `+ 项目`：记进 `manual`，清掉取消勾的记录）——之后它就默认勾着，不再看自动检测的条件；其余照 [`set_project_shown`]
+pub fn toggle_project(
+    env: &Env,
+    harnesses: &[Harness],
+    manual: &mut Vec<PathBuf>,
+    settings: &mut Settings,
+    path: &Path,
+    shown: bool,
+) -> Toggled {
+    let pending = shown
+        && pending_projects(env, harnesses, manual)
+            .iter()
+            .any(|p| same_place(p, path));
+    let before = settings.hidden_projects.clone();
+    let added = if pending {
+        add_manual_project(env, manual, settings, path).ok()
+    } else {
+        None
+    };
+    if added.is_none() {
+        set_project_shown(settings, path, shown);
+    }
+    Toggled {
+        manual: added,
+        settings: settings.hidden_projects != before,
+    }
+}
+
+/// #632 放宽自动检测后的一次性基线：升级后第一次扫描时，新条件下自动勾上、旧条件（含 skill 目录）下不出现的项目
+/// 先记进 `hidden_projects`（折进「不显示的 N 个」），免得一升级筛选行冒出一排；从那以后新出现的才自动勾上。
+/// 手动选过的不动。新装的（`Settings::default()`）标记本来就是做过。返回是否改动过（标记也算）
+pub fn baseline_widened_detection(
+    env: &Env,
+    harnesses: &[Harness],
+    manual: &[PathBuf],
+    settings: &mut Settings,
+) -> bool {
+    if settings.project_detection_widened {
+        return false;
+    }
+    settings.project_detection_widened = true;
+    let manual: Vec<PathBuf> = manual.iter().filter_map(|m| real_path(m)).collect();
+    for p in project_candidates(env, harnesses) {
+        let picked = real_path(&p).is_some_and(|real| manual.contains(&real));
+        if !picked && !has_project_skill_dir(&p, harnesses) {
+            set_project_shown(settings, &p, false);
+        }
+    }
+    true
 }
 
 /// 手动选的文件夹当不了项目的原因（给用户看的一句）
@@ -1241,15 +1557,18 @@ pub fn add_manual_project(
     Ok(path)
 }
 
-/// 主目录下的隐藏目录（如 ~/.claude、~/.agents）是工具配置，不是项目
-fn is_hidden_home_dir(home: &Path, path: &Path) -> bool {
-    path.file_name()
-        .and_then(|n| n.to_str())
-        .is_some_and(|n| n.starts_with('.') && path == home.join(n))
+/// 项目列表（[`projects`]）里指向 `added` 这一处的那个写法：同一个文件夹先前已按另一种写法（软链）被检测到时，
+/// 列表与域 key 用的是那个写法（#665「更多」浮层加好后据它切过去）；列表里没有就是 `added` 本身
+pub fn listed_as(projects: &[PathBuf], added: &Path) -> PathBuf {
+    projects
+        .iter()
+        .find(|p| same_place(p, added))
+        .cloned()
+        .unwrap_or_else(|| added.to_path_buf())
 }
 
 /// ~/.claude.json 的 projects 键。格式非公开约定，任何解析失败都视为空
-fn claude_recorded_projects(home: &Path) -> Vec<PathBuf> {
+pub(crate) fn claude_recorded_projects(home: &Path) -> Vec<PathBuf> {
     let Ok(text) = std::fs::read_to_string(home.join(".claude.json")) else {
         return Vec::new();
     };
@@ -1352,7 +1671,7 @@ mod tests {
     fn table_loads_and_claude_config_dir_overrides() {
         let e = env(Path::new("/home/u"), &[]);
         let all = all_harnesses(&e);
-        // 公开表的条数；内部版还会多出增量表里的条目
+        // 表的条数
         assert!(all.len() >= 40);
         let claude = all.iter().find(|h| h.id == "claude-code").unwrap();
         assert_eq!(
@@ -1376,23 +1695,6 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "weiboap")]
-    #[test]
-    fn weiboap_entry_resolves_on_macos() {
-        let e = env(Path::new("/home/u"), &[]);
-        let h = all_harnesses(&e)
-            .into_iter()
-            .find(|h| h.id == "weiboap")
-            .expect("harness 表里应有 weiboap");
-        assert_eq!(
-            h.global_dir,
-            Some(Path::new("/home/u").join(
-                "Library/Application Support/WeiboAP/claude-code-plugins-custom/skills/custom"
-            ))
-        );
-        assert_eq!(h.project_dir, None);
-    }
-
     fn ids(list: &[&str]) -> Vec<String> {
         list.iter().map(|s| s.to_string()).collect()
     }
@@ -1406,7 +1708,7 @@ mod tests {
     }
 
     #[test]
-    fn new_user_shows_first_four_installed_in_table_order() {
+    fn new_user_shows_first_five_installed_in_table_order() {
         let installed = ids(&[
             "claude-code",
             "codex",
@@ -1414,22 +1716,23 @@ mod tests {
             "cline",
             "gemini-cli",
             "amp",
+            "goose",
         ]);
         let mut settings = Settings::default();
         assert!(reconcile_shown(&installed, &mut settings));
         assert_eq!(
             shown(&installed, &settings),
-            ids(&["claude-code", "codex", "cursor", "cline"])
+            ids(&["claude-code", "codex", "cursor", "cline", "gemini-cli"])
         );
-        assert_eq!(settings.disabled_harnesses, ids(&["gemini-cli", "amp"]));
+        assert_eq!(settings.disabled_harnesses, ids(&["amp", "goose"]));
         assert_eq!(settings.known_installed, installed);
         // 再整理一次不动
         assert!(!reconcile_shown(&installed, &mut settings));
     }
 
     #[test]
-    fn old_data_over_four_keeps_first_four_and_hides_the_rest() {
-        // 升级上来：没有 known_installed，已显示 6 个，其中 codex 早被用户关掉
+    fn old_data_over_five_keeps_first_five_and_hides_the_rest() {
+        // 升级上来：没有 known_installed，已显示 7 个，其中 codex 早被用户关掉
         let installed = ids(&[
             "claude-code",
             "codex",
@@ -1438,6 +1741,7 @@ mod tests {
             "gemini-cli",
             "github-copilot",
             "amp",
+            "goose",
         ]);
         let mut settings = Settings {
             disabled_harnesses: ids(&["codex"]),
@@ -1446,59 +1750,70 @@ mod tests {
         assert!(reconcile_shown(&installed, &mut settings));
         assert_eq!(
             shown(&installed, &settings),
-            ids(&["claude-code", "cursor", "cline", "gemini-cli"])
+            ids(&[
+                "claude-code",
+                "cursor",
+                "cline",
+                "gemini-cli",
+                "github-copilot"
+            ])
         );
-        assert_eq!(
-            settings.disabled_harnesses,
-            ids(&["codex", "github-copilot", "amp"])
-        );
+        assert_eq!(settings.disabled_harnesses, ids(&["codex", "amp", "goose"]));
     }
 
     #[test]
-    fn old_data_within_four_is_left_alone() {
-        let installed = ids(&["claude-code", "codex", "cursor", "cline"]);
+    fn old_data_within_five_is_left_alone() {
+        let installed = ids(&["claude-code", "codex", "cursor", "cline", "amp"]);
         let mut settings = Settings {
             disabled_harnesses: ids(&["cline"]),
+            shown_limit: MAX_SHOWN,
             ..Default::default()
         };
         reconcile_shown(&installed, &mut settings);
         assert_eq!(
             shown(&installed, &settings),
-            ids(&["claude-code", "codex", "cursor"])
+            ids(&["claude-code", "codex", "cursor", "amp"])
         );
         assert_eq!(settings.disabled_harnesses, ids(&["cline"]));
     }
 
     #[test]
-    fn newly_installed_appears_only_while_under_four() {
+    fn newly_installed_appears_only_while_under_five() {
         let mut settings = Settings::default();
-        let three = ids(&["claude-code", "codex", "cline"]);
-        reconcile_shown(&three, &mut settings);
-        // 不满 4 个：新装的 cursor 自动出现
-        let four = ids(&["claude-code", "codex", "cursor", "cline"]);
-        assert!(reconcile_shown(&four, &mut settings));
-        assert_eq!(shown(&four, &settings), four);
-        // 已满：新装的 amp 排在表的前面也不挤掉已显示的，记进不显示名单
-        let five = ids(&["claude-code", "codex", "cursor", "amp", "cline"]);
+        let four = ids(&["claude-code", "codex", "cline", "goose"]);
+        reconcile_shown(&four, &mut settings);
+        // 不满 5 个：新装的 cursor 自动出现
+        let five = ids(&["claude-code", "codex", "cursor", "cline", "goose"]);
         assert!(reconcile_shown(&five, &mut settings));
-        assert_eq!(shown(&five, &settings), four);
+        assert_eq!(shown(&five, &settings), five);
+        // 已满：新装的 amp 排在表的前面也不挤掉已显示的，记进不显示名单
+        let six = ids(&["claude-code", "codex", "cursor", "amp", "cline", "goose"]);
+        assert!(reconcile_shown(&six, &mut settings));
+        assert_eq!(shown(&six, &settings), five);
         assert_eq!(settings.disabled_harnesses, ids(&["amp"]));
     }
 
     #[test]
     fn uninstalled_then_reinstalled_counts_as_new() {
         let mut settings = Settings::default();
-        let four = ids(&["claude-code", "codex", "cursor", "cline"]);
-        reconcile_shown(&four, &mut settings);
+        let five = ids(&["claude-code", "codex", "cursor", "cline", "goose"]);
+        reconcile_shown(&five, &mut settings);
         // 卸掉 cursor：不再算已知
-        let three = ids(&["claude-code", "codex", "cline"]);
-        reconcile_shown(&three, &mut settings);
-        assert_eq!(settings.known_installed, three);
-        // 这期间用户勾上了 gemini-cli，满 4 个
-        let with_gemini = ids(&["claude-code", "codex", "cline", "gemini-cli"]);
+        let four = ids(&["claude-code", "codex", "cline", "goose"]);
+        reconcile_shown(&four, &mut settings);
+        assert_eq!(settings.known_installed, four);
+        // 这期间用户勾上了 gemini-cli，满 5 个
+        let with_gemini = ids(&["claude-code", "codex", "cline", "gemini-cli", "goose"]);
         reconcile_shown(&with_gemini, &mut settings);
         // cursor 重装：已满，不自动出现
-        let all = ids(&["claude-code", "codex", "cursor", "cline", "gemini-cli"]);
+        let all = ids(&[
+            "claude-code",
+            "codex",
+            "cursor",
+            "cline",
+            "gemini-cli",
+            "goose",
+        ]);
         reconcile_shown(&all, &mut settings);
         assert_eq!(shown(&all, &settings), with_gemini);
     }
@@ -1507,15 +1822,274 @@ mod tests {
     /// （Orca 写的 hooks，#173 已修），判回未安装后要清出名单，不留「装上后也不显示」
     #[test]
     fn uninstalled_ids_are_cleared_from_the_hidden_list() {
-        let installed = ids(&["claude-code", "codex", "cursor", "cline", "amp"]);
+        let installed = ids(&["claude-code", "codex", "cursor", "cline", "goose", "amp"]);
         let mut settings = Settings::default();
         reconcile_shown(&installed, &mut settings);
         assert_eq!(settings.disabled_harnesses, ids(&["amp"]));
         // 误判纠正：amp 其实没装
-        let real = ids(&["claude-code", "codex", "cursor", "cline"]);
+        let real = ids(&["claude-code", "codex", "cursor", "cline", "goose"]);
         assert!(reconcile_shown(&real, &mut settings));
         assert!(settings.disabled_harnesses.is_empty());
         assert!(!reconcile_shown(&real, &mut settings));
+    }
+
+    /// #468 上限由 4 放到 5：升级前显示的正好是 4 个（被旧上限挡住），升级后第一次整理时按表的先后把不显示名单里
+    /// 第一个已安装的补上，只补 1 个；记下上限，之后用户再取消勾，照用户的
+    #[test]
+    fn raising_the_cap_fills_four_up_to_five_once() {
+        let installed = ids(&["claude-code", "codex", "cursor", "cline", "amp", "goose"]);
+        let mut settings = Settings {
+            disabled_harnesses: ids(&["goose", "cursor"]),
+            known_installed: installed.clone(),
+            ..Default::default()
+        };
+        assert_eq!(settings.shown_limit, 0);
+        assert!(reconcile_shown(&installed, &mut settings));
+        assert_eq!(
+            shown(&installed, &settings),
+            ids(&["claude-code", "codex", "cursor", "cline", "amp"])
+        );
+        assert_eq!(settings.disabled_harnesses, ids(&["goose"]));
+        assert_eq!(settings.shown_limit, MAX_SHOWN);
+        // 之后用户取消勾 amp：不再补
+        set_shown(&installed, &mut settings, "amp", false).unwrap();
+        assert!(!reconcile_shown(&installed, &mut settings));
+        assert_eq!(settings.disabled_harnesses, ids(&["goose", "amp"]));
+        // 这次又新装了一个、占了多出来的名额：不再补
+        let more = ids(&[
+            "claude-code",
+            "codex",
+            "cursor",
+            "cline",
+            "amp",
+            "goose",
+            "kiro-cli",
+        ]);
+        let mut taken = Settings {
+            disabled_harnesses: ids(&["goose", "cursor", "amp"]),
+            known_installed: installed.clone(),
+            ..Default::default()
+        };
+        reconcile_shown(&more, &mut taken);
+        assert_eq!(taken.disabled_harnesses, ids(&["goose", "cursor", "amp"]));
+    }
+
+    /// 升级前显示不到 4 个：至少有一个是用户自己关掉的，不补，只记下上限
+    #[test]
+    fn raising_the_cap_leaves_three_alone() {
+        let installed = ids(&["claude-code", "codex", "cursor", "cline", "amp"]);
+        let mut settings = Settings {
+            disabled_harnesses: ids(&["cursor", "amp"]),
+            known_installed: installed.clone(),
+            ..Default::default()
+        };
+        assert!(reconcile_shown(&installed, &mut settings));
+        assert_eq!(settings.disabled_harnesses, ids(&["cursor", "amp"]));
+        assert_eq!(settings.shown_limit, MAX_SHOWN);
+    }
+
+    /// #468 Trae CN 并进 Trae 品牌：两家原来各记一条。有一家原来显示着，合并后就显示；两家都不显示才不显示；
+    /// 只有一家装过时照那一家
+    #[test]
+    fn merged_brand_is_shown_if_either_product_was() {
+        let case = |known: &[&str], disabled: &[&str]| {
+            let mut settings = Settings {
+                known_installed: ids(known),
+                disabled_harnesses: ids(disabled),
+                ..Default::default()
+            };
+            assert!(migrate_merged_brands(&mut settings));
+            assert!(!migrate_merged_brands(&mut settings), "再迁一次不动");
+            (settings.known_installed, settings.disabled_harnesses)
+        };
+        // 国际版不显示、CN 显示：显示
+        assert_eq!(
+            case(&["codex", "trae", "trae-cn"], &["trae"]),
+            (ids(&["codex", "trae"]), vec![])
+        );
+        // CN 不显示、国际版显示：显示
+        assert_eq!(
+            case(&["trae", "trae-cn", "goose"], &["trae-cn", "goose"]),
+            (ids(&["trae", "goose"]), ids(&["goose"]))
+        );
+        // 两家都不显示：不显示
+        assert_eq!(
+            case(&["trae", "trae-cn"], &["trae", "trae-cn"]),
+            (ids(&["trae"]), ids(&["trae"]))
+        );
+        // 只装过 CN、它不显示：不显示（国际版不在任何名单里）
+        assert_eq!(
+            case(&["trae-cn"], &["trae-cn"]),
+            (ids(&["trae"]), ids(&["trae"]))
+        );
+        // 只装过 CN、它显示着：显示
+        assert_eq!(
+            case(&["codex", "trae-cn"], &[]),
+            (ids(&["codex", "trae"]), vec![])
+        );
+        // 旧文件没有已安装名单：两家都在不显示名单里才不显示
+        assert_eq!(case(&[], &["trae-cn"]), (vec![], vec![]));
+        assert_eq!(case(&[], &["trae", "trae-cn"]), (vec![], ids(&["trae"])));
+        // 没有 CN 的老数据不动
+        let mut untouched = Settings {
+            known_installed: ids(&["trae"]),
+            disabled_harnesses: ids(&["trae"]),
+            ..Default::default()
+        };
+        assert!(!migrate_merged_brands(&mut untouched));
+        assert_eq!(untouched.disabled_harnesses, ids(&["trae"]));
+    }
+
+    /// #487：自动加到规则里的 `kimi-cli`（原来两个产品合成的那一列）：只装了桌面版迁成 `kimi-desktop`，两个都装了
+    /// 拆成两个目标，只装了 Kimi Code 不动；连同排除名单与 baseline；项目里的 `…::kimi-cli` 不动；只做一次
+    #[test]
+    fn auto_link_rules_follow_kimi_desktop_when_only_it_is_installed() {
+        use crate::models::AutoLink;
+        let names = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<BTreeSet<_>>();
+        let p = "project:/u/app";
+        let fresh = || Settings {
+            auto_links: vec![AutoLink {
+                source: PathBuf::from("/u/.claude/skills"),
+                targets: vec!["kimi-cli".into(), format!("{p}::kimi-cli"), "codex".into()],
+                target_excluded: [("kimi-cli".to_string(), names(&["a"]))]
+                    .into_iter()
+                    .collect(),
+                baseline: Some(names(&["x"])),
+                target_baselines: [("kimi-cli".to_string(), names(&["y"]))]
+                    .into_iter()
+                    .collect(),
+                last_auto: Default::default(),
+                off: BTreeSet::new(),
+            }],
+            ..Default::default()
+        };
+        let only_desktop = s(&["claude-code", "kimi-desktop"]);
+        let mut settings = fresh();
+        assert!(migrate_kimi_columns(&mut settings, &only_desktop));
+        let rule = &settings.auto_links[0];
+        assert_eq!(
+            rule.targets,
+            vec![
+                "kimi-desktop".to_string(),
+                format!("{p}::kimi-cli"),
+                "codex".to_string()
+            ]
+        );
+        assert_eq!(
+            rule.target_excluded,
+            [("kimi-desktop".to_string(), names(&["a"]))]
+                .into_iter()
+                .collect()
+        );
+        assert_eq!(
+            rule.target_baselines,
+            [("kimi-desktop".to_string(), names(&["y"]))]
+                .into_iter()
+                .collect()
+        );
+        // 只做一次：之后 Kimi Code 那一列的规则不会再被搬走
+        settings.auto_links[0].targets.push("kimi-cli".into());
+        assert!(!migrate_kimi_columns(&mut settings, &only_desktop));
+        assert!(settings.auto_links[0]
+            .targets
+            .contains(&"kimi-cli".to_string()));
+        // 两个都装了：拆成两个目标，排除名单与 baseline 各一份
+        let mut both = fresh();
+        assert!(migrate_kimi_columns(
+            &mut both,
+            &s(&["kimi-cli", "kimi-desktop"])
+        ));
+        let rule = &both.auto_links[0];
+        assert_eq!(
+            rule.targets,
+            vec![
+                "kimi-cli".to_string(),
+                "kimi-desktop".to_string(),
+                format!("{p}::kimi-cli"),
+                "codex".to_string()
+            ]
+        );
+        assert_eq!(
+            rule.target_excluded,
+            [
+                ("kimi-cli".to_string(), names(&["a"])),
+                ("kimi-desktop".to_string(), names(&["a"]))
+            ]
+            .into_iter()
+            .collect()
+        );
+        assert_eq!(
+            rule.target_baselines.get("kimi-desktop"),
+            Some(&names(&["y"]))
+        );
+        assert!(both.kimi_columns_split);
+        // 只装了 Kimi Code：`kimi-cli` 就是它那一列，不动（照样记下做过了）
+        let mut code = fresh();
+        assert!(migrate_kimi_columns(&mut code, &s(&["kimi-cli"])));
+        assert_eq!(code.auto_links, fresh().auto_links);
+        assert!(code.kimi_columns_split);
+    }
+
+    /// #494 项目里 Trae、Trae CN 只有一列 `::trae`：自动同步规则里记的 `::trae:shared`（#468 之后）与 `::trae-cn`
+    /// （#468 之前）、排除名单与各目标的 baseline 迁到它，不留孤儿；用户级的两列与别的 agent 不动；只做一次
+    #[test]
+    fn auto_link_targets_of_the_trae_project_columns_move_to_the_single_one() {
+        use crate::models::AutoLink;
+        let names = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<BTreeSet<_>>();
+        let p = "project:/u/app";
+        let mut settings = Settings {
+            auto_links: vec![AutoLink {
+                source: PathBuf::from("/u/.agents/skills"),
+                targets: vec![
+                    "trae".into(),
+                    "trae-cn".into(),
+                    format!("{p}::trae:shared"),
+                    format!("{p}::trae-cn"),
+                    format!("{p}::codex"),
+                ],
+                target_excluded: [
+                    (format!("{p}::trae:shared"), names(&["a"])),
+                    (format!("{p}::trae-cn"), names(&["b"])),
+                ]
+                .into_iter()
+                .collect(),
+                baseline: Some(names(&["x"])),
+                target_baselines: [(format!("{p}::trae-cn"), names(&["y"]))]
+                    .into_iter()
+                    .collect(),
+                last_auto: Default::default(),
+                off: BTreeSet::new(),
+            }],
+            ..Default::default()
+        };
+        // 合品牌那一步不再碰规则里的目标 id
+        let before = settings.auto_links.clone();
+        migrate_merged_brands(&mut settings);
+        assert_eq!(settings.auto_links, before);
+        assert!(migrate_trae_columns(&mut settings));
+        assert!(settings.trae_columns_merged);
+        let rule = &settings.auto_links[0];
+        let one = format!("{p}::trae");
+        assert_eq!(
+            rule.targets,
+            vec![
+                "trae".to_string(),
+                "trae-cn".to_string(),
+                one.clone(),
+                format!("{p}::codex")
+            ]
+        );
+        assert_eq!(
+            rule.target_excluded,
+            [(one.clone(), names(&["a", "b"]))].into_iter().collect()
+        );
+        assert_eq!(
+            rule.target_baselines,
+            [(one, names(&["y"]))].into_iter().collect()
+        );
+        let after = settings.clone();
+        assert!(!migrate_trae_columns(&mut settings), "再迁一次不动");
+        assert_eq!(settings.auto_links, after.auto_links);
     }
 
     #[test]
@@ -1529,8 +2103,8 @@ mod tests {
     }
 
     #[test]
-    fn hand_edited_known_list_over_four_is_trimmed_in_table_order() {
-        let installed = ids(&["claude-code", "codex", "cursor", "cline", "amp"]);
+    fn hand_edited_known_list_over_five_is_trimmed_in_table_order() {
+        let installed = ids(&["claude-code", "codex", "cursor", "cline", "goose", "amp"]);
         let mut settings = Settings {
             known_installed: installed.clone(),
             ..Default::default()
@@ -1541,8 +2115,8 @@ mod tests {
     }
 
     #[test]
-    fn set_shown_refuses_a_fifth_and_allows_after_unchecking_one() {
-        let installed = ids(&["claude-code", "codex", "cursor", "cline", "amp"]);
+    fn set_shown_refuses_a_sixth_and_allows_after_unchecking_one() {
+        let installed = ids(&["claude-code", "codex", "cursor", "cline", "goose", "amp"]);
         let mut settings = Settings::default();
         reconcile_shown(&installed, &mut settings);
         let before = settings.clone();
@@ -1550,7 +2124,7 @@ mod tests {
         assert_eq!(refused, Err(ShownLimitReached));
         assert_eq!(
             refused.unwrap_err().to_string(),
-            "最多显示 4 个，先取消一个"
+            "最多显示 5 个，先取消一个"
         );
         assert_eq!(settings, before);
         // 勾一个已显示的：不算加一个
@@ -1561,13 +2135,13 @@ mod tests {
         set_shown(&installed, &mut settings, "amp", true).unwrap();
         assert_eq!(
             shown(&installed, &settings),
-            ids(&["claude-code", "cursor", "cline", "amp"])
+            ids(&["claude-code", "cursor", "cline", "goose", "amp"])
         );
     }
 
     /// 取消勾选后卸载、再装回：名单里已经没有它，按新装算——显示不满上限就出现
     #[test]
-    fn hidden_then_uninstalled_then_reinstalled_appears_while_under_four() {
+    fn hidden_then_uninstalled_then_reinstalled_appears_while_under_five() {
         let installed = ids(&["claude-code", "codex", "cursor"]);
         let mut settings = Settings::default();
         reconcile_shown(&installed, &mut settings);
@@ -1606,7 +2180,7 @@ mod tests {
     }
 
     /// #251：名单与名额按品牌算——Claude Code、Claude Desktop、Kimi Code、Kimi 桌面版都装了也只占两个名额；
-    /// 新装的品牌在已满 4 个时不挤掉已勾的
+    /// 新装的品牌在已满 5 个时不挤掉已勾的
     #[cfg(target_os = "macos")]
     #[test]
     fn shown_list_counts_brands_not_products() {
@@ -1614,7 +2188,14 @@ mod tests {
         let home = t.root();
         install(
             &t,
-            &[".claude", DESKTOP_DIR, ".codex", ".kimi-code", ".cursor"],
+            &[
+                ".claude",
+                DESKTOP_DIR,
+                ".codex",
+                ".kimi-code",
+                ".cursor",
+                ".gemini",
+            ],
         );
         let e = Env {
             apps: vec![t.dir("Applications")],
@@ -1622,16 +2203,26 @@ mod tests {
         };
         put_app(&t, "Kimi.app", "com.moonshot.kimichat");
         let brands = installed_brands(&e);
-        assert_eq!(brands, s(&["claude", "codex", "cursor", "kimi"]));
+        assert_eq!(
+            brands,
+            s(&["claude", "codex", "cursor", "gemini-cli", "kimi"])
+        );
         let mut settings = Settings::default();
         reconcile_shown(&brands, &mut settings);
         assert!(settings.disabled_harnesses.is_empty());
-        // 4 个品牌、6 个产品，SKILLS 页的列来自其中有 skill 目录的 5 个
+        // 5 个品牌、7 个产品，SKILLS 页的列来自其中有 skill 目录的 6 个
         assert_eq!(
             id_list(enabled(installed(&e), &settings)),
-            s(&["claude-code", "codex", "cursor", "kimi-cli", "kimi-desktop"])
+            s(&[
+                "claude-code",
+                "codex",
+                "cursor",
+                "gemini-cli",
+                "kimi-cli",
+                "kimi-desktop"
+            ])
         );
-        // 新装 WorkBuddy：已满 4 个，不自动出现
+        // 新装 WorkBuddy：已满 5 个，不自动出现
         put_app(&t, "WorkBuddy.app", "com.workbuddy.workbuddy");
         let brands = installed_brands(&e);
         reconcile_shown(&brands, &mut settings);
@@ -1644,7 +2235,7 @@ mod tests {
         set_shown(&brands, &mut settings, "workbuddy", true).unwrap();
         assert_eq!(
             id_list(enabled(installed(&e), &settings)),
-            s(&["claude-code", "codex", "cursor", "workbuddy"])
+            s(&["claude-code", "codex", "cursor", "gemini-cli", "workbuddy"])
         );
     }
 
@@ -1736,11 +2327,13 @@ mod tests {
         let e = env(&home, &[]);
         assert_eq!(installed_ids(&e), Vec::<String>::new());
 
-        // 真装过的：TOML 里除了 hooks 还有自己的设置；空配置旁边没有备份；备份里有 agent 自己的设置
+        // 真装过的：TOML 里除了 hooks 还有自己的设置；空配置旁边没有备份；备份里有 agent 自己的设置。
+        // 老 Kimi CLI 的 `~/.kimi` 不再认（#487），只看 `~/.kimi-code`
         write(
-            ".kimi/config.toml",
+            ".kimi-code/config.toml",
             &format!("default_model = \"k2\"\n{hooks}"),
         );
+        write(".kimi/config.toml", "default_model = \"k2\"\n");
         write(".kiro/settings/cli.json", "{}");
         write(".qwen/settings.json", "");
         write(".continue/config.json", "{}");
@@ -1766,13 +2359,16 @@ mod tests {
         assert_eq!(ag.global_dir, Some(home.join(".gemini/config/skills")));
         assert_eq!(ag.project_dir.as_deref(), Some(".agents/skills"));
         assert!(ag.universal);
-        // Zencoder 文档与 Kimi Code CLI 2.x 都读 ~/.agents/skills，和 Cline 一样直接读通用仓库
-        for id in ["zencoder", "kimi-cli"] {
-            let h = get(id);
-            assert_eq!(h.global_dir, Some(home.join(".agents/skills")), "{id}");
-            assert_eq!(h.project_dir.as_deref(), Some(".agents/skills"), "{id}");
-            assert!(h.universal, "{id}");
-        }
+        // Zencoder 文档：读 ~/.agents/skills，直接读通用仓库
+        let zen = get("zencoder");
+        assert_eq!(zen.global_dir, Some(home.join(".agents/skills")));
+        assert_eq!(zen.project_dir.as_deref(), Some(".agents/skills"));
+        assert!(zen.universal);
+        // Kimi Code（#487，kimi.com 官方文档）：自己的是 $KIMI_CODE_HOME/skills（默认 ~/.kimi-code/skills），也读通用仓库
+        let kimi = get("kimi-cli");
+        assert_eq!(kimi.global_dir, Some(home.join(".kimi-code/skills")));
+        assert_eq!(kimi.project_dir.as_deref(), Some(".kimi-code/skills"));
+        assert!(kimi.universal);
         // Mux 改名 Xum：项目元数据以 .xum 为准，.mux 只是读的兜底
         assert_eq!(get("mux").project_dir.as_deref(), Some(".xum/skills"));
         let rooted = all_harnesses(&env(home, &[("XUM_ROOT", "/x"), ("MUX_ROOT", "/m")]));
@@ -1806,15 +2402,17 @@ mod tests {
         );
     }
 
-    /// 探测目录任一个像装过就算：Kimi Code CLI 新装只有 ~/.kimi-code，老 Python 版只有 ~/.kimi
+    /// 探测目录任一个像装过就算：Kimi Code CLI 是 ~/.kimi-code（或 KIMI_CODE_HOME）；老 Python 版的 ~/.kimi
+    /// 不再支持（#487 拍板：它读的 skill 文件夹不同，一列说不清两种）
     #[test]
     fn any_detect_candidate_counts_as_installed() {
-        for dir in [".kimi-code", ".kimi"] {
+        for (dir, expected) in [(".kimi-code", true), (".kimi", false)] {
             let t = TempTree::new();
             let home = t.root();
             t.file(&t.dir(dir), "config.toml");
-            assert!(
+            assert_eq!(
                 installed_ids(&env(&home, &[])).contains(&"kimi-cli".to_string()),
+                expected,
                 "{dir}"
             );
         }
@@ -2029,231 +2627,12 @@ mod tests {
     }
 
     #[test]
-    fn expand_template_glob_lists_dirs_at_the_star_level() {
-        let t = TempTree::new();
-        let home = t.root();
-        let agents = t.dir("Data/agents");
-        t.dir("Data/agents/agent_1/.internal-plugins/skills");
-        t.dir("Data/agents/agent_2/.internal-plugins/skills");
-        t.dir("Data/agents/agent_3"); // 缺后半段 → 忽略
-        t.file(&agents, "index.json"); // 非目录 → 忽略
-        let e = env(&home, &[]);
-        assert_eq!(
-            expand_template_glob(&s(&["~/Data/agents/*/.internal-plugins/skills"]), &e),
-            vec![
-                home.join("Data/agents/agent_1/.internal-plugins/skills"),
-                home.join("Data/agents/agent_2/.internal-plugins/skills"),
-            ]
-        );
-        // 无通配的模板：目录存在才返回
-        assert_eq!(
-            expand_template_glob(&s(&["~/Data/agents", "~/Data/nope"]), &e),
-            vec![agents]
-        );
-        // 通配层匹配到的目录就是项目根
-        assert_eq!(
-            glob_matches(&s(&["~/Data/agents/*/.internal-plugins/skills"]), &e),
-            vec![
-                (
-                    home.join("Data/agents/agent_1"),
-                    home.join("Data/agents/agent_1/.internal-plugins/skills"),
-                ),
-                (
-                    home.join("Data/agents/agent_2"),
-                    home.join("Data/agents/agent_2/.internal-plugins/skills"),
-                ),
-            ]
-        );
-    }
-
-    #[cfg(feature = "weiboap")]
-    #[test]
-    fn agent_dirs_become_one_project_target_each() {
-        let t = TempTree::new();
-        let home = t.root();
-        let weiboap = "Library/Application Support/WeiboAP";
-        let root1 = t.dir(&format!("{weiboap}/Data/agents/agent_1"));
-        let dir1 = t.dir(&format!(
-            "{weiboap}/Data/agents/agent_1/.internal-plugins/skills"
-        ));
-        let root2 = t.dir(&format!("{weiboap}/Data/agents/agent_2"));
-        let dir2 = t.dir(&format!(
-            "{weiboap}/Data/agents/agent_2/.internal-plugins/skills"
-        ));
-        // agent 根下的 .claude/skills 不该被当成普通项目目标
-        t.dir(&format!("{weiboap}/Data/agents/agent_1/.claude/skills"));
-
-        let e = env(&home, &[]);
-        let all = all_harnesses(&e);
-        let pick = |id: &str| all.iter().find(|h| h.id == id).unwrap().clone();
-        let hs = vec![pick("claude-code"), pick("weiboap")];
-        assert!(project_candidates(&e, &hs).is_empty());
-
-        let got: Vec<(String, String, PathBuf, TargetScope)> = existing(targets(&e, &hs, &[], &[]))
-            .into_iter()
-            .map(|x| (x.id, x.label, x.path, x.scope))
-            .collect();
-        assert_eq!(
-            got,
-            vec![
-                (
-                    format!("project:{}::weiboap", root1.display()),
-                    "WeiboAP".to_string(),
-                    dir1,
-                    TargetScope::Project {
-                        project: root1,
-                        harness_id: "weiboap".into(),
-                        project_label: Some("WeiboAP · agent_1".to_string()),
-                    },
-                ),
-                (
-                    format!("project:{}::weiboap", root2.display()),
-                    "WeiboAP".to_string(),
-                    dir2,
-                    TargetScope::Project {
-                        project: root2,
-                        harness_id: "weiboap".into(),
-                        project_label: Some("WeiboAP · agent_2".to_string()),
-                    },
-                ),
-            ]
-        );
-    }
-
-    #[cfg(feature = "weiboap")]
-    #[test]
-    fn managed_global_dir_is_a_source_but_never_a_target() {
-        let t = TempTree::new();
-        let home = t.root();
-        // weiboap 的托管目录：有真实 skill
-        let custom =
-            t.dir("Library/Application Support/WeiboAP/claude-code-plugins-custom/skills/custom");
-        t.skill("Library/Application Support/WeiboAP/claude-code-plugins-custom/skills/custom/official-a");
-        let e = env(&home, &[]);
-        let hs = vec![all_harnesses(&e)
-            .into_iter()
-            .find(|h| h.id == "weiboap")
-            .unwrap()];
-        let srcs = sources(&e, &hs, &[], &[]);
-        assert!(
-            srcs.iter().any(|s| s.path == custom),
-            "托管目录仍是本体位置"
-        );
-        let tgts = existing(targets(&e, &hs, &[], &srcs));
-        assert!(
-            tgts.iter().all(|x| x.path != custom),
-            "托管目录不得成为目标"
-        );
-    }
-
-    /// AC12：能读到 agents.db 时域名与本体位置名用助手名
-    #[cfg(feature = "weiboap")]
-    #[test]
-    fn agent_names_come_from_the_harness_own_database() {
-        let t = TempTree::new();
-        let home = t.root();
-        let wap = t.dir("Library/Application Support/WeiboAP");
-        let dir = t.dir(
-            "Library/Application Support/WeiboAP/Data/agents/agent_1776/.internal-plugins/skills",
-        );
-        t.skill(
-            "Library/Application Support/WeiboAP/Data/agents/agent_1776/.internal-plugins/skills/x",
-        );
-        // 另一个助手不在库里 → 降级为目录名
-        t.dir("Library/Application Support/WeiboAP/Data/agents/agent_zzz/.internal-plugins/skills");
-        let db = rusqlite::Connection::open(wap.join("agents.db")).unwrap();
-        db.execute_batch(
-            "CREATE TABLE agents (id TEXT PRIMARY KEY, name TEXT);
-             INSERT INTO agents VALUES ('agent_1776', '办公助手');",
-        )
-        .unwrap();
-        drop(db);
-
-        let e = env(&home, &[]);
-        let hs = vec![all_harnesses(&e)
-            .into_iter()
-            .find(|h| h.id == "weiboap")
-            .unwrap()];
-        let srcs = sources(&e, &hs, &[], &[]);
-        assert_eq!(srcs.len(), 1);
-        assert_eq!(srcs[0].path, dir);
-        assert_eq!(srcs[0].label, "WeiboAP · 办公助手");
-        let labels: Vec<Option<String>> = existing(targets(&e, &hs, &[], &srcs))
-            .into_iter()
-            .filter_map(|x| match x.scope {
-                TargetScope::Project { project_label, .. } => Some(project_label),
-                TargetScope::Global { .. } => None,
-            })
-            .collect();
-        assert_eq!(
-            labels,
-            vec![
-                Some("WeiboAP · 办公助手".to_string()),
-                Some("WeiboAP · agent_zzz".to_string()),
-            ]
-        );
-    }
-
-    /// AC13：库不存在 / 表名不符 / 文件损坏都降级为目录名，不报错
-    #[cfg(feature = "weiboap")]
-    #[test]
-    fn missing_or_broken_agent_database_falls_back_to_the_directory_name() {
-        let t = TempTree::new();
-        let home = t.root();
-        let wap = t.dir("Library/Application Support/WeiboAP");
-        t.dir("Library/Application Support/WeiboAP/Data/agents/agent_1/.internal-plugins/skills");
-        t.skill(
-            "Library/Application Support/WeiboAP/Data/agents/agent_1/.internal-plugins/skills/x",
-        );
-        let e = env(&home, &[]);
-        let hs = vec![all_harnesses(&e)
-            .into_iter()
-            .find(|h| h.id == "weiboap")
-            .unwrap()];
-        let label = |e: &Env| sources(e, &hs, &[], &[])[0].label.clone();
-        // 库不存在
-        assert_eq!(label(&e), "WeiboAP · agent_1");
-        // 文件存在但不是 SQLite
-        std::fs::write(wap.join("agents.db"), b"not a database").unwrap();
-        assert_eq!(label(&e), "WeiboAP · agent_1");
-        // 是库但没有 agents 表
-        std::fs::remove_file(wap.join("agents.db")).unwrap();
-        let db = rusqlite::Connection::open(wap.join("agents.db")).unwrap();
-        db.execute_batch("CREATE TABLE other (id TEXT);").unwrap();
-        drop(db);
-        assert_eq!(label(&e), "WeiboAP · agent_1");
-    }
-
-    #[test]
-    fn unsafe_identifiers_never_reach_the_sql_string() {
-        assert!(safe_identifier("agents") && safe_identifier("_id2"));
-        assert!(!safe_identifier("") && !safe_identifier("2id"));
-        assert!(!safe_identifier("agents; DROP TABLE x") && !safe_identifier("a-b"));
-        let t = TempTree::new();
-        let e = env(&t.root(), &[]);
-        let spec = AgentLabels {
-            path: "~/agents.db".into(),
-            table: "agents; DROP TABLE agents".into(),
-            id_column: "id".into(),
-            name_column: "name".into(),
-        };
-        assert!(agent_label_map(&spec, &e).is_empty());
-    }
-
-    // 用 weiboap 的 agent_dirs 做夹具，跟着内部版 feature 走
-    #[cfg(feature = "weiboap")]
-    #[test]
     fn sources_cover_every_kind_and_skip_empty_locations() {
         let t = TempTree::new();
         let home = t.root();
         t.skill(".agents/skills/uni-skill");
         t.skill(".claude/skills/claude-skill");
         t.dir(".codex/skills"); // 没有 skill → 不产出
-        let agent_root = t.dir("Library/Application Support/WeiboAP/Data/agents/agent_1");
-        let agent_dir = t.dir(
-            "Library/Application Support/WeiboAP/Data/agents/agent_1/.internal-plugins/skills",
-        );
-        t.skill("Library/Application Support/WeiboAP/Data/agents/agent_1/.internal-plugins/skills/agent-skill");
         let project = t.dir("Project/app");
         t.skill("Project/app/.agents/skills/proj-skill");
         let manual = t.dir("Manual/box");
@@ -2264,7 +2643,7 @@ mod tests {
         let e = env(&home, &[]);
         let all = all_harnesses(&e);
         let pick = |id: &str| all.iter().find(|h| h.id == id).unwrap().clone();
-        let hs = vec![pick("claude-code"), pick("codex"), pick("weiboap")];
+        let hs = vec![pick("claude-code"), pick("codex")];
         let got = sources(
             &e,
             &hs,
@@ -2298,7 +2677,7 @@ mod tests {
                     home.join(".agents/skills").display().to_string(),
                     home.join(".agents/skills"),
                     SourceKind::Universal,
-                    "~/.agents".to_string(),
+                    crate::t!("sources.name.universal"),
                     vec!["uni-skill".to_string()],
                 ),
                 (
@@ -2311,23 +2690,12 @@ mod tests {
                     vec!["claude-skill".to_string()],
                 ),
                 (
-                    agent_dir.display().to_string(),
-                    agent_dir.clone(),
-                    SourceKind::ProjectStore {
-                        project: agent_root.clone(),
-                        project_label: Some("WeiboAP · agent_1".to_string())
-                    },
-                    "WeiboAP · agent_1".to_string(),
-                    vec!["agent-skill".to_string()],
-                ),
-                (
                     project.join(".agents/skills").display().to_string(),
                     project.join(".agents/skills"),
                     SourceKind::ProjectStore {
                         project: project.clone(),
-                        project_label: None
                     },
-                    "app/.agents".to_string(),
+                    crate::t!("sources.name.universal"),
                     vec!["proj-skill".to_string()],
                 ),
                 (
@@ -2339,6 +2707,38 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    #[test]
+    fn store_sources_never_count_links_as_their_own_skills() {
+        let t = TempTree::new();
+        let home = t.root();
+        let agent_dir = t.dir(".claude/skills");
+        let agent_skill = t.skill(".claude/skills/agent-skill");
+        let outside = t.skill("Applications/ego-skills/ego-browser");
+        let project = t.dir("Project/app");
+        let store = t.dir("Project/app/.agents/skills");
+        t.skill("Project/app/.agents/skills/own");
+        t.link(&store.join("from-agent"), &agent_skill); // 指向别的本体位置
+        t.link(&store.join("external"), &outside); // 指向外部目录
+
+        let e = env(&home, &[]);
+        let all = all_harnesses(&e);
+        let hs = vec![all.iter().find(|h| h.id == "claude-code").unwrap().clone()];
+        let got = sources(&e, &hs, std::slice::from_ref(&project), &[]);
+
+        let names = |p: &Path| {
+            got.iter()
+                .find(|s| s.path == p)
+                .unwrap_or_else(|| panic!("没发现本体位置 {}", p.display()))
+                .skills
+                .iter()
+                .map(|k| k.name.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names(&agent_dir), vec!["agent-skill".to_string()]);
+        // 两条软链都不算，只剩真实目录 own
+        assert_eq!(names(&store), vec!["own".to_string()]);
     }
 
     #[test]
@@ -2369,42 +2769,6 @@ mod tests {
         );
     }
 
-    // 用 weiboap 的 agent_dirs 做夹具，跟着内部版 feature 走
-    #[cfg(feature = "weiboap")]
-    #[test]
-    fn store_sources_never_count_links_as_their_own_skills() {
-        let t = TempTree::new();
-        let home = t.root();
-        let agent_dir = t.dir(
-            "Library/Application Support/WeiboAP/Data/agents/agent_1/.internal-plugins/skills",
-        );
-        let agent_skill = t.skill("Library/Application Support/WeiboAP/Data/agents/agent_1/.internal-plugins/skills/agent-skill");
-        let outside = t.skill("Applications/ego-skills/ego-browser");
-        let project = t.dir("Project/app");
-        let store = t.dir("Project/app/.agents/skills");
-        t.skill("Project/app/.agents/skills/own");
-        t.link(&store.join("from-agent"), &agent_skill); // 指向别的本体位置
-        t.link(&store.join("external"), &outside); // 指向外部目录
-
-        let e = env(&home, &[]);
-        let all = all_harnesses(&e);
-        let hs = vec![all.iter().find(|h| h.id == "weiboap").unwrap().clone()];
-        let got = sources(&e, &hs, std::slice::from_ref(&project), &[]);
-
-        let names = |p: &Path| {
-            got.iter()
-                .find(|s| s.path == p)
-                .unwrap_or_else(|| panic!("没发现本体位置 {}", p.display()))
-                .skills
-                .iter()
-                .map(|k| k.name.clone())
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(names(&agent_dir), vec!["agent-skill".to_string()]);
-        // 两条软链都不算，只剩真实目录 own
-        assert_eq!(names(&store), vec!["own".to_string()]);
-    }
-
     /// 外部来源的标签是用户认得的名字：应用包取应用名，其余取最后一级目录名
     #[test]
     fn external_label_prefers_the_app_bundle_name() {
@@ -2423,6 +2787,10 @@ mod tests {
             ),
             // `.application` 不是应用包，不能被字符串匹配骗到；末尾泛称往上取到 my.application
             ("/x/my.application/skills", "my.application"),
+            // #503：项目里的 agent 文件夹写 agent 名，共用的 `.agents` 写通用仓库
+            ("/Users/me/Project/CardBox/.claude/skills", "Claude Code"),
+            ("/Users/me/Project/CardBox/.cursor/skills", "Cursor"),
+            ("/Users/me/Code/loose/.agents/skills", "通用仓库"),
         ];
         for (path, want) in cases {
             assert_eq!(external_label(Path::new(path)), want, "{path}");
@@ -2572,7 +2940,7 @@ mod tests {
     fn targets_give_every_enabled_harness_its_own_column() {
         let t = TempTree::new();
         let home = t.root();
-        t.dir(".agents/skills/uni-skill"); // cline 的 global_dir，成一列 Cline
+        t.dir(".agents/skills/uni-skill"); // Cline 读它，但它不是 Cline 自己的文件夹，不成 Cline 那一列
         t.dir(".claude/skills");
         t.dir(".cursor"); // 只有配置目录，没有 skills → 不成列
         let project = t.dir("Project/app");
@@ -2581,7 +2949,8 @@ mod tests {
         let e = env(&home, &[]);
         let all = all_harnesses(&e);
         let pick = |id: &str| all.iter().find(|h| h.id == id).unwrap().clone();
-        // cline 的 global_dir 就是 ~/.agents/skills；codex、cursor、cline 项目级都读 .agents/skills
+        // #487：Cline 自己的是 ~/.cline/skills（也读 ~/.agents/skills）；项目里 Codex 自己的是 .agents/skills，
+        // Cursor、Cline 各有自己的（.cursor/skills、.cline/skills），也读 .agents/skills
         let hs = vec![
             pick("claude-code"),
             pick("codex"),
@@ -2601,7 +2970,6 @@ mod tests {
         let proj = |harness_id: &str| TargetScope::Project {
             project: project.clone(),
             harness_id: harness_id.into(),
-            project_label: None,
         };
         assert_eq!(
             got,
@@ -2612,14 +2980,6 @@ mod tests {
                     home.join(".claude/skills"),
                     TargetScope::Global {
                         harness_id: "claude-code".into()
-                    },
-                ),
-                (
-                    "cline".to_string(),
-                    "Cline".to_string(),
-                    home.join(".agents/skills"),
-                    TargetScope::Global {
-                        harness_id: "cline".into()
                     },
                 ),
                 (
@@ -2634,20 +2994,39 @@ mod tests {
                     project.join(".agents/skills"),
                     proj("codex"),
                 ),
-                (
-                    format!("project:{key}::cursor"),
-                    "Cursor".to_string(),
-                    project.join(".agents/skills"),
-                    proj("cursor"),
-                ),
-                (
-                    format!("project:{key}::cline"),
-                    "Cline".to_string(),
-                    project.join(".agents/skills"),
-                    proj("cline"),
-                ),
             ]
         );
+        // 不存在的照样在集合里：落在各自的文件夹上
+        let all_targets = targets(&e, &hs, std::slice::from_ref(&project), &[]);
+        let at = |id: &str| all_targets.iter().find(|x| x.id == id).unwrap().clone();
+        assert_eq!(at("cline").path, home.join(".cline/skills"));
+        assert!(!at("cline").exists);
+        assert_eq!(
+            at(&format!("project:{key}::cursor")).path,
+            project.join(".cursor/skills")
+        );
+        assert_eq!(
+            at(&format!("project:{key}::cline")).path,
+            project.join(".cline/skills")
+        );
+        // 每列带上它读的全部文件夹（#487）
+        assert_eq!(
+            at("cline").reads,
+            vec![home.join(".cline/skills"), home.join(".agents/skills")]
+        );
+        assert_eq!(
+            at(&format!("project:{key}::cursor")).reads,
+            [
+                ".agents/skills",
+                ".cursor/skills",
+                ".claude/skills",
+                ".codex/skills"
+            ]
+            .iter()
+            .map(|d| project.join(d))
+            .collect::<Vec<_>>()
+        );
+        assert_eq!(at("claude-code").reads, vec![home.join(".claude/skills")]);
     }
 
     /// AC1 / AC6：目录不存在的目标照常产出，只标 `exists == false`；目录建出来后下一轮正常成列
@@ -2727,7 +3106,7 @@ mod tests {
         let home = t.root();
         let store = t.dir("Store/skills");
         t.skill("Store/skills/a-skill");
-        // 项目的 .agents/skills 整个是指向 store 的软链，codex 与 cursor 共用它
+        // 项目的 .agents/skills 整个是指向 store 的软链，codex 与 amp 都以它为自己的文件夹
         let project = t.dir("Project/app");
         t.dir("Project/app/.agents");
         t.link(&project.join(".agents/skills"), &store);
@@ -2735,18 +3114,21 @@ mod tests {
         let e = env(&home, &[]);
         let all = all_harnesses(&e);
         let pick = |id: &str| all.iter().find(|h| h.id == id).unwrap().clone();
-        let hs = vec![pick("codex"), pick("cursor")];
+        let hs = vec![pick("codex"), pick("amp")];
         let srcs = sources(&e, &hs, &[], std::slice::from_ref(&store));
         assert_eq!(srcs.len(), 1);
 
-        let got = existing(targets(&e, &hs, std::slice::from_ref(&project), &srcs));
+        let got: Vec<Target> = existing(targets(&e, &hs, std::slice::from_ref(&project), &srcs))
+            .into_iter()
+            .filter(|x| matches!(x.scope, TargetScope::Project { .. }))
+            .collect();
         let key = project.display();
         assert_eq!(got.len(), 2);
         // 同一个目录两列，id 与列名各自属于自己的 harness，标签不合并
         assert_eq!(got[0].id, format!("project:{key}::codex"));
         assert_eq!(got[0].label, "Codex");
-        assert_eq!(got[1].id, format!("project:{key}::cursor"));
-        assert_eq!(got[1].label, "Cursor");
+        assert_eq!(got[1].id, format!("project:{key}::amp"));
+        assert_eq!(got[1].label, "Amp");
         // 两列都指向同一个目录，各自都算整目录链接
         for x in &got {
             assert_eq!(x.path, project.join(".agents/skills"));
@@ -2754,29 +3136,33 @@ mod tests {
         }
     }
 
-    /// #251：同一品牌的几个产品共用一个 skill 文件夹就合成一列、用品牌名（Kimi Code 与 Kimi 桌面版都读
-    /// ~/.agents/skills）；列 id 取表里这个品牌在这个文件夹的第一个产品，只装了桌面版也不变（自动链接规则按 id 记）。
-    /// 品牌在一处只有一列时列名也是品牌名（Claude Code → Claude）；不同品牌共用一处仍各占一列
+    /// #487：Kimi Code 自己的是 `~/.kimi-code/skills`、也读通用仓库；Kimi 桌面版照旧只写 `~/.agents/skills`（没核实到，
+    /// 保持原表）。读的文件夹集合不同，同一品牌在用户级就是两列、列名用产品名、都不记读者（#251 的「读同一处合成一列」
+    /// 现在只剩项目里的 Trae）。品牌在一级里按整张表只有一列时列名是品牌名（Claude Code → Claude、项目里的 Kimi Code → Kimi，
+    /// #489）；只装了桌面版时那一列的 id 是它自己的、列名照样是产品名
     #[test]
-    fn same_brand_sharing_a_dir_is_one_column_named_after_the_brand() {
+    fn kimi_code_and_kimi_desktop_read_their_own_dirs() {
         let t = TempTree::new();
         let home = t.root();
         t.dir(".agents/skills");
+        t.dir(".kimi-code/skills");
+        t.dir(".cline/skills");
         t.dir(".claude/skills");
         let project = t.dir("Project/app");
-        t.dir("Project/app/.agents/skills");
+        t.dir("Project/app/.kimi-code/skills");
+        t.dir("Project/app/.cline/skills");
         t.dir("Project/app/.claude/skills");
         let e = env(&home, &[]);
         let all = all_harnesses(&e);
         let pick = |id: &str| all.iter().find(|h| h.id == id).unwrap().clone();
-        let columns = |hs: Vec<Harness>| -> Vec<(String, String)> {
+        let columns = |hs: Vec<Harness>| -> Vec<(String, String, Vec<String>)> {
             existing(targets(&e, &hs, std::slice::from_ref(&project), &[]))
                 .into_iter()
-                .map(|x| (x.id, x.label))
+                .map(|x| (x.id, x.label, x.readers))
                 .collect()
         };
         let key = project.display();
-        let pair = |id: String, label: &str| (id, label.to_string());
+        let col = |id: String, label: &str| (id, label.to_string(), Vec::<String>::new());
         assert_eq!(
             columns(vec![
                 pick("claude-code"),
@@ -2785,58 +3171,137 @@ mod tests {
                 pick("kimi-desktop")
             ]),
             vec![
-                pair("claude-code".into(), "Claude"),
-                pair("cline".into(), "Cline"),
-                pair("kimi-cli".into(), "Kimi"),
-                pair(format!("project:{key}::claude-code"), "Claude"),
-                pair(format!("project:{key}::cline"), "Cline"),
-                pair(format!("project:{key}::kimi-cli"), "Kimi"),
+                col("claude-code".into(), "Claude"),
+                col("cline".into(), "Cline"),
+                col("kimi-cli".into(), "Kimi Code"),
+                col("kimi-desktop".into(), "Kimi Desktop"),
+                col(format!("project:{key}::claude-code"), "Claude"),
+                col(format!("project:{key}::cline"), "Cline"),
+                col(format!("project:{key}::kimi-cli"), "Kimi"),
             ]
         );
-        // 只装了 Kimi 桌面版（它没有项目级）：用户级那一列 id 不变
+        // 只装了桌面版：用户级只剩它一列，但按整张表 Kimi 在用户级有两列（#489），照样写产品名
         assert_eq!(
             columns(vec![pick("kimi-desktop")]),
-            vec![pair("kimi-cli".into(), "Kimi")]
+            vec![col("kimi-desktop".into(), "Kimi Desktop")]
         );
     }
 
-    /// 合成一列的目标记下读它的各产品（表的先后），列头提示框按它点名（画板第 5 屏：`Kimi Code、Kimi 桌面版都读这里`）；
-    /// 只有一个产品读的不记
+    /// #468：Trae 与 Trae CN 是同一品牌的两个产品，只占一个名额；用户级各读各的文件夹、各一列（列名是产品名，
+    /// 只有一个产品读的不记读者），项目里都读 `.trae/skills`，合成一列、用品牌名
     #[test]
-    fn a_merged_column_names_the_products_that_read_it() {
+    fn trae_and_trae_cn_are_one_brand() {
         let t = TempTree::new();
         let home = t.root();
-        t.dir(".agents/skills");
-        t.dir(".claude/skills");
+        install(&t, &[".trae", ".trae-cn"]);
+        t.dir(".trae/skills");
+        t.dir(".trae-cn/skills");
         let project = t.dir("Project/app");
-        t.dir("Project/app/.agents/skills");
+        t.dir("Project/app/.trae/skills");
         let e = env(&home, &[]);
+        assert_eq!(installed_brands(&e), s(&["trae"]));
         let all = all_harnesses(&e);
         let pick = |id: &str| all.iter().find(|h| h.id == id).unwrap().clone();
-        let readers: Vec<(String, Vec<String>)> = existing(targets(
+        let got = existing(targets(
             &e,
-            &[pick("claude-code"), pick("kimi-cli"), pick("kimi-desktop")],
+            &[pick("trae"), pick("trae-cn")],
             std::slice::from_ref(&project),
             &[],
-        ))
-        .into_iter()
-        .map(|x| (x.id, x.readers))
-        .collect();
+        ));
         let key = project.display();
         assert_eq!(
-            readers,
+            got.iter()
+                .map(|x| (x.id.clone(), x.label.clone(), x.readers.clone()))
+                .collect::<Vec<_>>(),
             vec![
-                ("claude-code".into(), vec![]),
+                ("trae".into(), "Trae".into(), vec![]),
+                ("trae-cn".into(), "Trae CN".into(), vec![]),
                 (
-                    "kimi-cli".into(),
-                    vec!["kimi-cli".to_string(), "kimi-desktop".to_string()]
+                    format!("project:{key}::trae"),
+                    "Trae".into(),
+                    s(&["trae", "trae-cn"])
                 ),
-                (format!("project:{key}::kimi-cli"), vec![]),
             ]
+        );
+        let user_columns = |ts: &[Target]| {
+            ts.iter()
+                .map(|x| x.user_columns.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            user_columns(&got),
+            vec![vec![], vec![], s(&["trae", "trae-cn"])]
+        );
+        // 两个产品的项目格指同一个文件夹：只有一个项目目标
+        let project_targets: Vec<&Target> = got
+            .iter()
+            .filter(|x| matches!(x.scope, TargetScope::Project { .. }))
+            .collect();
+        assert_eq!(project_targets.len(), 1);
+        assert_eq!(project_targets[0].path, project.join(".trae/skills"));
+        // 项目里那一列的 id 是品牌的 `trae`；写进去用第一个装了的产品
+        let only_cn = existing(targets(
+            &e,
+            &[pick("trae-cn")],
+            std::slice::from_ref(&project),
+            &[],
+        ));
+        // 用户级只有 CN 一列也写产品名 Trae CN（Trae 是国际版的名字）；项目里共用的那一列照旧写品牌名
+        assert_eq!(
+            only_cn
+                .iter()
+                .map(|x| (x.id.clone(), x.label.clone(), x.scope.clone()))
+                .collect::<Vec<_>>(),
+            vec![
+                (
+                    "trae-cn".to_string(),
+                    "Trae CN".to_string(),
+                    TargetScope::Global {
+                        harness_id: "trae-cn".into()
+                    }
+                ),
+                (
+                    format!("project:{key}::trae"),
+                    "Trae".to_string(),
+                    TargetScope::Project {
+                        project: project.clone(),
+                        harness_id: "trae-cn".into(),
+                    }
+                ),
+            ]
+        );
+        assert_eq!(
+            user_columns(&only_cn),
+            vec![Vec::<String>::new(), s(&["trae-cn"])]
+        );
+        let only_intl = existing(targets(
+            &e,
+            &[pick("trae")],
+            std::slice::from_ref(&project),
+            &[],
+        ));
+        assert_eq!(
+            user_columns(&only_intl),
+            vec![Vec::<String>::new(), s(&["trae"])]
+        );
+        assert_eq!(
+            only_intl
+                .iter()
+                .map(|x| x.label.as_str())
+                .collect::<Vec<_>>(),
+            vec!["Trae", "Trae"]
+        );
+        // 安装页的勾选行同一个列 id；Kimi Code 用户级、项目里都是它自己的 kimi-cli
+        let of = |id: &str| skill_columns(&e, &pick(id));
+        assert_eq!(of("trae"), (Some("trae".into()), Some("trae".into())));
+        assert_eq!(of("trae-cn"), (Some("trae-cn".into()), Some("trae".into())));
+        assert_eq!(
+            of("kimi-cli"),
+            (Some("kimi-cli".into()), Some("kimi-cli".into()))
         );
     }
 
-    /// 安装页勾选行按列归并（评审 #13）：Kimi 两个产品在用户级同一列，桌面版没有项目级
+    /// 安装页勾选行按列归并（评审 #13）：Kimi 两个产品在用户级各一列（#487），桌面版没有项目级
     #[test]
     fn skill_columns_follow_the_merged_column_ids() {
         let t = TempTree::new();
@@ -2845,58 +3310,11 @@ mod tests {
         let of = |id: &str| skill_columns(&e, all.iter().find(|h| h.id == id).unwrap());
         let some = |id: &str| Some(id.to_string());
         assert_eq!(of("kimi-cli"), (some("kimi-cli"), some("kimi-cli")));
-        assert_eq!(of("kimi-desktop"), (some("kimi-cli"), None));
+        assert_eq!(of("kimi-desktop"), (some("kimi-desktop"), None));
         assert_eq!(
             of("claude-code"),
             (some("claude-code"), some("claude-code"))
         );
-    }
-
-    // 用 weiboap 的 agent_dirs 做夹具，跟着内部版 feature 走
-    #[cfg(feature = "weiboap")]
-    #[test]
-    fn agent_dir_and_the_project_symlink_pointing_at_it_stay_two_columns() {
-        let t = TempTree::new();
-        let home = t.root();
-        let weiboap = "Library/Application Support/WeiboAP";
-        let agent_root = t.dir(&format!("{weiboap}/Data/agents/agent_1"));
-        let agent_dir = t.dir(&format!(
-            "{weiboap}/Data/agents/agent_1/.internal-plugins/skills"
-        ));
-        t.skill(&format!(
-            "{weiboap}/Data/agents/agent_1/.internal-plugins/skills/a-skill"
-        ));
-        // 项目的 .claude/skills 整个是指向那个 agent 目录的软链
-        let project = t.dir("Project/weibo_assistant");
-        t.dir("Project/weibo_assistant/.claude");
-        t.link(&project.join(".claude/skills"), &agent_dir);
-
-        let e = env(&home, &[]);
-        let all = all_harnesses(&e);
-        let pick = |id: &str| all.iter().find(|h| h.id == id).unwrap().clone();
-        let hs = vec![pick("claude-code"), pick("weiboap")];
-        let srcs = sources(&e, &hs, &[], &[]);
-        assert_eq!(srcs.len(), 1);
-        assert_eq!(srcs[0].path, agent_dir);
-
-        let got = existing(targets(&e, &hs, std::slice::from_ref(&project), &srcs));
-        assert_eq!(got.len(), 2);
-        // agent 目标：本体所在，不是整目录链接
-        assert_eq!(
-            got[0].id,
-            format!("project:{}::weiboap", agent_root.display())
-        );
-        assert_eq!(got[0].label, "WeiboAP");
-        assert_eq!(got[0].path, agent_dir);
-        assert_eq!(got[0].linked_whole_to, None);
-        // 项目那一列独立留下，指回 agent 本体位置，"拆成逐项链接"才有入口
-        assert_eq!(
-            got[1].id,
-            format!("project:{}::claude-code", project.display())
-        );
-        assert_eq!(got[1].label, "Claude");
-        assert_eq!(got[1].path, project.join(".claude/skills"));
-        assert_eq!(got[1].linked_whole_to.as_deref(), Some(srcs[0].id.as_str()));
     }
 
     #[test]
@@ -2939,20 +3357,6 @@ mod tests {
         assert_eq!(got.len(), 1);
         assert_eq!(got[0].path, real);
         assert_eq!(got[0].linked_whole_to, None);
-    }
-
-    #[test]
-    fn glob_expanded_dirs_take_the_real_path_too() {
-        let t = TempTree::new();
-        let home = t.root();
-        let real = t.dir("Real/skills");
-        t.dir("Glob");
-        t.link(&home.join("Glob/a"), &home.join("Real"));
-        let e = env(&home, &[]);
-        assert_eq!(
-            expand_template_glob(&s(&["~/Glob/*/skills"]), &e),
-            vec![real]
-        );
     }
 
     #[test]
@@ -3274,7 +3678,11 @@ mod tests {
         let a = t.dir("Code/a");
         let b = t.dir("Code/b");
         assert_eq!(
-            project_scopes(vec![a.clone(), b.clone()], std::slice::from_ref(&b)),
+            project_scopes(
+                vec![a.clone(), b.clone()],
+                Vec::new(),
+                std::slice::from_ref(&b)
+            ),
             vec![
                 ProjectScope {
                     path: a,
@@ -3328,6 +3736,241 @@ mod tests {
         assert!(settings.hidden_projects.is_empty());
     }
 
+    // ===== 项目自动检测放宽（#632）：git 仓库、项目级 MCP 配置也算，排除 worktree；不够格的列成没勾的待选 =====
+
+    #[test]
+    fn widened_detection_sorts_recorded_projects_into_auto_pending_and_excluded() {
+        let t = TempTree::new();
+        let home = t.dir("home");
+        let git = t.dir("home/Code/git");
+        t.dir("home/Code/git/.git");
+        // worktree：`.git` 是文件；里面有 skill 文件夹也不列
+        let worktree = t.dir("home/Code/wt");
+        t.file(&worktree, ".git");
+        t.dir("home/Code/wt/.claude/skills");
+        // 只有项目级 MCP 配置：Claude Code 的 `.mcp.json`、Cursor 的 `.cursor/mcp.json`
+        let mcp = t.dir("home/Code/mcp");
+        t.file(&mcp, ".mcp.json");
+        let cursor = t.dir("home/Code/cursor");
+        t.dir("home/Code/cursor/.cursor");
+        t.file(&cursor.join(".cursor"), "mcp.json");
+        // 原来的条件照旧
+        let skill = t.dir("home/Code/skill");
+        t.dir("home/Code/skill/.agents/skills");
+        // 主目录之下路径里带 `.` 开头一段的：就算 `.git` 是文件夹也不列
+        let nested = t.dir("home/Code/git/.claude/worktrees/x");
+        t.dir("home/Code/git/.claude/worktrees/x/.git");
+        // 都不满足：没勾的待选
+        let downloads = t.dir("home/Downloads");
+        // 只有 `.mcp.json` 文件夹（不是文件）不算配置
+        let odd = t.dir("home/Code/odd");
+        t.dir("home/Code/odd/.mcp.json");
+        claude_json(
+            &home,
+            &[
+                &git, &worktree, &mcp, &cursor, &skill, &nested, &downloads, &odd, &home,
+            ],
+        );
+        let e = env(&home, &[]);
+        let got = detect_projects(&e, &all_harnesses(&e));
+        assert_eq!(got.auto, vec![cursor, git, mcp, skill]);
+        assert_eq!(got.pending, vec![odd, downloads]);
+    }
+
+    #[test]
+    fn temp_dirs_are_excluded_unless_home_is_inside_them() {
+        let home = Path::new("/Users/me");
+        assert!(in_temp_dir(home, Path::new("/private/tmp/scratch")));
+        assert!(in_temp_dir(home, Path::new("/tmp/scratch")));
+        assert!(in_temp_dir(home, Path::new("/private/var/folders/ab/T/x")));
+        assert!(in_temp_dir(home, Path::new("/var/folders/ab/T/x")));
+        assert!(!in_temp_dir(home, Path::new("/Users/me/Code/a")));
+        // 按路径分量比：`/tmpfoo` 不是 `/tmp` 里的
+        assert!(!in_temp_dir(home, Path::new("/tmpfoo/a")));
+        // 主目录本身在临时目录里（隔离测试主目录）：那里的项目照常算
+        let qa = Path::new("/private/tmp/sophia-dev-home");
+        assert!(!in_temp_dir(
+            qa,
+            Path::new("/private/tmp/sophia-dev-home/Code/a")
+        ));
+    }
+
+    #[test]
+    fn pending_projects_are_listed_unchecked_and_check_themselves_once_they_qualify() {
+        let t = TempTree::new();
+        let home = t.dir("home");
+        let plain = t.dir("home/Code/plain");
+        claude_json(&home, &[&plain]);
+        let e = env(&home, &[]);
+        let h = all_harnesses(&e);
+        assert!(projects(&e, &h, &[]).is_empty(), "不进筛选行");
+        let pending = pending_projects(&e, &h, &[]);
+        assert_eq!(pending, vec![plain.clone()]);
+        assert_eq!(
+            project_scopes(projects(&e, &h, &[]), pending, &[]),
+            vec![ProjectScope {
+                path: plain.clone(),
+                name: "plain".into(),
+                shown: false
+            }]
+        );
+        // 之后 `git init` 了：没取消勾过，按当下条件自动勾上
+        t.dir("home/Code/plain/.git");
+        assert_eq!(projects(&e, &h, &[]), vec![plain.clone()]);
+        assert!(pending_projects(&e, &h, &[]).is_empty());
+        assert_eq!(shown_projects(projects(&e, &h, &[]), &[]), vec![plain]);
+    }
+
+    #[test]
+    fn unchecked_by_the_user_stays_unchecked_when_it_qualifies_later() {
+        let t = TempTree::new();
+        let home = t.dir("home");
+        let a = t.dir("home/Code/a");
+        t.dir("home/Code/a/.git");
+        claude_json(&home, &[&a]);
+        let e = env(&home, &[]);
+        let h = all_harnesses(&e);
+        let mut settings = Settings::default();
+        let mut manual = Vec::new();
+        toggle_project(&e, &h, &mut manual, &mut settings, &a, false);
+        assert_eq!(settings.hidden_projects, vec![a.clone()]);
+        // 又有了 skill 文件夹、MCP 配置：照样不勾回
+        t.dir("home/Code/a/.claude/skills");
+        t.file(&a, ".mcp.json");
+        assert!(shown_projects(projects(&e, &h, &manual), &settings.hidden_projects).is_empty());
+        let cells = project_scopes(
+            projects(&e, &h, &manual),
+            pending_projects(&e, &h, &manual),
+            &settings.hidden_projects,
+        );
+        assert_eq!(cells.len(), 1);
+        assert!(!cells[0].shown);
+    }
+
+    #[test]
+    fn checking_a_pending_project_records_it_as_picked_by_hand() {
+        let t = TempTree::new();
+        let home = t.dir("home");
+        let plain = t.dir("home/Downloads");
+        let auto = t.dir("home/Code/auto");
+        t.dir("home/Code/auto/.git");
+        claude_json(&home, &[&plain, &auto]);
+        let e = env(&home, &[]);
+        let h = all_harnesses(&e);
+        let mut settings = Settings::default();
+        let mut manual = Vec::new();
+        // 待选的勾上：记成手动选的，之后默认勾着
+        let got = toggle_project(&e, &h, &mut manual, &mut settings, &plain, true);
+        assert_eq!(
+            got,
+            Toggled {
+                manual: Some(plain.clone()),
+                settings: false
+            }
+        );
+        assert_eq!(manual, vec![plain.clone()]);
+        assert_eq!(projects(&e, &h, &manual), vec![auto.clone(), plain.clone()]);
+        assert!(pending_projects(&e, &h, &manual).is_empty());
+        // 再取消勾：照常记进取消勾的名单，格子还在
+        let got = toggle_project(&e, &h, &mut manual, &mut settings, &plain, false);
+        assert_eq!(
+            got,
+            Toggled {
+                manual: None,
+                settings: true
+            }
+        );
+        assert_eq!(
+            shown_projects(projects(&e, &h, &manual), &settings.hidden_projects),
+            vec![auto.clone()]
+        );
+        // 自动勾上的那格取消勾、勾回：不记成手动选的
+        toggle_project(&e, &h, &mut manual, &mut settings, &auto, false);
+        let got = toggle_project(&e, &h, &mut manual, &mut settings, &auto, true);
+        assert_eq!(
+            got,
+            Toggled {
+                manual: None,
+                settings: true
+            }
+        );
+        assert_eq!(manual, vec![plain]);
+    }
+
+    #[test]
+    fn upgrade_baseline_folds_newly_qualifying_projects_once() {
+        let t = TempTree::new();
+        let home = t.dir("home");
+        // 旧条件下就出现的（有 skill 文件夹）：照旧勾着
+        let old = t.dir("home/Code/old");
+        t.dir("home/Code/old/.agents/skills");
+        // 新条件下才符合的：git 仓库、只有 MCP 配置
+        let git = t.dir("home/Code/git");
+        t.dir("home/Code/git/.git");
+        let mcp = t.dir("home/Code/mcp");
+        t.file(&mcp, ".mcp.json");
+        // 手动选过的：本来就勾着，不动
+        let picked = t.dir("home/Code/picked");
+        t.dir("home/Code/picked/.git");
+        claude_json(&home, &[&old, &git, &mcp, &picked]);
+        let e = env(&home, &[]);
+        let h = all_harnesses(&e);
+        let manual = vec![picked.clone()];
+        // 旧版写的 settings.json：没有标记，读成没做过
+        let mut settings: Settings = serde_json::from_str("{\"hiddenProjects\":[]}").unwrap();
+        assert!(!settings.project_detection_widened);
+        assert!(baseline_widened_detection(&e, &h, &manual, &mut settings));
+        assert!(settings.project_detection_widened);
+        let mut want = vec![git.clone(), mcp.clone()];
+        want.sort();
+        assert_eq!(settings.hidden_projects, want);
+        assert_eq!(
+            shown_projects(projects(&e, &h, &manual), &settings.hidden_projects),
+            vec![old, picked]
+        );
+        // 只做一次：之后新出现的 git 仓库自动勾上
+        let fresh = t.dir("home/Code/fresh");
+        t.dir("home/Code/fresh/.git");
+        claude_json(&home, &[&git, &mcp, &fresh]);
+        assert!(!baseline_widened_detection(&e, &h, &manual, &mut settings));
+        assert_eq!(settings.hidden_projects, want);
+        assert!(
+            shown_projects(projects(&e, &h, &manual), &settings.hidden_projects).contains(&fresh)
+        );
+        // 新装的（没有 settings.json）不打基线
+        let mut new_user = Settings::default();
+        assert!(!baseline_widened_detection(&e, &h, &manual, &mut new_user));
+        assert!(new_user.hidden_projects.is_empty());
+    }
+
+    #[test]
+    fn store_baseline_runs_once_and_persists_the_mark() {
+        let t = TempTree::new();
+        let home = t.dir("home");
+        let git = t.dir("home/Code/git");
+        t.dir("home/Code/git/.git");
+        claude_json(&home, &[&git]);
+        let data = t.dir("data");
+        std::fs::write(data.join("settings.json"), "{\"version\":1}").unwrap();
+        let store = crate::store::Store::new(data);
+        let e = env(&home, &[]);
+        let h = all_harnesses(&e);
+        let after = store.baseline_widened_detection(&e, &h, &[]).unwrap();
+        assert_eq!(after.hidden_projects, vec![git.clone()]);
+        let loaded = store.load_settings().unwrap();
+        assert!(loaded.project_detection_widened);
+        assert_eq!(loaded.hidden_projects, vec![git.clone()]);
+        // 用户勾回来以后再扫描：不再打基线
+        store
+            .save_settings(&crate::store::Settings {
+                hidden_projects: Vec::new(),
+                ..loaded
+            })
+            .unwrap();
+        let again = store.baseline_widened_detection(&e, &h, &[]).unwrap();
+        assert!(again.hidden_projects.is_empty());
+    }
+
     #[test]
     fn adding_a_project_checks_it_and_remembers_it_once() {
         let t = TempTree::new();
@@ -3349,6 +3992,53 @@ mod tests {
         t.link(&link, &a);
         add_manual_project(&e, &mut list, &mut settings, &link).unwrap();
         assert_eq!(list, vec![a]);
+    }
+
+    #[test]
+    fn an_added_empty_folder_gets_a_page_keyed_by_the_returned_path() {
+        // #665：「更多」浮层加好项目后按 `project:` + `add_project` 返回的路径切过去，
+        // 没有任何 agent 目录的空文件夹也要有这一页，key 逐字相同
+        let t = TempTree::new();
+        let home = t.dir("home");
+        let empty = t.dir("home/Code/empty");
+        let e = env(&home, &[]);
+        let mut list = Vec::new();
+        let mut settings = Settings::default();
+        let added = add_manual_project(&e, &mut list, &mut settings, &empty).unwrap();
+        let harnesses = all_harnesses(&e);
+        let found = projects(&e, &harnesses, &list);
+        let keys: Vec<String> = crate::skills::group_domains(&targets(&e, &harnesses, &found, &[]))
+            .into_iter()
+            .map(|d| d.0)
+            .collect();
+        let want = format!("project:{}", added.to_string_lossy());
+        assert!(keys.contains(&want), "{want} not in {keys:?}");
+    }
+
+    #[test]
+    fn an_added_folder_already_detected_by_another_spelling_is_listed_by_that_spelling() {
+        // 软链写法的项目已由 ~/.claude.json 检测到；从选文件夹面板拿到的是物理路径
+        let t = TempTree::new();
+        let home = t.dir("home");
+        let real = t.dir("home/Code/real");
+        t.dir("home/Code/real/.claude/skills");
+        t.dir("home/Links");
+        let link = home.join("Links/real");
+        t.link(&link, &real);
+        claude_json(&home, &[&link]);
+        let e = env(&home, &[]);
+        let mut list = Vec::new();
+        let mut settings = Settings::default();
+        let added = add_manual_project(&e, &mut list, &mut settings, &real).unwrap();
+        let found = projects(&e, &all_harnesses(&e), &list);
+        assert_eq!(
+            found,
+            vec![link.clone()],
+            "same folder listed once, by the detected spelling"
+        );
+        assert_eq!(listed_as(&found, &added), link);
+        let other = t.dir("home/Code/other");
+        assert_eq!(listed_as(&found, &other), other, "not listed: itself");
     }
 
     #[test]
@@ -3431,6 +4121,7 @@ mod tests {
                 ".cursor",
                 ".gemini",
                 ".config/opencode",
+                ".copilot",
                 DESKTOP_DIR,
             ],
         );
@@ -3438,19 +4129,19 @@ mod tests {
         let brands = installed_brands(&e);
         assert_eq!(
             brands,
-            s(&["claude", "codex", "cursor", "opencode", "gemini-cli"])
+            s(&[
+                "claude",
+                "codex",
+                "cursor",
+                "opencode",
+                "gemini-cli",
+                "github-copilot"
+            ])
         );
-        // 新用户：名单按品牌先后取前 4 个
+        // 新用户：名单按品牌先后取前 5 个；OpenCode 还写不了 MCP，不成列
         let mut settings = Settings::default();
         reconcile_shown(&brands, &mut settings);
-        assert_eq!(settings.disabled_harnesses, s(&["gemini-cli"]));
-        assert_eq!(
-            id_list(mcp_columns(&e, &settings)),
-            s(&["claude-code", "claude-desktop", "codex", "cursor"])
-        );
-        // 名单换成 Claude、Codex、Cursor、Gemini CLI：MCP 页五格
-        set_shown(&brands, &mut settings, "opencode", false).unwrap();
-        set_shown(&brands, &mut settings, "gemini-cli", true).unwrap();
+        assert_eq!(settings.disabled_harnesses, s(&["github-copilot"]));
         assert_eq!(
             id_list(mcp_columns(&e, &settings)),
             s(&[
@@ -3461,11 +4152,25 @@ mod tests {
                 "gemini-cli"
             ])
         );
+        // 名单换成 Claude、Codex、Cursor、Gemini CLI、GitHub Copilot：MCP 页六格
+        set_shown(&brands, &mut settings, "opencode", false).unwrap();
+        set_shown(&brands, &mut settings, "github-copilot", true).unwrap();
+        assert_eq!(
+            id_list(mcp_columns(&e, &settings)),
+            s(&[
+                "claude-code",
+                "claude-desktop",
+                "codex",
+                "cursor",
+                "gemini-cli",
+                "github-copilot"
+            ])
+        );
         // 取消 Claude：两格一起不出
         set_shown(&brands, &mut settings, "claude", false).unwrap();
         assert_eq!(
             id_list(mcp_columns(&e, &settings)),
-            s(&["codex", "cursor", "gemini-cli"])
+            s(&["codex", "cursor", "gemini-cli", "github-copilot"])
         );
     }
 

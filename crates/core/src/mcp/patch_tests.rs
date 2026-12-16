@@ -5,6 +5,8 @@ use crate::test_support::{backups, TempTree};
 
 fn harness(id: &str, name: &str) -> Harness {
     Harness {
+        reads: Vec::new(),
+        project_reads: Vec::new(),
         id: id.into(),
         display_name: name.into(),
         brand: id.into(),
@@ -12,9 +14,6 @@ fn harness(id: &str, name: &str) -> Harness {
         project_dir: None,
         global_dir: None,
         universal: false,
-        agent_dirs: Vec::new(),
-        managed_global_dir: false,
-        agent_labels: None,
     }
 }
 
@@ -379,27 +378,6 @@ fn undo_restores_the_patch_byte_for_byte() {
     let result = undo_write(&undo);
     assert_eq!(result.outcome, "undone", "{:?}", result.files);
     assert_eq!(fs::read_to_string(&locations[1].path).unwrap(), USER_PATCH);
-}
-
-/// 两处不一样时「保留这份」：DeepSeek Harness 里 Sophia 写的那一行换成选中的那份；用户自己写的那项换不了
-#[test]
-fn keep_rewrites_own_lines_only() {
-    let t = TempTree::new();
-    let old_fetch = FETCH_LINE.replace("--ua=a b", "--old");
-    let old_memory = USER_PATCH.replace("/tmp/memory.json", "/tmp/old.json");
-    let locations = with_source(&t, Some(&format!("{old_memory}{old_fetch}\n")));
-    let ids = ["claude".to_owned(), "dsh".to_owned()];
-
-    let report = execute_keep(prepare_keep(&locations, "fetch", "claude", &ids), backups());
-    assert_eq!(report.entries[0].outcome, "updated", "{:?}", report.entries);
-    assert_eq!(
-        fs::read_to_string(&locations[1].path).unwrap(),
-        format!("{old_memory}{FETCH_LINE}\n")
-    );
-
-    let plan = prepare_keep(&locations, "memory", "claude", &ids);
-    assert!(plan.actions.is_empty());
-    assert_eq!(plan.issues.len(), 1, "{:?}", plan.issues);
 }
 
 /// 来源管理页移除一个来源：它写进补丁的那一行拿掉，用户的内容原样

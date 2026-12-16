@@ -1,10 +1,10 @@
-/// WorkBuddy 那一行（#266）：第二行的计数、开关按不动的原因、提示框、行下的「重新写入」；注册表里它只进模型页、不进托盘
+/// WorkBuddy 那一行（#266）：第二行的计数、开关按不动的原因、提示框、行下的「修复」；注册表里它只进模型页、不进托盘
 import assert from "node:assert/strict";
 import test from "node:test";
 import { render } from "./ui-render.ts";
 import { pageSections } from "../src/shell/agentRegistry.ts";
 import type { AgentState } from "../src/shell/agentRegistry.ts";
-import { trayBlocks } from "../src/trayView.ts";
+import { trayModelRows } from "../src/trayView.ts";
 import { workbuddyGateway } from "../src/types.ts";
 import type { AgentGatewayView, GatewayState } from "../src/types.ts";
 import {
@@ -23,7 +23,12 @@ const noop = () => undefined;
 /// WorkBuddy 那一份：默认装着、关着、选了 Kimi 两个、文件里没写着
 const workbuddy = (
   overrides: Partial<AgentGatewayView> = {},
-  extra: { written?: boolean; fileIssue?: string; hiddenByAllowList?: boolean } = {},
+  extra: {
+    written?: boolean;
+    fileIssue?: string;
+    fileIssueDetail?: string;
+    hiddenByAllowList?: boolean;
+  } = {},
 ): AgentGatewayView => ({
   agent: "workbuddy",
   installed: true,
@@ -31,7 +36,13 @@ const workbuddy = (
   enabled: false,
   conflict: "",
   ...overrides,
-  workbuddy: { written: false, fileIssue: "", hiddenByAllowList: false, ...extra },
+  workbuddy: {
+    written: false,
+    fileIssue: "",
+    fileIssueDetail: "",
+    hiddenByAllowList: false,
+    ...extra,
+  },
 });
 
 const stateWith = (view: AgentGatewayView): GatewayState =>
@@ -61,16 +72,16 @@ test("装了才在模型页出一行（第三方模型），不进托盘；没�
     pageSections(entry, on).map((s) => s.id),
     ["third-party-models"],
   );
-  assert.ok(!trayBlocks(AGENTS, on).some((b) => b.id === "workbuddy"));
+  assert.ok(!trayModelRows(AGENTS, on).some((r) => r.agent === "workbuddy"));
   assert.equal(entry.available(agentState(stateWith(workbuddy({ installed: false })))), false);
 });
 
-test("第二行：没选 `还没选模型`；关着 `没接第三方模型`；开着按提供商计数", () => {
+test("第二行（R5）：一个第三方都没选 `还没选第三方模型`；按提供商计数，关着也写", () => {
   assert.equal(
     workbuddyListStatus(agentState(stateWith(workbuddy({ models: NO_MODELS })))),
-    "还没选模型",
+    "还没选第三方模型",
   );
-  assert.equal(workbuddyListStatus(agentState(stateWith(workbuddy()))), "没接第三方模型");
+  assert.equal(workbuddyListStatus(agentState(stateWith(workbuddy()))), "Kimi 2");
   assert.equal(
     workbuddyListStatus(agentState(stateWith(workbuddy({ enabled: true }, { written: true })))),
     "Kimi 2",
@@ -86,30 +97,29 @@ test("开关：开着永远能关；关着时 models.json 读不懂说原话、�
     workbuddySwitchReason(view(workbuddy({ conflict: "models.json 读不懂" }))),
     "models.json 读不懂",
   );
-  assert.equal(
-    workbuddySwitchReason(view(workbuddy({ models: NO_MODELS }))),
-    "先在「选模型」里选一个模型",
-  );
+  assert.equal(workbuddySwitchReason(view(workbuddy({ models: NO_MODELS }))), "先选一个第三方模型");
   assert.match(
-    workbuddySwitchTip(false),
-    /排在它自己的模型后面，不用重启 WorkBuddy；Sophia 需要保持运行/,
+    workbuddySwitchTip(false).main,
+    /排在它自带的模型后面，无需重启 WorkBuddy。需保持 Sophia 运行。$/,
   );
-  assert.match(workbuddySwitchTip(true), /^关掉后/);
+  assert.match(workbuddySwitchTip(true).main, /^关闭后/);
 });
 
-test("行下待办：开着、文件里却没有 Sophia 的条目了 → `重新写入`；读不懂时主句换成那一种、原话跟着", () => {
+test("行下待办：开着、文件里却没有 Sophia 的条目了 → `修复`；读不懂时主句换成那一种、原话跟着", () => {
   const view = (v: AgentGatewayView) => workbuddyGateway(stateWith(v))!;
   assert.equal(workbuddyTodo(view(workbuddy({ enabled: true }, { written: true }))), null);
   assert.equal(workbuddyTodo(view(workbuddy())), null);
   assert.deepEqual(workbuddyTodo(view(workbuddy({ enabled: true }))), {
-    message: "Sophia 写进去的设置被改掉了",
+    message: "第三方模型的设置已被更改",
     reason: null,
-    label: "重新写入",
-    busy: "正在重新写入",
+    technical: null,
+    label: "修复",
+    busy: "正在修复",
+    tip: "将 Sophia 添加的模型写回 WorkBuddy 的模型列表",
   });
   assert.equal(
     workbuddyTodo(view(workbuddy({ enabled: true }, { fileIssue: "第 3 行不对" })))?.message,
-    "读不懂 WorkBuddy 的模型配置",
+    "无法识别 WorkBuddy 的模型配置",
   );
 });
 
@@ -129,7 +139,7 @@ test("右端控件：选模型键 · 开关，没有重启键；按不动时开�
   assert.doesNotMatch(on, /重启生效/);
   const none = rowControls(stateWith(workbuddy({ models: NO_MODELS })));
   assert.match(none, /role="switch" aria-checked="false"[^]*disabled/);
-  assert.match(none, /先在「选模型」里选一个模型/);
+  assert.match(none, /先选一个第三方模型/);
   assert.equal(rowControls(null), "");
 });
 
@@ -156,5 +166,35 @@ test("可用模型名单挡住了 Sophia 加的模型：行下灰面板说看不
     onGatewayState: noop,
   });
   assert.match(html, /被 WorkBuddy 的可用模型名单挡住了/);
-  assert.doesNotMatch(html, /重新写入/);
+  assert.doesNotMatch(html, /修复/);
+});
+
+// #447 U08-05：models.json 读不懂时分两层——主句「无法识别 WorkBuddy 的模型配置」，哪份文件、哪里读不懂进「!」（复制详情）
+test("读不懂 models.json：待办条主句是那一种，原文进左端的「!」，不跟在句后；没有原文的照旧把那一句跟在后面", () => {
+  const view = (v: AgentGatewayView) => workbuddyGateway(stateWith(v))!;
+  const detail = "~/.workbuddy/models.json: 不是合法的 JSON";
+  const broken = workbuddy(
+    { enabled: true },
+    { fileIssue: "无法识别 ~/.workbuddy/models.json，未改动", fileIssueDetail: detail },
+  );
+  const todo = workbuddyTodo(view(broken))!;
+  assert.equal(todo.message, "无法识别 WorkBuddy 的模型配置");
+  assert.equal(todo.reason, null);
+  assert.equal(todo.technical, detail);
+  const html = render(controls.WorkBuddyRowTodos, {
+    agent: "workbuddy",
+    state: agentState(stateWith(broken)),
+    pick: null,
+    onNotice: noop,
+    onError: noop,
+    onGatewayState: noop,
+  });
+  assert.match(html, /ss-markbtn[^]*无法识别 WorkBuddy 的模型配置/);
+  assert.doesNotMatch(html, /不是合法的 JSON/, "原文只在悬浮卡里");
+
+  const unread = workbuddyTodo(
+    view(workbuddy({ enabled: true }, { fileIssue: "~/.workbuddy/models.json 不可读" })),
+  )!;
+  assert.equal(unread.reason, "~/.workbuddy/models.json 不可读");
+  assert.equal(unread.technical, null);
 });

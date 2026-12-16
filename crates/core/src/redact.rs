@@ -35,7 +35,8 @@ pub(crate) fn secretish(word: &str) -> bool {
 }
 
 /// URL 里的凭据：查询串与 `#` 片段里的值换成 `…`、键留着（`?api_key=…`、`#access_token=…`）；
-/// 地址里的账号密码（`https://user:pass@host`）整段换成 `…:…@`，账号本身也可能是令牌，一并不给。
+/// 地址里的账号密码（`https://user:pass@host`）整段换成 `…:…@`，账号本身也可能是令牌，一并不给；
+/// 路径里像令牌的一段（见 `token_like`）只留末 4 位（`/server/…cdef`），几份地址只差令牌时还认得出是哪份。
 /// MCP 详情用它（键留着好认）；日志更严，查询串整段不要（见 `clean_url`）
 pub(crate) fn url_without_secrets(url: &str) -> String {
     let (url, fragment) = match url.split_once('#') {
@@ -46,23 +47,40 @@ pub(crate) fn url_without_secrets(url: &str) -> String {
         Some((base, query)) => (base, Some(query)),
         None => (url, None),
     };
-    let mut out = match base.split_once("://") {
+    let (head, path) = match base.split_once("://") {
         Some((scheme, rest)) => {
             let end = rest.find('/').unwrap_or(rest.len());
-            match rest[..end].rsplit_once('@') {
+            let authority = match rest[..end].rsplit_once('@') {
                 Some((userinfo, host)) => {
                     let masked = if userinfo.contains(':') {
                         "…:…"
                     } else {
                         "…"
                     };
-                    format!("{scheme}://{masked}@{host}{}", &rest[end..])
+                    format!("{masked}@{host}")
                 }
-                None => base.to_owned(),
-            }
+                None => rest[..end].to_owned(),
+            };
+            (format!("{scheme}://{authority}"), &rest[end..])
         }
-        None => base.to_owned(),
+        None => (String::new(), base),
     };
+    let path = path
+        .split('/')
+        .map(|segment| {
+            if token_like(segment) {
+                let chars: Vec<char> = segment.chars().collect();
+                format!(
+                    "{MASK}{}",
+                    chars[chars.len() - 4..].iter().collect::<String>()
+                )
+            } else {
+                segment.to_owned()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("/");
+    let mut out = head + &path;
     let mask_pairs = |part: &str| {
         part.split('&')
             .map(|pair| match pair.split_once('=') {
@@ -459,6 +477,29 @@ fn key_like(token: &str) -> bool {
             || (token.starts_with("eyJ") && token.contains('.')))
 }
 
+/// 地址路径里像令牌的一段：长得像密钥（`key_like`）；或 20 位以上、只含字母数字与 `-` `_`，并且是既有字母又有数字的
+/// 十六进制（UUID 的 `-` 不算），或字母与数字紧挨着交替至少 4 次（base64url 令牌；`streamable-http`、
+/// `2024-11-05` 这类名字与日期交替少）。地址的脱敏（`url_without_secrets`）与 MCP「像密钥的值」共用
+pub(crate) fn token_like(segment: &str) -> bool {
+    let bytes = segment.as_bytes();
+    let hex = bytes.iter().all(|b| b.is_ascii_hexdigit() || *b == b'-')
+        && bytes.iter().any(u8::is_ascii_digit)
+        && bytes.iter().any(u8::is_ascii_alphabetic);
+    let alternations = bytes
+        .windows(2)
+        .filter(|pair| {
+            pair.iter().all(u8::is_ascii_alphanumeric)
+                && pair[0].is_ascii_digit() != pair[1].is_ascii_digit()
+        })
+        .count();
+    key_like(segment)
+        || (bytes.len() >= 20
+            && bytes
+                .iter()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+            && (hex || alternations >= 4))
+}
+
 fn key_shaped(text: &str) -> String {
     let token_byte = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.');
     let bytes = text.as_bytes();
@@ -746,6 +787,47 @@ mod tests {
         assert_eq!(redact("ghp_0123456789abcdefghijABCDEFGHIJ"), "…");
         // 短的 sk- 不像密钥（例如命令行选项、普通词）
         assert_eq!(redact("sk-learn 与 sk-1"), "sk-learn 与 sk-1");
+    }
+
+    /// 地址路径里像令牌的一段（钉钉 MCP 把令牌写在路径里，#592）只留末 4 位；普通的路径词、版本号、服务名照原样
+    #[test]
+    fn token_path_segments_keep_only_last4() {
+        let hex = "0123456789abcdef".repeat(4);
+        assert_eq!(
+            url_without_secrets(&format!(
+                "https://mcp-gw.dingtalk.test/server/{hex}?key=0f1e2d3c"
+            )),
+            "https://mcp-gw.dingtalk.test/server/…cdef?key=…"
+        );
+        assert_eq!(
+            url_without_secrets("https://x.test/s/1b4e28ba-2fa1-11d2-883f-0016d3cca427/mcp"),
+            "https://x.test/s/…a427/mcp"
+        );
+        assert_eq!(
+            url_without_secrets("https://x.test/mcp/ghp_0123456789abcdefghijABCDEFGHIJ/"),
+            "https://x.test/mcp/…GHIJ/"
+        );
+        assert_eq!(
+            url_without_secrets("https://x.test/a/Zk3pQ9vX2mL7tR4wB8nY1cH6/sse"),
+            "https://x.test/a/…1cH6/sse"
+        );
+        for plain in [
+            "https://api.githubcopilot.com/mcp/",
+            "http://mcp.intra.weibo.test/2/mcp/internal/server/weibo-search",
+            "https://mcp-gw.dingtalk.test/oauth/server/doc",
+            "https://x.test/v1beta2/models/gemini-2.5-flash-preview-05-20",
+            "https://x.test/api/2024-11-05/streamable-http-endpoint",
+            "http://127.0.0.1:8080/v1",
+        ] {
+            assert_eq!(url_without_secrets(plain), plain);
+        }
+        // 日志也一样：查询串整段不要，路径里的令牌只留末 4 位
+        assert_eq!(
+            redact(&format!(
+                "GET https://mcp-gw.dingtalk.test/server/{hex}?key=0f1e2d3c → 401"
+            )),
+            "GET https://mcp-gw.dingtalk.test/server/…cdef?… → 401"
+        );
     }
 
     #[test]

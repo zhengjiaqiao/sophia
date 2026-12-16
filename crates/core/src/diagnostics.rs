@@ -113,7 +113,7 @@ pub fn begin_run(dir: &Path, identity: &str) -> bool {
     let written = std::fs::create_dir_all(dir)
         .and_then(|()| std::fs::write(&marker, std::process::id().to_string()));
     if let Err(e) = written {
-        log::warn!("写运行标记 {} 失败：{e}", marker.display());
+        log::warn!("writing run marker {} failed: {e}", marker.display());
     }
     unexpected
 }

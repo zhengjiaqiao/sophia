@@ -1,0 +1,262 @@
+---
+// 首屏短片（#456，原型 docs/specs/2026-10-09-website-features/concepts.src.html 的首屏一节）：五拍、约 30 秒一轮。
+// 这里出全部静态内容（每拍的字幕、agent 卡、广场卡、托盘与大脸、字标与探头的猫、落字），关 JS 与「减少动态」时
+// 只露静止帧（字标 + 猫 + 落字，样式见 styles/hero-film.css）；有 JS 时 client/hero/ 的 GSAP 时间线接管。
+// 事实都从仓库数据取：提供商（预设）、广场卡（skill 热门快照、MCP 榜单快照）、agent 名单（SITE.agents）、字标与托盘图标（assets/logo）；
+// agent 的名字与托盘读数照应用（lib/appCopy.ts 的 agentName、应用目录）。
+import "../styles/hero-film.css";
+import presets from "../../../crates/core/data/provider-presets.json";
+import skillsSnap from "../../../crates/core/data/market/skills-popular.json";
+import mcpBoard from "../../../crates/core/data/market/mcp-board.json";
+import wordmarkSvg from "../../../assets/logo/wordmark.svg?raw";
+import traySvg from "../../../assets/logo/tray.svg?raw";
+import { SITE } from "../site.config.ts";
+import { t, type Lang } from "../i18n.ts";
+import { slot } from "../lib/template.ts";
+import { emphasisHtml, plainText } from "../demos/heroText.ts";
+import { bigFace, SKIP_ICON, tinyFace, TASK_ICON, TASKS, type TaskKey } from "../demos/heroArt.ts";
+import { glyph, trayGlyph } from "../demos/marks.ts";
+import { SKILL_AGENTS } from "../demos/skillsDemo.ts";
+import {
+  mcpCard,
+  parseLogo,
+  PLAZA_PICK,
+  plazaCards,
+  providerTiers,
+  type PlazaCard,
+} from "../demos/heroData.ts";
+import { installsText } from "../demos/skillsData.ts";
+import { agentName, appT } from "../lib/appCopy.ts";
+import { BEATS } from "../demos/heroFilm.ts";
+import { catStill, NARROW_CAT } from "../demos/catStill.ts";
+
+interface Props {
+  lang: Lang;
+}
+const { lang } = Astro.props;
+const count = SITE.providerFloor;
+
+const cap = (a: string, b: string) => [a, b].map(emphasisHtml);
+const caps: [string, string[]][] = [
+  ["b1", cap(t(lang, "film.b1a", { count }), t(lang, "film.b1b"))],
+  ["b2", cap(t(lang, "film.b2a"), t(lang, "film.b2b"))],
+  ["b3", cap(t(lang, "film.b3a"), t(lang, "film.b3b"))],
+  ["b4", cap(t(lang, "film.b4a"), t(lang, "film.b4b"))],
+  ["b4b", cap(t(lang, "film.b4c"), t(lang, "film.b4d"))],
+];
+
+// ② 三个能接第三方模型的 agent
+const agents = SITE.agents.map((a) => ({ id: a.id, name: agentName(lang, a.id) }));
+const noModel = t(lang, "film.noModel");
+
+// ③ 广场一排、四个 agent 槽、被挑出来的那张
+// 装过的人照应用发现页的写法与目录（同 skill 区的卡，demos/skillsData.ts）
+const meta = (c: PlazaCard) => (c.kind === "MCP" ? c.publisher : installsText(lang, c.installs));
+const plaza = plazaCards(
+  skillsSnap.skills,
+  mcpBoard.servers.map((s) => mcpCard(s.server.name)),
+);
+const pick = plaza.find((c) => c.name === PLAZA_PICK) ?? plaza[0]!;
+// 四个槽同 skill 区矩阵的四列（Claude Code、Codex、Cursor、Gemini CLI）
+const slots = SKILL_AGENTS.map((id) => ({ id, name: agentName(lang, id) }));
+
+// ④ 菜单栏、托盘、读数、用掉额度的四件事（选择片）
+const taskLabel: Record<TaskKey, string> = {
+  code: t(lang, "film.taskCode"),
+  doc: t(lang, "film.taskDoc"),
+  ppt: t(lang, "film.taskPpt"),
+  sheet: t(lang, "film.taskSheet"),
+};
+const tray = trayGlyph(traySvg);
+const left82 = appT(lang, "usage.tray.remaining", { percent: "82%" });
+// 托盘那一块的名字照应用：用量里 Claude 只写「Claude」（同用量区），窗口名取应用目录（「5 小时」/「5h」）
+const trayLabel = `${agentName(lang, "claude-usage")} · ${appT(lang, "usage.window.session")}`;
+
+// ⑤ 字标（assets/logo/wordmark.svg 拆开：重影、S、重合处可单独动，O P H I A 各一组）+ 静止帧的猫
+const wm = parseLogo(wordmarkSvg);
+const [ghost, sMain, o, p, h, i, a, over] = wm.paths;
+const path = (q: { d: string; transform: string }, cls: string) => `<path class="${cls}" d="${q.d}" transform="${q.transform}"/>`;
+const wordmark =
+  `<svg class="wm" viewBox="${wm.viewBox}" role="img" aria-label="Sophia"><defs><clipPath id="hwo">${path(sMain!, "")}</clipPath>` +
+  `<clipPath id="hrv"><rect x="640" y="-400" width="2664" height="1716"/></clipPath></defs>` +
+  `<g class="cat-wide">${catStill({ scale: 1, rim: 10, id: "hcw" }).markup}</g>` +
+  `<g class="cat-narrow">${catStill({ scale: NARROW_CAT, rim: 15, id: "hcn" }).markup}</g>` +
+  `<g clip-path="url(#hrv)"><g class="wm-rest">${[o, p, h, i, a].map((q) => `<g class="wl">${path(q!, "wn")}</g>`).join("")}</g></g>` +
+  `<g class="wm-s">${path(ghost!, "wg")}${path(sMain!, "wn")}<g clip-path="url(#hwo)">${path(over!, "wo")}</g></g></svg>`;
+
+// 给脚本的数据：名字球的名字、几句会变的字（[[pct]] 由脚本填）
+const tiers = providerTiers(presets.providers);
+const data = {
+  providers: tiers.all,
+  near: tiers.near,
+  mid: tiers.mid,
+  pick: pick.name,
+  text: {
+    left: appT(lang, "usage.tray.remaining", { percent: slot("percent") }),
+    leftShort: t(lang, "film.leftShort"),
+    usedUp: appT(lang, "usage.tray.usedUp"),
+  },
+};
+// 进 <script type="application/json"> 前把 < 转义，内容里出现 </script> 也不会提前结束
+const json = JSON.stringify(data).replace(/</g, "\\u003c");
+---
+
+<div class="hf" data-hero-film>
+  <!-- 有 JS 且没开「减少动态」：同步标上 data-live，开播前不露静止帧（不闪），控件出现 -->
+  <script is:inline>
+    (function (r) {
+      if (!matchMedia("(prefers-reduced-motion: reduce)").matches) r.setAttribute("data-live", "");
+    })(document.currentScript.parentElement);
+  </script>
+  <div class="stage" role="img" aria-label={plainText(t(lang, "film.label", { count }))}>
+    <div class="cam">
+      <div class="h-field"></div>
+      <div class="h-count"><span class="num" data-count={count}>0</span></div>
+      <div class="h-agents">
+        {
+          agents.map((ag) => (
+            <div class:list={["m-tile", { sel: ag.id === "codex" }]}>
+              <div class="m-badge">
+                <span class="glyph" set:html={glyph(ag.id)} />
+              </div>
+              <div class="m-head">
+                <div class="m-name">{ag.name}</div>
+                <div class="m-slot">
+                  <b class="empty">{noModel}</b>
+                </div>
+              </div>
+              <i class="m-dot" />
+            </div>
+          ))
+        }
+      </div>
+      <div class="h-plaza">
+        <div class="s-track">
+          {
+            plaza.map((c) => (
+              <div class="pc" data-name={c.name}>
+                <span class="kind">{c.kind}</span>
+                <span class="pn">{c.name}</span>
+                <span class="pm">{meta(c)}</span>
+              </div>
+            ))
+          }
+        </div>
+      </div>
+      <div class="h-skill">
+        {
+          slots.map((s, k) => (
+            <div class={`slot h-slot q${k}`}>
+              <div class="emblem">
+                <span class="glyph" set:html={glyph(s.id)} />
+              </div>
+              <div class="slot-h">
+                <span class="glyph" set:html={glyph(s.id)} />
+                <span>{s.name}</span>
+              </div>
+              <div class="well" />
+              <span class="tick" aria-hidden="true">✓</span>
+            </div>
+          ))
+        }
+        <div class="card h-card">
+          <span class="kind">{pick.kind}</span>
+          <span class="mark">{pick.kind === "MCP" ? "{ }" : pick.name[0]!.toUpperCase()}</span>
+          <span><span class="nm2">{pick.name}</span><span class="repo">{meta(pick)}</span></span>
+        </div>
+      </div>
+      <div class="h-use">
+        <div class="u-menubar">
+          <span class="u-mb-item u-tray-icon">
+            <span class="glyph" set:html={tray} />
+            <span class="glyph" set:html={glyph("claude")} />
+            <span class="u-mb-num">82%</span>
+          </span>
+          <span class="u-mb-clock">14:20</span>
+        </div>
+        <div class="u-tray">
+          <div class="lbl">{trayLabel}</div>
+          <div class="row">
+            <!-- 放大镜的圈是小脸格子的子元素、按格子居中（CSS），页面怎么缩放都对得上 -->
+            <span class="tiny-cell"><span class="tiny-wrap" set:html={tinyFace("full")} /><i class="lens-ring" /></span>
+            <span class="mini"><i></i></span>
+            <span class="pct">{left82}</span>
+          </div>
+        </div>
+        <svg class="wires h-loupe" aria-hidden="true"></svg>
+        <!-- 用掉额度的碎片在这一层飞：读数与选择片盖在它上面 -->
+        <div class="u-fx"></div>
+        <div class="u-read">
+          <div class="u-num"><small>{t(lang, "film.leftShort")}</small>82%</div>
+          <div class="u-bar"><i></i></div>
+          <div class="u-act">
+            <div class="u-tasks">
+              {
+                TASKS.map((k, i) => (
+                  <span class:list={["u-chip", { on: i === 0 }]} data-task={k}>
+                    <span class="ic" set:html={TASK_ICON[k]} />
+                    <span class="lb">{taskLabel[k]}</span>
+                  </span>
+                ))
+              }
+            </div>
+            <span class="u-chip u-skip"><span class="ic" set:html={SKIP_ICON} /><span class="lb">{t(lang, "film.skip")}</span></span>
+          </div>
+        </div>
+      </div>
+      <div class="h-face">
+        <div class="u-shadow"></div>
+        <div class="u-squash"><div class="u-bob" set:html={bigFace("hero")} /></div>
+      </div>
+      <canvas class="h-cat" aria-hidden="true"></canvas>
+      <div class="h-wm" set:html={wordmark} />
+      <p class="h-line" set:html={emphasisHtml(t(lang, "film.line"))} />
+      <svg class="wires" aria-hidden="true"></svg>
+      <div class="fx"></div>
+    </div>
+    <div class="h-caps">
+      {
+        caps.map(([key, lines]) => (
+          <p class="h-cap" data-cap={key}>
+            {lines.map((l) => (
+              <span class="ln">
+                <span class="i" set:html={l} />
+              </span>
+            ))}
+          </p>
+        ))
+      }
+    </div>
+  </div>
+  <div class="film-ctl">
+    <button
+      class="play"
+      type="button"
+      data-playing="false"
+      aria-label={t(lang, "film.play")}
+      data-label-play={t(lang, "film.play")}
+      data-label-pause={t(lang, "film.pause")}
+    >
+      <svg class="i-play" viewBox="0 0 14 14" fill="currentColor" aria-hidden="true"><path d="M4 2.5v9l7.5-4.5z"></path></svg>
+      <svg class="i-pause" viewBox="0 0 14 14" fill="currentColor" aria-hidden="true">
+        <rect x="3" y="2" width="3" height="10" rx="1"></rect><rect x="8" y="2" width="3" height="10" rx="1"></rect>
+      </svg>
+    </button>
+    <div class="reel">
+      {
+        BEATS.map((_, k) => (
+          <button type="button" aria-label={t(lang, "film.beat", { n: k + 1 })}>
+            <i>
+              <b />
+            </i>
+          </button>
+        ))
+      }
+    </div>
+  </div>
+  <script type="application/json" class="hf-data" set:html={json} />
+</div>
+
+<script>
+  import "../client/hero/index.ts";
+</script>

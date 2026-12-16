@@ -52,12 +52,17 @@ impl NetProblem {
     /// 交给前端的命令错误（CODING_STANDARDS「错误给人看的一句与技术原文分开」）：`[类] 一句`，
     /// 有原文时另起一行 `[detail] 原文`。`message` 不能为空——前缀后的空白连同换行会被前端一起吃掉
     pub fn command_error(&self, message: &str) -> String {
-        let head = format!("[{}] {message}", self.kind.code());
-        if self.detail.is_empty() {
-            head
-        } else {
-            format!("{head}{}{}", sophia_gateway::app::DETAIL_MARK, self.detail)
-        }
+        command_error(self.kind.code(), message, &self.detail)
+    }
+}
+
+/// 命令错误 `[类] 一句`，有原文时另起一行 `[detail] 原文`；不是网络原因的失败（装更新这一步）也用它
+pub fn command_error(code: &str, message: &str, detail: &str) -> String {
+    let head = format!("[{code}] {message}");
+    if detail.is_empty() {
+        head
+    } else {
+        format!("{head}{}{detail}", sophia_gateway::app::DETAIL_MARK)
     }
 }
 

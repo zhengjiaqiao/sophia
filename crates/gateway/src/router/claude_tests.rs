@@ -1837,7 +1837,7 @@ async fn ac28_upstream_errors_are_mapped_to_anthropic_shape() {
         }
         if status == 403 {
             assert!(
-                message.starts_with("AP 拒绝了 Sophia 保存的密钥"),
+                message.starts_with("AP 拒绝了 Sophia 保存的 API Key"),
                 "{message}"
             );
             assert!(message.contains("***"));
@@ -1945,7 +1945,7 @@ async fn missing_token_is_cached_too() {
     let res = c.send(messages_req(MESSAGES)).await;
     assert_ne!(res.status, 401, "{}", res.text());
 }
-/// #144：Claude 的请求被第三方拒了密钥报「被拒」（家 claude、网关 ap），之后通了报「接受」
+/// #144：Claude 的请求被第三方拒了密钥（401）报「被拒」（家 claude、网关 ap），之后通了报「接受」；403 不报（#446）
 #[tokio::test]
 async fn claude_key_verdicts_are_reported_per_provider() {
     let status = Arc::new(std::sync::atomic::AtomicU16::new(401));
@@ -1986,6 +1986,14 @@ async fn claude_key_verdicts_are_reported_per_provider() {
     })
     .unwrap();
 
+    // 403 只说这个模型用不了，说明不了密钥（#446）：不报
+    status.store(403, AtomicOrdering::SeqCst);
+    let res = c.send(messages_req(MESSAGES)).await;
+    assert_eq!(res.status, 403, "{}", res.text());
+    assert!(res.text().contains("当前账号无法使用"), "{}", res.text());
+    assert!(verdicts.lock().unwrap().is_empty());
+
+    status.store(401, AtomicOrdering::SeqCst);
     let res = c.send(messages_req(MESSAGES)).await;
     assert_eq!(res.status, 403, "{}", res.text());
     {
