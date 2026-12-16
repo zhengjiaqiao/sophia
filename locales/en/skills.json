@@ -176,7 +176,7 @@
   "skills.filter.otherProject": "Choose another project",
   "skills.filter.sourceKey": "Location: ",
   "skills.filter.bySource": "Filter by location",
-  "skills.filter.fromKey": "Source: ",
+  "skills.filter.fromKey": "Source: ",
   "skills.filter.byFrom": "Filter by source",
   "skills.filter.fromUnknown": "Unknown",
   "skills.filter.fromUnknownNote": "Source not recognized",
@@ -186,6 +186,7 @@
     "other": "Search {count} sources"
   },
   "skills.detail.from": "From {repo}",
+  "skills.detail.fromName": "From {repo}, view collection",
   "skills.orphan.origin": "Missing",
   "skills.orphan.tip": "The original is gone; click to clear this symlink",
   "skills.orphan.selectReason": "The original is gone; nothing to add or remove",

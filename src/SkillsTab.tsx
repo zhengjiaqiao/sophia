@@ -12,7 +12,9 @@ import {
   PageUndo,
   PasteInstall,
   PasteKey,
+  RepoFlow,
   type InstallContext,
+  type RepoFlowHandle,
   type SkillHandle,
 } from "./market";
 import type { InstallPlaces } from "./market/InstallParts";
@@ -228,7 +230,11 @@ export interface SkillsTabProps {
   face?: Face;
   /// 筛选行（R2）：壳画左边的 `位置` 胶囊，右端放这一页给的 `来源` 下拉；结果交给 DomainView / LocationFrame 的 bar 插槽。
   /// `countOf`：项目单子（末位的、⌘P 的）每一项行尾的个数（这一页在这个位置有几个 skill，在当前存放位置筛选下数，#665）
-  filterBar?: (source: ReactNode, countOf?: (location: Location) => number) => ReactNode;
+  filterBar?: (
+    source: ReactNode,
+    countOf?: (location: Location) => number,
+    from?: ReactNode,
+  ) => ReactNode;
   /// `发现` 一面的安装页要的（当前位置、位置胶囊、agent 名单）；不给时发现列表的 `安装` 不接
   install?: InstallContext;
   /// 装完提示的「去处理」（issue #111）：壳切到 SKILLS · 我的、位置换到看得见这一行的（`goRow`）；
@@ -300,6 +306,11 @@ export default function SkillsTab({
   const [pasteOpen, setPasteOpen] = useState(false);
   const pasteKey = useRef<HTMLSpanElement>(null);
   const closePaste = useCallback(() => setPasteOpen(false), []);
+  // 抽屉里 `来自 owner/repo ›` 推入的合集那一叠（#703，`RepoFlow`）：开着没有（盖着表格）；装上、撤销之后加一（合集页重取
+  // `✓ 已安装`）
+  const repoFlow = useRef<RepoFlowHandle>(null);
+  const [repoOpen, setRepoOpen] = useState(false);
+  const [repoReload, setRepoReload] = useState(0);
   // 乐观更新：格键 → 点下去之后该画成的状态；重扫回来后撤掉
   const [optimistic, setOptimistic] = useState<Map<string, CellState>>(new Map());
   // 写失败（目录无法写入）的格：扫描不产出 readOnly，只有真的写失败之后由这里构造
@@ -454,7 +465,7 @@ export default function SkillsTab({
     return (path === undefined ? undefined : overview?.installedFrom?.[path]) ?? null;
   };
   // 筛选行的 `来源` 下拉（#692）：个数在当前生效范围与存放位置筛选下数，不管筛选框（同末位的单子）；
-  // 换了生效范围、存放位置后选的来源不在了回到 `全部`；一个认得的来源都没有时不画
+  // 换了生效范围、存放位置后选的来源不在了回到 `全部`；常驻，一个认得的来源都没有时单子里只有 `全部`（#704）
   const fromFilter = useFromFilter(
     overview === null
       ? null
@@ -475,11 +486,9 @@ export default function SkillsTab({
     (row) => keptSources === null || keptSources.has(row.sourceId),
   );
   const bar = filterBar?.(
-    <>
-      {fromFilter.picker}
-      {sourceFilter.picker}
-    </>,
+    sourceFilter.picker,
     (location) => placeCount(location, placeRows),
+    fromFilter.picker,
   );
 
   // ---- 去处理（issue #111）：点了之后挡住那一行的筛选都放开（筛选框、存放位置、来源、几条提示的「只看这些」），
@@ -512,12 +521,14 @@ export default function SkillsTab({
     setHandleTarget(null);
     setRevealRow(null);
     setPasteOpen(false);
+    setRepoOpen(false);
   }, [face]);
   // 存放位置页：直接进，生效范围在页里分节（#638）
   const multi = locations.length > 1;
   /// 应用菜单「添加 skill 文件夹…」：进存放位置页（已开着就停在那里）并展开 `+ 文件夹` 的菜单；开着「从链接安装」时先收起它
   const openAdd = () => {
     setPasteOpen(false);
+    repoFlow.current?.closeRepo();
     setManageOpen(true);
     setMenuNonce(Date.now());
   };
@@ -533,6 +544,7 @@ export default function SkillsTab({
       return;
     }
     closeManage();
+    repoFlow.current?.closeRepo();
     setPasteOpen(true);
   };
   usePageCommand("install-link", openPaste);
@@ -2079,13 +2091,25 @@ export default function SkillsTab({
       open={pasteOpen}
       onClose={closePaste}
       context={install}
-      onChanged={onRefresh}
+      onChanged={() => {
+        setRepoReload((k) => k + 1);
+        return onRefresh();
+      }}
       onUndoable={setUndo}
       onUndoGone={dropUndo}
       onError={onError}
       onHandle={goToRow}
       onLanded={(row) => goToRow({ domainKey: row.domainKey, skill: row.name })}
       returnFocus={() => pasteKey.current?.querySelector("button") ?? null}
+      layers={(done) => (
+        <RepoFlow
+          ref={repoFlow}
+          context={install}
+          reloadKey={repoReload}
+          onDone={done}
+          onOpen={setRepoOpen}
+        />
+      )}
     />
   ) : null;
   const withPaste = (page: ReactNode) => (
@@ -2102,7 +2126,7 @@ export default function SkillsTab({
         filterText={filterText}
         onFilterText={setFilterText}
         actions={sourceKeys}
-        enabled={!manageOpen && !pasteOpen}
+        enabled={!manageOpen && !pasteOpen && !repoOpen}
         bar={bar}
         empty={
           scanFailed
@@ -2129,7 +2153,7 @@ export default function SkillsTab({
         filterText={filterText}
         onFilterText={setFilterText}
         actions={sourceKeys}
-        enabled={!manageOpen && !pasteOpen}
+        enabled={!manageOpen && !pasteOpen && !repoOpen}
         bar={bar}
         empty={{
           description: emptyText,
@@ -2360,6 +2384,7 @@ export default function SkillsTab({
         reveal={revealRow}
         onRevealed={() => setRevealRow(null)}
         onDupHover={dupHover}
+        onFromRepo={install ? (repo) => repoFlow.current?.openRepo(repo) : undefined}
         onKeepThis={(kept, other, at) => void keepThis(kept, other, at)}
         keepBusy={keepBusy}
         // 失效链接的原件已不在，说不上在哪个存放位置、从哪个来源装的：选了存放位置或来源时不列（失效链接的 `只看这些` 时照列）；
@@ -2391,7 +2416,7 @@ export default function SkillsTab({
         onBatch={(press) => void batch(press)}
         onUndo={() => undoRef.current?.()}
         canUndo={canUndo}
-        shortcuts={!manageOpen && !pasteOpen}
+        shortcuts={!manageOpen && !pasteOpen && !repoOpen}
         flash={flash}
         cellNotice={cellNotice}
         onDismissCellNotice={dismissNotice}

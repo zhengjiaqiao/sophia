@@ -1295,10 +1295,10 @@ test("#503 Skills 表加回存放位置列（生效范围后）；MCP 不画（�
   const dv = readFileSync(new URL("../src/DomainView.tsx", import.meta.url), "utf8");
   assert.match(dv, /locationLabel=\{sourceNoun\("skills"\)\}/);
   // #576 画板 1D：抽屉里不写存放位置，只剩说明与「改于 … · N 个文件」；`打开 ↗` 挪到存放位置格（行的 `reveal`）。
-  // #692：认得来源时那一行前面是 `来自 owner/repo ↗`
+  // #692：认得来源时那一行前面是 `来自 owner/repo`（#703 起 GitHub 上的是 `›`，推入合集页）
   assert.match(
     dv,
-    /<div className="mx-detail__readout">\s*\{from \? <FromText from=\{from\} \/> : null\}\s*\{from && readout \? " · " : null\}\s*\{readout \?\? null\}\s*<\/div>/,
+    /<div className="mx-detail__readout">\s*\{from \? <FromText from=\{from\} onOpen=\{onFromRepo\} \/> : null\}\s*\{from && readout \? " · " : null\}\s*\{readout \?\? null\}\s*<\/div>/,
   );
   const skillDetail = dv.slice(
     dv.indexOf("function SkillDetail("),

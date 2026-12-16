@@ -3,7 +3,7 @@
 /// - 页面头左端的滑槽 `我的 ｜ 发现`（`FaceTabs`），两页各记各的，状态归壳（shell/nav.ts）；
 /// - `我的` 下页面头下 10 的一行（`FilterRow`）：左 `生效范围` 胶囊（`全部` `用户级` + 最近活跃的项目 + 末位），
 ///   右端 `存放位置：全部 ▾` 下拉（`SourcePicker`，状态归各页，`useSourceFilter`）；Skills 页在它左边还有
-///   `来源：全部 ▾`（`FromPicker`，`useFromFilter`，#692）。这一行不折行。
+///   `来源：全部 ▾`（`FromPicker`，`useFromFilter`，#692；常驻，#704）。这一行不折行。
 /// 带业务状态（项目列表、各位置的个数），所以是页面层组件，不进 `src/ui`（DESIGN「不进组件库、在页面层合并的」）。
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { KeyboardEvent, ReactNode } from "react";
@@ -22,11 +22,13 @@ import {
   TextField,
   TipLines,
   Tooltip,
+  TruncTip,
 } from "./ui/index.ts";
 import { isProjectKey, type Face, type Location, type ProjectKey } from "./shell/nav.ts";
 import {
   MAX_CHIPS,
   chipProjects,
+  chipRoom,
   dupNotes,
   fitChips,
   listProjects,
@@ -49,6 +51,7 @@ import {
   type FromOption,
 } from "./skillFromView.ts";
 import type { SkillFrom } from "./types.ts";
+import { OwnerAvatar } from "./market/OwnerAvatar.tsx";
 import { t, tn } from "./i18n.ts";
 import "./FilterRow.css";
 
@@ -80,6 +83,9 @@ export interface FilterRowProps {
   onListOpen?: (open: boolean) => void;
   /// 右端：这一页的 `存放位置` 下拉（`useSourceFilter().picker`）
   source?: ReactNode;
+  /// 右端 `存放位置` 左边的 `来源` 下拉（Skills 页，`useFromFilter().picker`）：算放几个项目片时按值留 8ch 的宽算
+  /// （`全部` 更宽时按 `全部`），不随它的值变；长名字先用胶囊右边空着的地方，不够就截断、至少留 8ch，悬停出全名（#704）
+  from?: ReactNode;
   /// 有没有 `全部`（默认有）。安装页的 `位置` 去掉它：装只能装到一个位置（spec R9）
   all?: boolean;
   /// 行首标签（默认 `生效范围`）；null＝不画（安装页：上面已有同名的节名）
@@ -94,7 +100,7 @@ export interface FilterRowProps {
 
 /// 表格上方那一行：`生效范围` + `全部` `用户级` + 项目 + 末位 ……… `存放位置：全部 ▾`。
 /// 位置单选，任何时候都有一颗亮着。前面的项目片至多 6 个、**永远不动**（#671）：放几颗只看这一行的宽，
-/// 末位一律按最大宽预留（在隐藏的量尺里量真实的胶囊）。末位见 `Slot`。
+/// 末位一律按最大宽预留（在隐藏的量尺里量真实的胶囊），`来源` 按值留 8ch 的那一颗算（#704）。末位见 `Slot`。
 /// 一个项目都没有时照画 `全部` `用户级`（2026-09-30 产品负责人真机：不画「太空了」；取代 09-29 的「不画」）
 export function FilterRow({
   recent,
@@ -106,26 +112,35 @@ export function FilterRow({
   listFocus = 0,
   onListOpen,
   source,
+  from,
   all = true,
   rowLabel = t("skills.filter.place"),
   tipOf = (p) => p.path,
   countOf,
   onAddProject,
 }: FilterRowProps) {
+  const rowRef = useRef<HTMLDivElement>(null);
   const chipsRef = useRef<HTMLDivElement>(null);
+  const rightRef = useRef<HTMLDivElement>(null);
+  const fromRef = useRef<HTMLDivElement>(null);
   const rulerRef = useRef<HTMLDivElement>(null);
+  const fromRulerRef = useRef<HTMLDivElement>(null);
+  const hasFrom = from != null;
+  const hasSource = source != null;
   /// 放得下几个项目片；null＝还没量（先按 6 个画，不据它记末位）
   const [limit, setLimit] = useState<number | null>(null);
   const ruled = measuredProjects(recent);
   const ruledKey = ruled.map((p) => `${p.key}\t${p.label}`).join("\n");
   const recentKey = recent.map((p) => p.key).join("\n");
 
-  // 量：胶囊那一格的宽（整行减去右端下拉与间隔，flex 已经分好）、量尺里每一颗胶囊的宽。
-  // 那一格变宽窄（窗口、右端下拉换了字）、字体晚到（量尺变大小）都重量
+  // 量：胶囊能用的宽（`chipRoom`：行宽减去右端下拉；`来源` 按量尺里那一颗的宽——值留最小宽度 8ch，
+  // `全部` 更宽时按 `全部`——不按此刻的值）、
+  // 量尺里每一颗胶囊的宽。窗口变宽窄、`存放位置` 换了字、字体晚到（量尺变大小）都重量；
+  // 不量胶囊那一格：`来源` 吃的是它右边空着的地方，按它量，选了长名字前面就会少放几颗（#704）
   useLayoutEffect(() => {
-    const cell = chipsRef.current;
+    const row = rowRef.current;
     const ruler = rulerRef.current;
-    if (!cell || !ruler) return;
+    if (!row || !ruler) return;
     const measure = () => {
       const items = [...ruler.querySelectorAll<HTMLElement>('[role="listitem"]')].map((el) =>
         el.getBoundingClientRect(),
@@ -135,9 +150,22 @@ export function FilterRow({
       if (items.length !== ruled.length + lead + 3) return;
       const left = ruler.getBoundingClientRect().left;
       const widths = new Map(ruled.map((p, i) => [p.key, items[i + lead + 1].width]));
+      // 右端：有 `来源` 时量它右边那一截（`存放位置` 与间隔），再加量尺里的 `来源`（值留 8ch）；没有时量右端最左那一颗到行尾
+      const rowRight = row.getBoundingClientRect().right;
+      const fromBox = fromRef.current?.getBoundingClientRect();
+      const first = rightRef.current?.firstElementChild?.getBoundingClientRect();
+      const rest = fromBox ? rowRight - fromBox.right : first ? rowRight - first.left : 0;
+      // 向上取整：差零点几像素值就会多截一个字。量按钮本身（外面还包着一层提示包层）
+      const fromBox0 = fromRulerRef.current?.querySelector("button")?.getBoundingClientRect();
+      const fromBase = fromBox0 ? Math.ceil(fromBox0.width) : null;
       setLimit(
         fitChips(recent, {
-          width: cell.clientWidth,
+          width: chipRoom({
+            row: row.clientWidth,
+            gap: parseFloat(getComputedStyle(row).columnGap) || 0,
+            rest,
+            fromBase,
+          }),
           fixed: items[lead].right - left,
           gap: items[1].left - items[0].right,
           slot: Math.max(items[items.length - 2].width, items[items.length - 1].width),
@@ -148,12 +176,14 @@ export function FilterRow({
     measure();
     if (typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(measure);
-    observer.observe(cell);
+    observer.observe(row);
     observer.observe(ruler);
+    // 右端各颗下拉（`存放位置` 换了字变宽窄）；`来源` 变宽窄算出来不变，量了也无妨
+    for (const el of rightRef.current?.children ?? []) observer.observe(el);
     return () => observer.disconnect();
     // 候选变了才换量法；recent 每次渲染是新数组，按内容比
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ruledKey, recentKey, all, rowLabel]);
+  }, [ruledKey, recentKey, all, rowLabel, hasFrom, hasSource]);
 
   const { chips, rest } = chipProjects(recent, limit ?? MAX_CHIPS);
   // 末位记住的：壳给了就用壳的，不然自己记（安装页）
@@ -212,7 +242,7 @@ export function FilterRow({
     onListOpen?.(false);
   };
   return (
-    <div className="filter-row">
+    <div className="filter-row" ref={rowRef}>
       <div className="filter-row__chips" ref={chipsRef}>
         <ChipRow
           label={rowLabel ?? undefined}
@@ -250,7 +280,16 @@ export function FilterRow({
           )}
         </ChipRow>
       </div>
-      {source ? <div className="filter-row__source">{source}</div> : null}
+      {hasFrom || hasSource ? (
+        <div className="filter-row__source" ref={rightRef}>
+          {hasFrom ? (
+            <div className="filter-row__from" ref={fromRef}>
+              {from}
+            </div>
+          ) : null}
+          {source}
+        </div>
+      ) : null}
       {/* 量尺：同一种胶囊排成一行，不占位、看不见、读屏与键盘都到不了 */}
       <div className="filter-row__ruler" ref={rulerRef} aria-hidden="true" inert>
         <ChipRow label={rowLabel ?? undefined} wrap={false}>
@@ -268,6 +307,16 @@ export function FilterRow({
             measure
           />
         </ChipRow>
+        {hasFrom ? (
+          <div className="filter-row__from-ruler" ref={fromRulerRef}>
+            <FilterTrigger
+              keyText={t("skills.filter.fromKey")}
+              value={t("skills.filter.all")}
+              open={false}
+              onToggle={() => undefined}
+            />
+          </div>
+        ) : null}
       </div>
       {restOpen && slotRef.current && view.kind !== "none" ? (
         <ProjectList
@@ -473,7 +522,7 @@ export function ProjectList({
 }
 
 /// 筛选行右端下拉的触发处（`存放位置：全部 ˅` 与 `来源：全部 ˅` 共用）：键名（`ink-mute`）+ 当前值（`ink`）+ `˅`，
-/// 平贴、手靠近出 `surface` 底
+/// 平贴、手靠近出 `surface` 底。值被截断时悬停出完整的值（`TruncTip`，#704）
 function FilterTrigger({
   keyText,
   value,
@@ -486,17 +535,19 @@ function FilterTrigger({
   onToggle: (at: HTMLElement) => void;
 }) {
   return (
-    <button
-      type="button"
-      className={`filter-source${open ? " is-open" : ""}`}
-      aria-haspopup="menu"
-      aria-expanded={open}
-      onClick={(e) => onToggle(e.currentTarget)}
-    >
-      <span className="filter-source__key">{keyText}</span>
-      <span className="filter-source__value">{value}</span>
-      <IconChevronDown className="filter-source__chevron" />
-    </button>
+    <TruncTip content={value} fit="shrink">
+      <button
+        type="button"
+        className={`filter-source${open ? " is-open" : ""}`}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        onClick={(e) => onToggle(e.currentTarget)}
+      >
+        <span className="filter-source__key">{keyText}</span>
+        <span className="filter-source__value">{value}</span>
+        <IconChevronDown className="filter-source__chevron" />
+      </button>
+    </TruncTip>
   );
 }
 
@@ -585,6 +636,7 @@ export function useSourceFilter(labels: ReadonlyArray<string> | null) {
 
 /// Skills 筛选行的 `来源` 下拉（#692，DESIGN「位置页 › 筛选行」）：在 `存放位置` 左边，同一个触发处。
 /// 单子：`全部`（不写数）｜分隔｜各来源（按个数降序、同数按名字，行尾个数）｜最后 `未知` + 灰字 `无法识别来源`。
+/// GitHub 上的来源名前放作者头像（#708）；触发处只写字，同 `存放位置`（值的 8ch 与项目片预留不变）。
 /// 来源（含 `未知`）超过 8 个时顶上出搜索框，照末位的单子：钉在顶上、打开即落在搜索框，↓ 进单子、回车选第一项
 export function FromPicker({
   options,
@@ -629,6 +681,10 @@ export function FromPicker({
   );
 }
 
+/// 菜单在浮层里默认最宽 320（`Menu`）；有头像一列时加上头像 16 与其后的 8，名字能放的宽与没有头像时一样（#708）
+const MENU_MAX_WIDTH = 320;
+const AVATAR_COLUMN = 16 + 8;
+
 function FromList({
   anchor,
   options,
@@ -653,6 +709,15 @@ function FromList({
     o.key === UNKNOWN_FROM ? `${unknownName} ${unknownNote}` : o.label;
   const searching = searchable && query.trim() !== "";
   const shown = searching ? options.filter((o) => matchFrom(visible(o), query)) : options;
+  // 头像一列（#708，16 同发现页的卡）：有 GitHub 来源才有这一列；`全部`、`未知`、别处的来源在这一列留同宽的空位，
+  // 名字同一条左沿。按全部来源定、不按搜索剩下的，搜索时左沿不跳
+  const avatars = options.some((o) => o.owner !== null);
+  const lead = (owner: string | null) =>
+    !avatars ? undefined : owner !== null ? (
+      <OwnerAvatar owner={owner} />
+    ) : (
+      <span className="filter-from__blank" aria-hidden="true" />
+    );
   // 有搜索框时打开即落在搜索框（浮层第一帧隐藏，隔一帧再聚焦，同 ProjectList）；没有时由 Menu 落在当前项
   useEffect(() => {
     if (!searchable) return;
@@ -691,14 +756,23 @@ function FromList({
         </div>
       ) : null}
       <div ref={listRef}>
-        <Menu label={label} autoFocus={!searchable}>
+        <Menu
+          label={label}
+          autoFocus={!searchable}
+          maxWidth={avatars ? MENU_MAX_WIDTH + AVATAR_COLUMN : undefined}
+        >
           {/* 搜索时只列匹配的来源：`全部` 不是一个来源，回车要选到第一个匹配的 */}
           {searching ? null : (
             <>
-              <MenuItem kind="radio" checked={value === null} onSelect={() => onPick(null)}>
+              <MenuItem
+                kind="radio"
+                checked={value === null}
+                icon={lead(null)}
+                onSelect={() => onPick(null)}
+              >
                 {t("skills.filter.all")}
               </MenuItem>
-              <MenuSeparator />
+              {options.length > 0 ? <MenuSeparator /> : null}
             </>
           )}
           {shown.map((o) =>
@@ -709,6 +783,7 @@ function FromList({
                 checked={value === o.key}
                 count={o.count}
                 note={unknownNote}
+                icon={lead(null)}
                 onSelect={() => onPick(o.key)}
               >
                 {unknownName}
@@ -719,6 +794,7 @@ function FromList({
                 kind="radio"
                 checked={value === o.key}
                 count={o.count}
+                icon={lead(o.owner)}
                 onSelect={() => onPick(o.key)}
               >
                 {o.label}
@@ -733,7 +809,7 @@ function FromList({
 
 /// Skills 页的来源筛选（#692）：`froms` 是当前生效范围、存放位置筛选下每一行的来源（认不出的给 null），
 /// 还没读回来时给 null。不管筛选框。选过的来源不在了（换了生效范围、存放位置）回到 `全部`、记着的也忘掉（同 `useSourceFilter`）；
-/// 一个认得的来源都没有时不画这颗（`picker` 为 null）
+/// 常驻（#704，同 `存放位置`）：一个认得的来源都没有时单子里只有 `全部`（+ `未知`）
 export function useFromFilter(froms: ReadonlyArray<SkillFrom | null | undefined> | null) {
   const [picked, setPicked] = useState<string | null>(null);
   const loaded = froms !== null;
@@ -755,7 +831,6 @@ export function useFromFilter(froms: ReadonlyArray<SkillFrom | null | undefined>
     keeps: (from: SkillFrom | null | undefined) => value === null || fromKey(from) === value,
     /// 回到 `全部`（去处理：要看的那一行不能被来源筛掉）
     clear: () => setPicked(null),
-    picker:
-      options === null ? null : <FromPicker options={options} value={value} onChange={setPicked} />,
+    picker: <FromPicker options={options} value={value} onChange={setPicked} />,
   };
 }

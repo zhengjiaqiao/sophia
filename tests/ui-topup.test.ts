@@ -153,7 +153,8 @@ test("推入页返回后焦点回到入口键：入口键交给 returnFocus，�
 });
 
 test("发现页推入层返回后焦点回到入口：点击时记下入口，每一层都把它交给 PushedPage（#438）", () => {
-  const flow = read("src/market/DiscoverFlow.tsx");
+  // 层栈的接线 #703 起在 `useLayerStack`（`发现` 与 `我的` 抽屉推入的合集页共用）
+  const flow = read("src/market/useLayerStack.tsx");
   // 捕获阶段记下点击（先于 React 的点击处理），推入时据它算入口
   assert.match(flow, /addEventListener\("click", onClick, true\)/);
   assert.match(flow, /entryOf\(clicked\.current/);

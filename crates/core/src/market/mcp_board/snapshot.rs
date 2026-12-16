@@ -33,7 +33,7 @@ pub struct BoardServer {
     /// 仓库累计 star
     #[serde(default)]
     pub stars: Option<u64>,
-    /// 近一周新增；没有近一周数据（上线头 7 天、随包快照、仓库新出现）为 None
+    /// 近一周新增；没有近一周数据（上线第一天、随包快照、仓库新出现）为 None
     #[serde(default)]
     pub weekly: Option<u64>,
 }

@@ -12,7 +12,7 @@ export interface UpdateDrawerLineProps {
 }
 
 /// 行抽屉的末行（DESIGN「位置页 › 表格」skill 抽屉）：`有新版本 · 看改动 ↗`
-/// （句后浅键 `inline`，打开这个文件夹在 GitHub 上的提交记录；#673）。来自哪个仓库写在上一行的 `来自 owner/repo ↗`
+/// （句后浅键 `inline`，打开这个文件夹在 GitHub 上的提交记录；#673）。来自哪个仓库写在上一行的 `来自 owner/repo ›`
 /// （#692：来自只说一次）。`更新` 键常驻在行上（`UpdateKey`），同一个动作只放一处
 export function UpdateDrawerLine({ info, failed }: UpdateDrawerLineProps) {
   const line = drawerLine(info);

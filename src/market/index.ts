@@ -37,4 +37,6 @@ export type { DiscoverFlowProps, InstallContext } from "./DiscoverFlow.tsx";
 // ── `我的` 页面头的「从链接安装 / 从配置安装」（#624）──
 export { PasteInstall, PasteKey } from "./PasteInstall.tsx";
 export type { PasteInstallProps } from "./PasteInstall.tsx";
+export { RepoFlow } from "./RepoFlow.tsx";
+export type { RepoFlowHandle } from "./RepoFlow.tsx";
 export type { InstalledRow } from "./installView.ts";

@@ -115,3 +115,10 @@ test("名词不当参数拼进句子：English 的存放位置 / 配置文件各
   assert.equal(manageSources(), "存放位置");
   assert.equal(t("sources.folder.noun"), "文件夹");
 });
+
+test("#704 筛选行右端下拉的键名：English 冒号后是不换行空格（键名是一段 flex 子项，普通的尾空格会被吞掉，`Source:mattpocock`）", () => {
+  inLang("en", () => {
+    assert.equal(t("skills.filter.sourceKey"), "Location: ");
+    assert.equal(t("skills.filter.fromKey"), "Source: ");
+  });
+});

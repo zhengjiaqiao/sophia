@@ -362,11 +362,7 @@ html[data-input="keyboard"] .dsc-rank:has(.dsc-rank__open:focus)::before {
   white-space: pre;
 }
 
-.dsc-avatar {
-  flex-shrink: 0;
-  border-radius: var(--radius-mark);
-  background: var(--surface);
-}
+/* 发布者头像 `.dsc-avatar` 在 OwnerAvatar.css（「我的」页的来源单子与抽屉也用，#708） */
 
 /* ---- 完整榜单（BoardPage，DESIGN「发现与安装 › 完整榜单」）：页头右端 `3 分钟前更新` 14 ink-faint + 刷新
    （图标键 28、图形 12；键与字不另留间距，键里图形两侧的 8 就是间距；按下超过 0.3 秒原位换成一个转动的圆，

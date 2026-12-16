@@ -2038,6 +2038,12 @@ textarea,
   transition: color var(--motion-fast) var(--ease-mech);
 }
 
+/* 放在一句话里（`inline`，抽屉来历行的 `来自 owner/repo ›`，#703）：字号、行高随那一句（同句后浅键 #679） */
+.ss-sentencekey--inline {
+  font-size: inherit;
+  line-height: inherit;
+}
+
 .ss-sentencekey:is(:hover, :focus-visible),
 .ss-noticequeue__key:is(:hover, :focus-visible, [aria-expanded="true"]) {
   color: var(--ink);

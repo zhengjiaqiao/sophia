@@ -574,7 +574,7 @@ function McpDiscover({ query, onPush, reloadKey = 0 }: DiscoverShared) {
       ) : null}
       {board ? (
         <>
-          {/* 没有近一周数据（上线头 7 天、随包快照）时只出总榜 */}
+          {/* 没有近一周数据（上线第一天、随包快照）时只出总榜 */}
           {board.weekShelf ? (
             <McpShelf
               week

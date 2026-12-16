@@ -4,6 +4,7 @@ import {
   MAX_CHIPS,
   addedProject,
   chipProjects,
+  chipRoom,
   dupNotes,
   fitChips,
   listProjects,
@@ -231,6 +232,45 @@ test("一个项目片都放不下：前面一颗都不露，项目全在末位",
     project: proj(8),
     selected: true,
   });
+});
+
+/// #704 真机量的数（1250 宽窗口，行宽 984，间隔 12）：`生效范围` + `全部` + `用户级` 178、项目片 149 149 72 128、
+/// 末位预留 216；`来源` 右沿到行尾 128（`存放位置：全部 ˅` 128 + 与 `来源` 间 8 − 右端向外扩的 8，按 AX 边界读：
+/// 1250 宽行尾 1216、`来源` 右沿 1088），`来源：全部 ˅` 100（选了 `mattpocock/skills` 时 182）
+const real = (row: number, fromBase: number | null): ChipMetrics => ({
+  width: chipRoom({ row, gap: 12, rest: 128, fromBase }),
+  fixed: 178,
+  gap: 6,
+  slot: 216,
+  widthOf: (key) => ({ p1: 149, p2: 149, p3: 72, p4: 128 })[key.slice("project:/w/".length)] ?? 0,
+});
+
+test("#704 胶囊能用的宽：右端按 `来源：全部 ˅` 算，没有右端时整行都给胶囊", () => {
+  assert.equal(chipRoom({ row: 984, gap: 12, rest: 128, fromBase: 100 }), 744);
+  // 没有 `来源`（MCP 页）：只减 `存放位置`
+  assert.equal(chipRoom({ row: 984, gap: 12, rest: 128, fromBase: null }), 844);
+  // 右端什么都没有（安装页、MCP 页还没有存放位置时）：不减间隔
+  assert.equal(chipRoom({ row: 984, gap: 12, rest: 0, fromBase: null }), 984);
+});
+
+test("#704 项目片个数不随 `来源` 选了什么变：长名字不进算式，1250 宽四个都露出", () => {
+  const four = list(4);
+  // 修前按胶囊那一格量：选了 182 宽的长名字，格宽 984 - 12 - 128 - 182 = 662，只放得下 1 颗 + 末位
+  assert.equal(fitChips(four, { ...real(984, 100), width: 984 - 12 - 128 - 182 }), 1);
+  // 修后：不论此刻写的是 `全部` 还是长名字，都按 100 算
+  assert.equal(fitChips(four, real(984, 100)), 4);
+  // 1100 宽（行宽 834）：放 1 颗 + 末位，长名字用末位预留出来的空当
+  assert.equal(fitChips(four, real(834, 100)), 1);
+});
+
+test("#704 `来源` 的值至少留 8ch：按 `来源：` + 8ch + `˅`（真机约 130）预留，窗口窄时前面少放", () => {
+  const four = list(4);
+  // 1250 宽（行宽 984）：四个照样都露出，长名字截到 `mattpoco…`
+  assert.equal(fitChips(four, real(984, 130)), 4);
+  // 行宽 950（窗口约 1216）：按 `全部` 的 100 算放得下四个，按 130 算放不下，退到 1 颗 + 末位
+  // （少的不止一颗：一旦有收起来的，末位按最大宽 216 预留，#671）
+  assert.equal(fitChips(four, real(950, 100)), 4);
+  assert.equal(fitChips(four, real(950, 130)), 1);
 });
 
 test("R2 来源下拉：只列当前位置里有的来源，按行数从多到少，右侧带条数", () => {

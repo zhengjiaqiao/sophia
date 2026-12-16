@@ -12,6 +12,8 @@ use tauri::test::MockRuntime;
 const PACKAGE: &[u8] = b"the update package bytes";
 /// 慢慢出数据的那几个测试用的包：要比测速的一段长
 const BIG: &[u8] = &[7u8; 16 * 1024];
+/// 速度正常的那个测试用的包：按它的速度要下 600 多毫秒，跨过两段测速
+const LONG: &[u8] = &[7u8; 128 * 1024];
 const NEW: &str = "9.9.9";
 
 /// 测试用的时限：短到几秒内跑完，比例与正式的一样（连接 < 查清单）
@@ -24,7 +26,7 @@ const QUICK: Limits = Limits {
     direct: true,
 };
 
-/// 每 50 毫秒出 `chunk` 个字节：256 是 5 KB/s（低于 QUICK 的 16 KB/s），2048 是 40 KB/s
+/// 每 50 毫秒出 `chunk` 个字节：256 是 5 KB/s（低于 QUICK 的 16 KB/s）
 fn paced(chunk: usize) -> Reply {
     Reply::Paced {
         bytes: BIG,
@@ -39,7 +41,7 @@ enum Reply {
     Json(String),
     Bytes(&'static [u8]),
     Status(u16),
-    /// 一点一点地出：每隔 `every` 出 `chunk` 个字节
+    /// 一点一点地出：平均每隔 `every` 出 `chunk` 个字节
     Paced {
         bytes: &'static [u8],
         chunk: usize,
@@ -108,11 +110,30 @@ fn answer(mut stream: TcpStream, routes: &[(&str, Reply)], seen: &Mutex<Vec<Stri
                 "HTTP/1.1 200 X\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                 bytes.len()
             );
-            for part in bytes.chunks(chunk) {
-                if stream.write_all(part).and_then(|_| stream.flush()).is_err() {
+            // 按时间表出：到第 k 个 `every` 时共该出 k+1 块。机器忙、睡过头时醒来一并补上，
+            // 出的速度不因此低于说好的（原来每睡一觉出一块，睡过头就真的变慢，速度正常的测试会被测成慢）
+            let started = Instant::now();
+            let mut sent = 0;
+            for tick in 1u32.. {
+                let due = ((started.elapsed().as_nanos() / every.as_nanos()) as usize + 1)
+                    .saturating_mul(chunk)
+                    .min(bytes.len());
+                if due > sent {
+                    if stream
+                        .write_all(&bytes[sent..due])
+                        .and_then(|_| stream.flush())
+                        .is_err()
+                    {
+                        return;
+                    }
+                    sent = due;
+                }
+                if sent == bytes.len() {
                     return;
                 }
-                std::thread::sleep(every);
+                std::thread::sleep(
+                    (started + every * tick).saturating_duration_since(Instant::now()),
+                );
             }
             return;
         }
@@ -422,10 +443,18 @@ fn the_last_line_is_downloaded_even_when_slow() {
 #[test]
 fn github_at_a_normal_speed_keeps_its_line() {
     let signer = Signer::new();
-    let sig = signer.sign(BIG, Some(NEW));
-    // 下完要 400 毫秒，比测速的一段长，速度在门槛之上
-    let github = serve_line(&sig, paced(2048));
-    let cos = serve_line(&sig, Reply::Bytes(BIG));
+    // 200 KB/s，是门槛（16 KB/s）的 12 倍多；下完要 640 毫秒，比测速的一段长，测速至少判过一段。
+    // 一段里差不多要停住 270 多毫秒才会测成慢（服务器按时间表补齐，见 `answer`）
+    let sig = signer.sign(LONG, Some(NEW));
+    let github = serve_line(
+        &sig,
+        Reply::Paced {
+            bytes: LONG,
+            chunk: 2048,
+            every: Duration::from_millis(10),
+        },
+    );
+    let cos = serve_line(&sig, Reply::Bytes(LONG));
     let app = app(&signer);
     let lines = lines(&[&github.url("/latest.json"), &cos.url("/latest.json")]);
     let found = run(check(app.handle(), &lines, &QUICK))
@@ -433,7 +462,8 @@ fn github_at_a_normal_speed_keeps_its_line() {
         .expect("有新版");
 
     let (update, bytes) = run(download(app.handle(), &lines, &found, &QUICK, |_| {})).unwrap();
-    assert_eq!(bytes, BIG);
+    // 包有 128 KB，不同时不整段打出来
+    assert!(bytes == LONG, "{} bytes", bytes.len());
     assert_eq!(update.download_url.as_str(), github.url("/pkg"));
     assert!(cos.hits().is_empty(), "{:?}", cos.hits());
 }

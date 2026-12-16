@@ -31,7 +31,7 @@ export function chipProjects(
 
 /// 量出来的这一行（`FilterRow` 在隐藏的量尺里量真实的胶囊）
 export interface ChipMetrics {
-  /// 胶囊能用的宽：胶囊那一格（`filter-row__chips`）此刻的宽
+  /// 胶囊能用的宽（`chipRoom`；不量胶囊那一格：它随 `来源` 的值变宽变窄）
   width: number;
   /// 行首标签 + 8 + `全部` + 间隔 + `用户级`：任何时候都在
   fixed: number;
@@ -42,6 +42,16 @@ export interface ChipMetrics {
   slot: number;
   /// 某个项目片的宽；量尺里没有它时给 0（不会发生：量尺里放的就是前 6 个）
   widthOf: (key: string) => number;
+}
+
+/// 胶囊能用的宽（#704）：这一行的宽减去右端下拉占的宽与间隔。
+/// - `rest`：`来源` 右沿到行尾（`存放位置` 下拉 + 与 `来源` 间的 8 − 右端向外扩的 8，真机 128）；右端什么都没有时为 0；
+/// - `fromBase`：`来源` 下拉按值留最小宽度（8ch，`全部` 更宽时按 `全部`）的宽算（量尺里量），不按此刻的值；
+///   没有 `来源`（MCP 页、安装页）为 null。选了长名字、这一范围里一个认得的来源都没有，前面放几颗都不变；
+///   长名字先用胶囊右边空着的地方，不够就截断，至少看得到约 8 个字符
+export function chipRoom(m: { row: number; gap: number; rest: number; fromBase: number | null }) {
+  const right = m.rest + (m.fromBase ?? 0);
+  return right > 0 ? m.row - m.gap - right : m.row;
 }
 
 /// 这一行放得下几个项目片（0–6）：从 6 个往下试，有收起来的项目时连同末位的预留宽一起算，放得下为止

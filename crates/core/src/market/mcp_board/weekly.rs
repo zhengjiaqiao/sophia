@@ -1,7 +1,8 @@
 //! 近一周新增 star（#695 已定第 3 条）：每日任务存一份各仓库的累计 star，今天减 7 天前。
 //! GitHub 的 stargazers 列表对公开仓库已不可用、Events API 越热越不准（决策记录里有实测），只能自己攒。
 //!
-//! 漏跑容错：7 天前那份没有时依次用 8、6、9 天前的（离 7 天最近的那份）；都没有（上线头 7 天）就没有近一周，
+//! 漏跑容错：7 天前那份没有时依次用 8、6、9 天前的（离 7 天最近的那份）；都没有时用 1–5 天前里最早的那份
+//! （上线头几天，产品负责人 2026-12-16：先出、天数不足 7 天也照叫近一周），连 1 天前的也没有才没有近一周，
 //! 首屏只出 `总榜`。那一天才出现的仓库没有基数，不进近一周（不能拿累计数当一周的数）。
 
 use serde::{Deserialize, Serialize};
@@ -20,8 +21,8 @@ pub struct StarsDay {
 /// 存档留多少天（够 7 天前、再容几次漏跑）
 pub const KEEP_DAYS: i64 = 14;
 
-/// 依次试的「几天前」
-const BASE_AGES: [i64; 4] = [7, 8, 6, 9];
+/// 依次试的「几天前」：先 6–9 天里离 7 天最近的，再 1–5 天里最早的。不用 10 天以前的（那就不止一周了）
+const BASE_AGES: [i64; 9] = [7, 8, 6, 9, 5, 4, 3, 2, 1];
 
 /// `YYYY-MM-DD` → 1970-01-01 起的天数（公历，Howard Hinnant 的 days_from_civil）
 pub fn day_number(date: &str) -> Option<i64> {
@@ -60,7 +61,7 @@ pub fn date_of_unix(secs: u64) -> String {
     date_of((secs / 86_400) as i64)
 }
 
-/// 算近一周用哪一天的存档：离 7 天最近、在 6–9 天前之间的那份。没有为 None
+/// 算近一周用哪一天的存档：6–9 天前里离 7 天最近的那份，没有就用 1–5 天前里最早的。都没有为 None
 pub fn base_day<'a>(today: &str, archive: &'a [StarsDay]) -> Option<&'a StarsDay> {
     let t = day_number(today)?;
     BASE_AGES.iter().find_map(|age| {
@@ -135,9 +136,35 @@ mod tests {
             base_day("2026-12-15", &archive).map(|d| d.date.as_str()),
             Some("2026-12-08")
         );
-        // 上线头几天：没有 6–9 天前的
-        assert!(base_day("2026-12-15", &[day("2026-12-14", &[])]).is_none());
+        // 只有今天的、或只有 10 天以前的：没有近一周
+        assert!(base_day("2026-12-15", &[day("2026-12-15", &[])]).is_none());
         assert!(base_day("2026-12-15", &[day("2026-12-05", &[])]).is_none());
+    }
+
+    #[test]
+    fn early_days_fall_back_to_the_oldest_within_five_days() {
+        // 上线第 2 天：只有昨天的
+        let archive = vec![day("2026-12-16", &[]), day("2026-12-17", &[])];
+        assert_eq!(
+            base_day("2026-12-17", &archive).map(|d| d.date.as_str()),
+            Some("2026-12-16")
+        );
+        // 上线第 4 天：1–5 天前里用最早的（3 天前），不用昨天的
+        let archive = vec![
+            day("2026-12-16", &[]),
+            day("2026-12-17", &[]),
+            day("2026-12-18", &[]),
+        ];
+        assert_eq!(
+            base_day("2026-12-19", &archive).map(|d| d.date.as_str()),
+            Some("2026-12-16")
+        );
+        // 6–9 天里有一份就用它，不看 1–5 天的
+        let archive = vec![day("2026-12-09", &[]), day("2026-12-12", &[])];
+        assert_eq!(
+            base_day("2026-12-15", &archive).map(|d| d.date.as_str()),
+            Some("2026-12-09")
+        );
     }
 
     #[test]

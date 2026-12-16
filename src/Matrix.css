@@ -536,6 +536,17 @@ html[data-input="keyboard"] .mx-name:focus {
   color: var(--ink-faint);
 }
 
+/* `来自 owner/repo` 里来源名前的作者头像（#708，16 同发现页的卡）：头像与名字不拆行；头像压在字的中线上 */
+.mx-detail__from {
+  white-space: nowrap;
+}
+
+.mx-detail__from-avatar {
+  display: inline-flex;
+  vertical-align: -3px;
+  margin-right: var(--space-xxs);
+}
+
 /* 整格是命中区 */
 .mx-cell {
   position: relative;

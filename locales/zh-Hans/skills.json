@@ -159,6 +159,7 @@
   "skills.filter.searchFrom": "搜索来源",
   "skills.filter.searchFromCount": "搜索 {count} 个来源",
   "skills.detail.from": "来自 {repo}",
+  "skills.detail.fromName": "来自 {repo}，查看合集",
   "skills.orphan.origin": "不在了",
   "skills.orphan.tip": "原件不在了，点一下清除这条软链接",
   "skills.orphan.selectReason": "原件不在了，没有可加上或移除的",

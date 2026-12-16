@@ -193,7 +193,7 @@ export function commitsUrl(repo: string, branch: string, path: string): string {
   return ["https://github.com", ...seg(repo), "commits", ...seg(branch), ...seg(path)].join("/");
 }
 
-/// 抽屉末行：`有新版本` + `看改动 ↗`（来自哪个仓库在上一行 `来自 owner/repo ↗`，#692：来自只说一次）
+/// 抽屉末行：`有新版本` + `看改动 ↗`（来自哪个仓库在上一行 `来自 owner/repo ›`，#692：来自只说一次）
 export function drawerLine(u: UpdateInfo): { text: string; url: string } {
   return {
     text: t("market.update.hasNew"),

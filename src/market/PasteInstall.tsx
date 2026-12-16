@@ -6,11 +6,14 @@
 /// - 开没开归页面（`open`）：应用菜单「从链接安装… / 从配置安装…」在切到 `我的` 之前就交给页面
 /// - 装完：推入页滑回，底部居中那一窗照常，撤销随它走（#509）；表格跳到新装的那一行（`onLanded`），
 ///   跳过去不收起那一窗、不作废撤销
-import type { RefObject } from "react";
+/// - 抽屉里 `来自 owner/repo ›` 推入的合集那一叠（#703，`RepoFlow`）经 `layers` 挂进来：与上面两页共用装完那一窗
+///   （这一面只一窗、⌘Z 只指一份）
+import type { ReactNode, RefObject } from "react";
 import { t } from "../i18n.ts";
 import type { AppFault } from "../backendError.ts";
 import { AddButton } from "../ui/index.ts";
 import type { InstallContext } from "./DiscoverFlow.tsx";
+import type { InstalledNotice } from "./InstalledToast.tsx";
 import type { InstalledRow, SkillHandle } from "./installView.ts";
 import { JsonPage } from "./JsonPage.tsx";
 import { LinkPage } from "./LinkPage.tsx";
@@ -58,6 +61,8 @@ export interface PasteInstallProps {
   onLanded?: (row: InstalledRow) => void;
   /// 返回时焦点还给的入口（页面头那颗键）
   returnFocus?: () => HTMLElement | null;
+  /// 同一面别的推入页（合集那一叠，`RepoFlow`）：拿到这里的「装上了」（底部居中那一窗），画在推入页与那一窗之间
+  layers?: (done: (notice: InstalledNotice) => void) => ReactNode;
   service?: MarketService;
 }
 
@@ -74,6 +79,7 @@ export function PasteInstall({
   onHandle,
   onLanded,
   returnFocus,
+  layers,
   service,
 }: PasteInstallProps) {
   const installed = useInstalled({
@@ -118,6 +124,7 @@ export function PasteInstall({
           />
         )
       ) : null}
+      {layers?.(installed.done)}
       {installed.toasts}
     </>
   );

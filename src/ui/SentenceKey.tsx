@@ -7,7 +7,8 @@ import { IconChevronDown } from "./icons.tsx";
 ///
 /// 箭头是抽屉拉手那一枚（`IconChevronDown`），按 `glyph` 定朝向、不转动：
 /// - `forward` ›（默认）：在 Sophia 里是「跳到别处」（托盘 `还有 N 项 ›` 去用量页），点了推入另一页——
-///   发现页节头的 `全部 ›`（2026-12-04 #658）
+///   发现页节头的 `全部 ›`（2026-12-04 #658）、Skills 抽屉来历行的 `来自 owner/repo ›`（推入合集页，#703；
+///   放在 13 号的来历一句里，给 `inline`）
 /// - `down` ˅ / `up` ˄：原位显示其余的 `其余 N 个 ˅`、收回的 `收起 ˄`——合集页的长节（#651）、修改生效范围的
 ///   去处列表（#663）。一颗键两种状态，调用方给 `expanded` 与 `controls`
 export interface SentenceKeyProps {
@@ -21,6 +22,8 @@ export interface SentenceKeyProps {
   expanded?: boolean;
   /// 原位开合的那一种：`aria-controls` 指向它开合的列表
   controls?: string;
+  /// 放在一句话里（抽屉来历行的 `来自 owner/repo ›`）：字号、行高随那一句，不取单独放时的 14（同句后浅键，#679）
+  inline?: boolean;
 }
 
 export function SentenceKey({
@@ -30,11 +33,12 @@ export function SentenceKey({
   glyph = "forward",
   expanded,
   controls,
+  inline = false,
 }: SentenceKeyProps) {
   return (
     <button
       type="button"
-      className="ss-sentencekey"
+      className={inline ? "ss-sentencekey ss-sentencekey--inline" : "ss-sentencekey"}
       aria-label={ariaLabel}
       aria-expanded={expanded}
       aria-controls={controls}

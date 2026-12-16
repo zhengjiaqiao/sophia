@@ -668,9 +668,13 @@ export default function App() {
     void api.setMenuState(menu).catch(() => undefined);
   }, [menu.undo, menu.filter, menu.back, menu.switchProject]);
 
-  /// `我的` 表格上方那一行（R2）：左 `位置` 胶囊归壳（位置两页各记各的），右端 `来源` 下拉归各页（`source`）；
-  /// 项目单子每一项的个数也归各页（`countOf`：这一页在这个位置有几行）
-  const filterBar = (source: ReactNode, countOf?: (location: Location) => number) => (
+  /// `我的` 表格上方那一行（R2）：左 `位置` 胶囊归壳（位置两页各记各的），右端 `存放位置` 下拉归各页（`source`），
+  /// Skills 页另有 `来源` 下拉（`from`，#692）；项目单子每一项的个数也归各页（`countOf`：这一页在这个位置有几行）
+  const filterBar = (
+    source: ReactNode,
+    countOf?: (location: Location) => number,
+    from?: ReactNode,
+  ) => (
     <FilterRow
       recent={recentProjects}
       location={locationOf(nav)}
@@ -681,6 +685,7 @@ export default function App() {
       listFocus={projectList.focus}
       onListOpen={(open) => setProjectList((s) => ({ ...s, open }))}
       source={source}
+      from={from}
       countOf={countOf}
       onAddProject={() => void addProjectFromList()}
     />

@@ -11,7 +11,6 @@
 /// 失效画在那一格上，点那一格就是重新链接；原件已不在的孤链照样成一行，点那一格就是清除。
 /// 孤链的批量入口是表格上方那一句（`OrphanNotice`，SkillsTab 放进 `hint` 插槽），不在这张表里。
 import { useEffect, useRef } from "react";
-import { openUrl } from "@tauri-apps/plugin-opener";
 import type { ReactNode } from "react";
 import Matrix, {
   cellKey,
@@ -54,7 +53,17 @@ import {
   type SkillRow,
   type SkillsView,
 } from "./skillsView.ts";
-import { BusySlot, Button, Empty, Mono, Note, Tag, Tooltip, type EmptyArt } from "./ui/index.ts";
+import {
+  BusySlot,
+  Button,
+  Empty,
+  Mono,
+  Note,
+  SentenceKey,
+  Tag,
+  Tooltip,
+  type EmptyArt,
+} from "./ui/index.ts";
 import type { AnchorRect } from "./layerPlace.ts";
 import type {
   Cell,
@@ -65,7 +74,8 @@ import type {
   SkillFrom,
   Target,
 } from "./types.ts";
-import { fromUrl } from "./skillFromView.ts";
+import { fromOwner, fromRepo } from "./skillFromView.ts";
+import { OwnerAvatar } from "./market/OwnerAvatar.tsx";
 import { keepBlockedReason } from "./dupNotice.ts";
 import type { CellFlash } from "./cellFlash.ts";
 import { adviceHolds, agentCopyRow, skillDiffTable, skillDupChoice } from "./skillDiffTable.ts";
@@ -117,6 +127,8 @@ export interface DomainViewProps {
   /// 同名几份各自的读数（文件数、改于、内容指纹）：抽屉那段话据它说一模一样还是哪里不一样
   dupInfo?: Map<string, SkillCopyInfo>;
   onDupHover: (row: SkillRow) => void;
+  /// 抽屉里的 `来自 owner/repo ›`（#703）：推入这个仓库的合集页。不给时来源只写字
+  onFromRepo?: (repo: string) => void;
   /// 点「只留这份」（抽屉里的键，或右键菜单）：留 `kept`、挪走 `other`。一方可以是 agent 自己目录里
   /// 不在任何存放位置里的那一份（抽屉差异表里的那一行，issue #153）
   /// `at`：按下那一刻触发控件的位置——结果的提示小窗锚在这里，抽屉收起、行重排之后也还在原处
@@ -650,6 +662,7 @@ export default function DomainView(props: DomainViewProps) {
         <SkillDetail
           description={description}
           from={overview.installedFrom?.[path]}
+          onFromRepo={props.onFromRepo}
           readout={table === null ? readout : undefined}
           onShow={() => props.onDupHover(row)}
           copies={
@@ -1078,14 +1091,15 @@ function KeepKey({
   );
 }
 
-/// 抽屉里的行详情（#313 R26，画板 v6「SKILLS 我的」；#576 画板 1D）：描述（不截断；读不到不写）｜ 来自 owner/repo ↗ · 改于 … · N 个文件
-/// （#692：认得来源的才有 `来自 …`，GitHub 上的是句后浅键、打开仓库页；同名行没有读数那一行，`来自 …` 单独一行）。
+/// 抽屉里的行详情（#313 R26，画板 v6「SKILLS 我的」；#576 画板 1D）：描述（不截断；读不到不写）｜ 来自 owner/repo › · 改于 … · N 个文件
+/// （#692：认得来源的才有 `来自 …`；#703 起 GitHub 上的是整句键、推入合集页；同名行没有读数那一行，`来自 …` 单独一行）。
 /// 存放位置名在表格的列里，完整路径在存放位置格与 `打开 ↗` 的提示框里、右键可拷贝，抽屉里不再写（#576：原来路径在
 /// 单词中间折行、`打开 ↗` 单独一行，四块对不齐）。同名行的第二行换成一段话 + 几颗 `只留X那份`（`SkillDupChoice`）。
 /// 拉开那一刻去取读数（同名时几份一起取，给 ×2 的提示框与那段话用）
 function SkillDetail({
   description,
   from,
+  onFromRepo,
   readout,
   onShow,
   copies,
@@ -1094,6 +1108,8 @@ function SkillDetail({
   description?: string;
   /// 从哪里装的（#692 来源）；认不出没有
   from?: SkillFrom;
+  /// 推入来源仓库的合集页（#703）
+  onFromRepo?: (repo: string) => void;
   readout?: string;
   onShow: () => void;
   /// 同名行的那段话与键（`SkillDupChoice`）
@@ -1111,7 +1127,7 @@ function SkillDetail({
       {description ? <div className="mx-detail__desc">{description}</div> : null}
       {from || readout ? (
         <div className="mx-detail__readout">
-          {from ? <FromText from={from} /> : null}
+          {from ? <FromText from={from} onOpen={onFromRepo} /> : null}
           {from && readout ? " · " : null}
           {readout ?? null}
         </div>
@@ -1122,16 +1138,35 @@ function SkillDetail({
   );
 }
 
-/// 抽屉里的 `来自 owner/repo ↗`（#692）：GitHub 上的是句后浅键（`inline`，同 MCP 抽屉的 `主页 ↗`），打开仓库页；
-/// 不在 GitHub 上的只写 `来自 …`，不给外链
-function FromText({ from }: { from: SkillFrom }) {
-  const text = t("skills.detail.from", { repo: from.label });
-  const url = fromUrl(from);
-  if (url === null) return <span>{text}</span>;
+/// 抽屉里的 `来自 owner/repo ›`（#692；#703 起不出应用）：GitHub 上的是整句键（`SentenceKey`，同发现页节头 `全部 ›`），
+/// 推入这个仓库的合集页（那一页顶上有 `在 GitHub 打开 ↗`），返回回到这一行；不在 GitHub 上的只写 `来自 …`，不能点。
+/// GitHub 上的来源名前放作者头像（#708，同发现页的 `OwnerAvatar`），头像与名字不拆行
+function FromText({ from, onOpen }: { from: SkillFrom; onOpen?: (repo: string) => void }) {
+  const owner = fromOwner(from);
+  const text =
+    owner === null
+      ? t("skills.detail.from", { repo: from.label })
+      : tRich("skills.detail.from", {
+          repo: (
+            <span className="mx-detail__from">
+              <span className="mx-detail__from-avatar">
+                <OwnerAvatar owner={owner} />
+              </span>
+              {from.label}
+            </span>
+          ),
+        });
+  const repo = fromRepo(from);
+  if (repo === null || onOpen === undefined) return <span>{text}</span>;
   return (
-    <Button variant="quiet" inline title={url} onClick={() => void openUrl(url).catch(() => {})}>
-      {text}
-    </Button>
+    <SentenceKey
+      inline
+      ariaLabel={t("skills.detail.fromName", { repo })}
+      onClick={() => onOpen(repo)}
+    >
+      {/* 整句包一层：整句键是 flex 容器，头像插进句子后 `来自 ` 会自成一项、句尾空格被吃掉（CODING_STANDARDS） */}
+      <span>{text}</span>
+    </SentenceKey>
   );
 }
 

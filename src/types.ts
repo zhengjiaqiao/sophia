@@ -131,7 +131,7 @@ export interface Overview {
 export interface SkillFrom {
   /// GitHub 上的是 `owner/repo`；别处的是 lock 里的地址去掉协议、账号、`.git`
   label: string;
-  /// 在 GitHub 上：抽屉里 `来自 … ↗` 打开仓库页；别处的只写字
+  /// 在 GitHub 上：抽屉里 `来自 … ›` 推入这个仓库的合集页（#703）；别处的只写字
   github: boolean;
 }
 
@@ -1442,7 +1442,7 @@ export type McpRow = McpCatalogEntry & {
   /// 源码仓库的 GitHub owner（头像）；不在 GitHub 上为 null
   owner: string | null;
 };
-/// MCP 首屏两组与完整榜单（#695，同 skill 的 `MarketBoard`）：没有近一周数据（上线头 7 天、随包快照）时 `week*` 为 null
+/// MCP 首屏两组与完整榜单（#695，同 skill 的 `MarketBoard`）：没有近一周数据（上线第一天、随包快照）时 `week*` 为 null
 export interface McpBoard {
   weekShelf: McpRow[] | null;
   totalShelf: McpRow[];

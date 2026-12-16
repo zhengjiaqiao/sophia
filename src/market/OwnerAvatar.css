@@ -1,0 +1,8 @@
+/* 发布者头像（OwnerAvatar）：发现页卡、合集页、「我的」的来源单子与抽屉来源行共用（#708）。色值一律 var(--…) */
+@import "../tokens.css";
+
+.dsc-avatar {
+  flex-shrink: 0;
+  border-radius: var(--radius-mark);
+  background: var(--surface);
+}
