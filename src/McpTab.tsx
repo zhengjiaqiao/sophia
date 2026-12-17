@@ -47,9 +47,12 @@ import {
   PageUndo,
   PasteInstall,
   PasteKey,
+  RepoFlow,
   type InstallContext,
   type InstalledRow,
+  type RepoFlowHandle,
 } from "./market";
+import { useFromFilter } from "./FilterRow";
 import { usePageCommand } from "./shell/menuBus";
 import type { InstallPlaces } from "./market/InstallParts";
 import {
@@ -168,9 +171,14 @@ export interface McpTabProps {
   /// 页面头左端 `我的 ｜ 发现` 此刻在哪一面（spec 2026-09-27-skill-mcp-market R1）：`发现` 时机面换成发现一面，
   /// 这一页不卸载——切回 `我的` 时筛选、勾选照旧
   face?: Face;
-  /// 筛选行（R2）：壳画左边的生效范围胶囊，右端放这一页给的下拉（MCP 不给）；结果交给 Matrix / LocationFrame 的 bar 插槽。
+  /// 筛选行（R2）：壳画左边的生效范围胶囊，右端放这一页给的 `来源` 下拉（`from`，#712；MCP 没有 `存放位置` 下拉）；
+  /// 结果交给 Matrix / LocationFrame 的 bar 插槽。
   /// `countOf`：项目单子（末位的、⌘P 的）每一项行尾的个数（这一页在这个位置有几个服务，#665）
-  filterBar?: (source: ReactNode, countOf?: (location: Location) => number) => ReactNode;
+  filterBar?: (
+    source: ReactNode,
+    countOf?: (location: Location) => number,
+    from?: ReactNode,
+  ) => ReactNode;
   /// `发现` 一面的安装页要的（当前位置、位置胶囊、agent 名单）；不给时发现列表的 `安装` 不接
   install?: InstallContext;
   /// 空态的 `前往发现`：切到「发现」一面；不给就不出这颗键
@@ -319,6 +327,11 @@ export default function McpTab({
   const [pasteOpen, setPasteOpen] = useState(false);
   const pasteKey = useRef<HTMLSpanElement>(null);
   const closePaste = useCallback(() => setPasteOpen(false), []);
+  // 抽屉里 `来自 owner ›` 推入的介绍页那一叠（#712，同 Skills 的合集页那一叠 `RepoFlow`）：开着没有（盖着表格）；
+  // 装上、撤销之后加一（介绍页重取 `✓ 已安装`）
+  const repoFlow = useRef<RepoFlowHandle>(null);
+  const [repoOpen, setRepoOpen] = useState(false);
+  const [repoReload, setRepoReload] = useState(0);
   /// 推入「从配置安装」：同一时刻只开一页，开着配置文件页时先收起它（Esc 各页各接，叠着会一起关）；
   /// 已经开着时不再推一层，焦点回到它的输入框
   const openPaste = () => {
@@ -327,6 +340,7 @@ export default function McpTab({
       return;
     }
     setManageOpen(false);
+    repoFlow.current?.closeRepo();
     setPasteOpen(true);
   };
   usePageCommand("install-config", openPaste);
@@ -334,6 +348,7 @@ export default function McpTab({
   const [landRow, setLandRow] = useState<{ key: string; nonce: number } | null>(null);
   const landAt = (row: InstalledRow) => {
     setFilterText("");
+    fromFilter.clear();
     setLandRow({ key: mcpRowKey(row.domainKey, row.name), nonce: Date.now() });
     onGoToRow?.(row.domainKey);
   };
@@ -341,6 +356,7 @@ export default function McpTab({
   useEffect(() => {
     if (face !== "discover") return;
     setPasteOpen(false);
+    setRepoOpen(false);
     setLandRow(null);
   }, [face]);
   const [pane, setPane] = useState<Pane | null>(null);
@@ -566,12 +582,15 @@ export default function McpTab({
 
   // 范围里各位置的页（用户级在前）；这个位置一个 MCP 配置位置都没有时不在里面
   const pages = locations.flatMap((key) => domains.find((d) => d.key === key) ?? []);
+  /// 这一行从哪来（#712，core 按归属那一处的定义认，同抽屉第一行）；认不出为 null
+  const fromOf = (row: McpPlacedRow) => row.entries[0]?.from ?? null;
   const table = useMemo(
     () => mergeMcpDomains(pages, install?.agents ?? []),
     // 页随每一轮扫描换新；范围不变时只跟着扫描结果走；产品的品牌（合组）读回来时重算
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [domains, locationSetKey, lang, install?.agents],
   );
+  const fromFilter = useFromFilter(overview === null ? null : table.rows.map(fromOf));
   /// 这一行自己那一页（格的判断、同名定义、差异都在一页里做）
   const pageOf = (row: McpPlacedRow): McpDomain => pages.find((d) => d.key === row.domainKey)!;
   // 配置文件页：直接进，生效范围在页里选（R8，2026-09-30：不再先弹「哪个位置？」）
@@ -580,6 +599,7 @@ export default function McpTab({
   const manageKey = useRef<HTMLElement | null>(null);
   const openManageSources = (at?: HTMLElement | null) => {
     manageKey.current = at ?? null;
+    repoFlow.current?.closeRepo();
     setManageOpen(true);
   };
   // 只看一个位置时它的 key（空态的说法用）
@@ -1845,9 +1865,10 @@ export default function McpTab({
     const location = locationOf(originId);
     return location ? mcpOriginName(mcpPlaceNameOf(location.domain), location) : originId;
   };
-  // 筛选行右端不再有 `来源` 下拉：MCP 没有「来源」这件事了
+  // 筛选行右端的 `来源` 下拉（#712，同 Skills 的 `来源`）：按发布方的 GitHub 账号分组，认不出的归 `未知`；个数在当前
+  // 生效范围下数，不管筛选框；换了生效范围后选的来源不在了回到 `全部`；常驻
   const placeRows = rowsByPlace(domains);
-  const bar = filterBar?.(null, (location) => placeCount(location, placeRows));
+  const bar = filterBar?.(null, (location) => placeCount(location, placeRows), fromFilter.picker);
 
   // ===== 渲染 =====
 
@@ -1910,13 +1931,25 @@ export default function McpTab({
       open={pasteOpen}
       onClose={closePaste}
       context={install}
-      onChanged={refresh}
+      onChanged={() => {
+        setRepoReload((k) => k + 1);
+        return refresh();
+      }}
       onUndoable={setUndo}
       onUndoGone={dropUndo}
       onError={onError}
       placeOfPath={placeOfPath}
       onLanded={landAt}
       returnFocus={() => pasteKey.current?.querySelector("button") ?? null}
+      layers={(done) => (
+        <RepoFlow
+          ref={repoFlow}
+          context={install}
+          reloadKey={repoReload}
+          onDone={done}
+          onOpen={setRepoOpen}
+        />
+      )}
     />
   ) : null;
   const withPaste = (page: ReactNode) => (
@@ -1931,7 +1964,7 @@ export default function McpTab({
     filterText,
     onFilterText: setFilterText,
     actions: sourceKeys,
-    enabled: !manageOpen && !pasteOpen,
+    enabled: !manageOpen && !pasteOpen && !repoOpen,
     bar,
   };
   /// 勾了 OpenCode 的说明（#115）：表格上方（筛选行下，`flush`）与两种空态上方（只勾了 OpenCode 时
@@ -2027,13 +2060,15 @@ export default function McpTab({
     [column.targets.get(row.domainKey), column.alt?.get(row.domainKey)].filter(
       (l): l is McpLocation => l !== undefined,
     );
-  // 筛选框（⌘F）同时匹配名字、配置文件列里的位置名与完整路径
-  const visible = table.rows.filter((row) =>
-    matchesFilter(
-      filterText,
-      row.name,
-      `${rowOriginName(row)}\n${displayPath(rowOriginPath(row))}`,
-    ),
+  // 筛选框（⌘F）同时匹配名字、配置文件列里的位置名与完整路径；与 `来源` 叠加
+  const visible = table.rows.filter(
+    (row) =>
+      fromFilter.keeps(fromOf(row)) &&
+      matchesFilter(
+        filterText,
+        row.name,
+        `${rowOriginName(row)}\n${displayPath(rowOriginPath(row))}`,
+      ),
   );
 
   /// 格此刻画成什么：乐观更新的画成点下去之后的样子（写进 ●、删除空心），落定前不再可点。
@@ -2242,6 +2277,9 @@ export default function McpTab({
             locationId={originId}
             load={api.mcpEndpoint}
             reloadKey={overview}
+            from={fromOf(row)}
+            loadRow={api.marketMcpRow}
+            onFrom={install ? (item) => repoFlow.current?.openMcp(item) : undefined}
           />
           {unsupportedWhy.size > 0 ? (
             <div className="mx-kv">
@@ -2494,6 +2532,7 @@ export default function McpTab({
         shortcuts={
           !manageOpen &&
           !pasteOpen &&
+          !repoOpen &&
           pane === null &&
           deletePane === null &&
           pick === null &&

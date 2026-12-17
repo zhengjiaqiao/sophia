@@ -130,10 +130,11 @@ export function landingTip(projectPath: string, name: string | null): string {
 
 // ───────────────────────── 给谁用 ─────────────────────────
 
-/// 勾选行列哪些 agent、按什么先后（画板 06 / 09）：设置里 `显示的 agent` 在前（按名单的先后），
-/// 其余已安装的在后（按品牌的先后）。名单按品牌（#251）：勾着 Claude 时 Claude Code 与 Claude Desktop 都在里面。
-/// skill 只列在 `location` 有 skill 文件夹的（不列 Claude Desktop；装到项目时不列没有项目级的 Kimi 桌面版），
-/// 同一品牌共用一处的合成一行（id 是那一列的 id，名字写品牌名），MCP 只列能写 MCP 的——都看 core 给的标记
+/// 勾选行列哪些 agent、按什么先后（画板 06 / 09）：只列设置里 `显示的 agent`，按名单的先后——在设置里关掉的
+/// 不列（#726，同表格的列；以前排在后面、MCP 那边还被说成 `没有找到…`）。名单按品牌（#251）：勾着 Claude 时
+/// Claude Code 与 Claude Desktop 都在里面。skill 只列在 `location` 有 skill 文件夹的（不列 Claude Desktop；
+/// 装到项目时不列没有项目级的 Kimi 桌面版），同一品牌共用一处的合成一行（id 是那一列的 id，名字写品牌名），
+/// MCP 只列能写 MCP 的——都看 core 给的标记
 export function agentRows(
   kind: InstallKind,
   agents: ReadonlyArray<InstallAgent>,
@@ -142,10 +143,17 @@ export function agentRows(
 ): InstallAgent[] {
   const usable = kind === "mcp" ? agents.filter((a) => a.mcp) : skillRows(agents, location);
   const listed = (a: InstallAgent) => a.members ?? [a.id];
-  const head = shown
+  return shown
     .map((id) => usable.find((a) => listed(a).includes(id)))
     .filter((a, i, all): a is InstallAgent => a !== undefined && all.indexOf(a) === i);
-  return [...head, ...usable.filter((a) => !head.includes(a))];
+}
+
+/// 勾着的里只算此刻在列的（#726）：换了位置不在列的、页面开着时在设置里关掉的，都不算勾着、不交给后端
+export function checkedInRows(
+  checked: ReadonlyArray<string>,
+  rows: ReadonlyArray<AgentRef>,
+): string[] {
+  return checked.filter((id) => rows.some((a) => a.id === id));
 }
 
 /// skill 勾选行：按这个位置的 skill 文件夹（列 id）归并，同一处只出一行

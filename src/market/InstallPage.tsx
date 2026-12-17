@@ -70,9 +70,9 @@ export interface InstallPageBase {
   mine: Location;
   /// 位置胶囊（与位置页筛选行同一份项目）
   places: InstallPlaces;
-  /// 已安装的 agent（agent 表的先后）：勾选行从这里取
+  /// 已安装的 agent（agent 表的先后）：勾选行从这里取，id 换名字也查它（含设置里关掉的）
   agents: ReadonlyArray<InstallAgent>;
-  /// 设置里 `显示的 agent`（harness id）：默认勾它们
+  /// 设置里 `显示的 agent`（harness id）：勾选行只列它们、默认都勾上（关掉的不列，#726）
   shown: ReadonlyArray<string>;
   /// 滑回播完：调用方卸掉这一页
   onClose: () => void;

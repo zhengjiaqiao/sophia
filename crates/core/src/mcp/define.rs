@@ -1549,6 +1549,14 @@ fn check_one(target: &Target, built: &[Built]) -> McpTargetCheck {
     }
 }
 
+/// 请求里去掉设置里关掉的 agent（#726，`discovery::hidden_products`）：安装页不列它们，[`check_targets`] 不出行、
+/// [`write_definitions`] 不写——两条路调用前都过这一道，页面开着时才关掉的那家也不会被写进去。
+/// 没装的不在这里去掉：照旧由检查说 `没有找到…`
+pub fn without_hidden(mut request: McpInstallRequest, hidden: &[String]) -> McpInstallRequest {
+    request.harness_ids.retain(|id| !hidden.contains(id));
+    request
+}
+
 /// 安装页「写进哪些 agent」每一行（R10）：请求里每个 agent 一条，按请求的先后。
 /// `harnesses` 是 agent 表（至少含请求里的，带显示名；Claude Desktop 由 `discovery::mcp_columns` 带进来）。
 /// `request.values` 可以为空或只填了一部分：没填的占位按「填什么都行」比对已有的定义
@@ -2982,5 +2990,57 @@ API_KEY = "${DOCS_KEY}"
             again[..2].iter().all(|c| c.status == McpTargetStatus::Same),
             "{again:?}"
         );
+    }
+
+    // #726：设置里关掉的 agent 安装页不列；检查与写入前都从请求里拿掉，不出行、不写。没装的照旧 `没有找到…`
+    #[test]
+    fn hidden_agents_are_dropped_and_missing_ones_still_not_found() {
+        let tree = TempTree::new();
+        let home = tree.dir("home");
+        let env = env(&home);
+        let cursor_file = home.join(".cursor/mcp.json");
+        let before = br#"{"mcpServers": {}}"#;
+        write(&cursor_file, before);
+        let settings = crate::store::Settings {
+            disabled_harnesses: vec!["cursor".into()],
+            ..Default::default()
+        };
+        let hidden = crate::discovery::hidden_products(&env, &settings);
+        assert_eq!(hidden, ["cursor"]);
+        // MCP 列：显示着的、装了的（Gemini CLI 显示着、没装，不在列里）
+        let columns = vec![
+            harness("claude-code", "Claude Code"),
+            harness("codex", "Codex"),
+        ];
+        // 请求是页面开着时的旧勾选：含关掉的 Cursor 与没装的 Gemini CLI
+        let ids = ["claude-code", "codex", "cursor", "gemini-cli"];
+        let ask = || without_hidden(request(vec![filesystem()], "global", &ids, &[]), &hidden);
+        assert_eq!(ask().harness_ids, ["claude-code", "codex", "gemini-cli"]);
+
+        let checks = check_targets(&env, &columns, &ask());
+        let rows: Vec<_> = checks.iter().map(|c| c.harness_id.as_str()).collect();
+        assert_eq!(rows, ["claude-code", "codex", "gemini-cli"]);
+        assert_eq!(check(&checks, "codex").status, McpTargetStatus::Ok);
+        let gemini = check(&checks, "gemini-cli");
+        assert_eq!(gemini.status, McpTargetStatus::Blocked);
+        assert_eq!(gemini.reason.as_deref(), Some("没有找到 Gemini CLI"));
+
+        let report = write_definitions(&env, &columns, &ask(), backups());
+        let mut written: Vec<_> = report
+            .entries
+            .iter()
+            .map(|e| (e.target_id.as_str(), e.outcome.as_str()))
+            .collect();
+        written.sort();
+        assert_eq!(
+            written,
+            [
+                ("claude-code", "created"),
+                ("codex", "created"),
+                ("gemini-cli", "failed")
+            ]
+        );
+        assert!(report.entries.iter().all(|e| e.target_id != "cursor"));
+        assert_eq!(fs::read(&cursor_file).unwrap(), before);
     }
 }

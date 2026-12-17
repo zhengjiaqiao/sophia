@@ -1348,10 +1348,28 @@ fn skill_rows(
         .collect()
 }
 
-/// 与 `discover_mcp` 同一套 MCP 列：名单里的品牌下装了的、支持 MCP 的产品（含 Claude Desktop）
-fn mcp_harnesses(state: &AppState, env: &Env) -> Result<Vec<Harness>, String> {
+/// MCP 安装页的检查与写入共用（#726，两条路一致）：与 `discover_mcp` 同一套 MCP 列（名单里的品牌下装了的、
+/// 支持 MCP 的产品，含 Claude Desktop），请求里去掉设置里关掉的 agent
+fn mcp_install_inputs(
+    state: &AppState,
+    env: &Env,
+    request: McpInstallRequest,
+) -> Result<(Vec<Harness>, McpInstallRequest), String> {
     let (_, settings) = crate::installed_and_settings(state, env)?;
-    Ok(discovery::mcp_columns(env, &settings))
+    let hidden = discovery::hidden_products(env, &settings);
+    Ok((
+        discovery::mcp_columns(env, &settings),
+        sophia_core::mcp::without_hidden(request, &hidden),
+    ))
+}
+
+/// skill 安装页的计划与安装共用（#726）：全部已安装的 agent 与设置里关掉的那几个（`install::plan_shown`）
+fn skill_install_agents(
+    state: &AppState,
+    env: &Env,
+) -> Result<(Vec<Harness>, Vec<String>), String> {
+    let (installed, settings) = crate::installed_and_settings(state, env)?;
+    Ok((installed, discovery::hidden_products(env, &settings)))
 }
 
 /// 服务名 → 已经有它的位置（域 key）
@@ -1538,6 +1556,20 @@ pub async fn market_mcp_board(
         market.refresh_mcp_board(force.unwrap_or(false)).await;
     }
     Ok(mcp_board::board_list(&market, &mcp_installed(&state)))
+}
+
+/// 榜单里全名为 `id` 的一条（#712）：「我的」抽屉的 `来自 … ›` 推入它的介绍页。不在榜单里为 None
+#[tauri::command]
+pub async fn market_mcp_row(
+    id: String,
+    state: tauri::State<'_, AppState>,
+    market: tauri::State<'_, MarketState>,
+) -> Result<Option<McpRow>, String> {
+    Ok(mcp_board::board_row_by_id(
+        &market,
+        &id,
+        &mcp_installed(&state),
+    ))
 }
 
 /// MCP 搜索（#695）：两份都在本机查（榜单快照 + 官方索引），先相关度三档、再 star。停 300ms 由前端做。
@@ -1803,12 +1835,13 @@ async fn prepare_skill_request(
 #[tauri::command]
 pub async fn market_plan_skill_install(
     request: SkillInstallRequest,
+    state: tauri::State<'_, AppState>,
     market: tauri::State<'_, MarketState>,
 ) -> Result<SkillInstallPreview, String> {
     let (request, bytes) = prepare_skill_request(request, &market).await?;
     let env = crate::runtime_env()?;
-    let harnesses = discovery::installed(&env);
-    let plan = install::plan_with(&env, &harnesses, &request, &|paths| {
+    let (harnesses, hidden) = skill_install_agents(&state, &env)?;
+    let plan = install::plan_shown(&env, &harnesses, &hidden, &request, &|paths| {
         market.fingerprints(&request.repo, &bytes, paths)
     })?;
     Ok(SkillInstallPreview {
@@ -1828,8 +1861,8 @@ pub async fn market_install_skill(
 ) -> Result<InstallOutcome, String> {
     let (request, bytes) = prepare_skill_request(request, &market).await?;
     let env = crate::runtime_env()?;
-    let harnesses = discovery::installed(&env);
-    let plan = install::plan_with(&env, &harnesses, &request, &|paths| {
+    let (harnesses, hidden) = skill_install_agents(&state, &env)?;
+    let plan = install::plan_shown(&env, &harnesses, &hidden, &request, &|paths| {
         market.fingerprints(&request.repo, &bytes, paths)
     })?;
     let commit = archive::commit_sha(&bytes).unwrap_or_default();
@@ -1893,7 +1926,7 @@ pub fn market_plan_mcp_install(
     state: tauri::State<'_, AppState>,
 ) -> Result<Vec<McpTargetCheck>, String> {
     let env = crate::runtime_env()?;
-    let harnesses = mcp_harnesses(&state, &env)?;
+    let (harnesses, request) = mcp_install_inputs(&state, &env, request)?;
     Ok(sophia_core::mcp::check_targets(&env, &harnesses, &request))
 }
 
@@ -1905,7 +1938,7 @@ pub async fn market_install_mcp(
     state: tauri::State<'_, AppState>,
 ) -> Result<McpReport, String> {
     let env = crate::runtime_env()?;
-    let harnesses = mcp_harnesses(&state, &env)?;
+    let (harnesses, request) = mcp_install_inputs(&state, &env, request)?;
     let _config_guard = state.config_lock.lock().await;
     let mut report =
         sophia_core::mcp::write_definitions(&env, &harnesses, &request, &state.store.backups_dir());

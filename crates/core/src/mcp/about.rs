@@ -5,7 +5,7 @@
 //! （地址的 userinfo 与查询都丢掉，包名不带版本）。
 
 use crate::market::{mcp_board, LocalText};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::sync::OnceLock;
 
 /// 认出来的东西
@@ -21,13 +21,25 @@ pub struct McpAbout {
     pub catalog: Option<McpCatalogAbout>,
 }
 
-/// 随包榜单快照里同一个服务的那条
+/// 随包榜单快照里同一个服务的那条：抽屉第一行用它的说明（发布方在扫描结果的 `McpFrom` 里）
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct McpCatalogAbout {
-    pub publisher: String,
     pub description: LocalText,
-    pub homepage: Option<String>,
+}
+
+/// 一个服务从哪来（#712，`我的` 的 `来源` 筛选与抽屉的 `来自 … ›`）：与随包榜单快照里某条是同一个服务时，
+/// 那一条的源码仓库在 GitHub 上的账号；没有仓库时退到榜单的发布方字段（`publisher_of`，常是倒过来的域名）。
+/// 按账号认而不按发布方字段：同一个账号常挂着几个发布方写法（`microsoft` 与 `microsoft.com`）
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpFrom {
+    /// 界面上的名字：GitHub 账号（大小写照 GitHub），或发布方
+    pub label: String,
+    /// `label` 是 GitHub 账号：名字前放它的头像
+    pub github: bool,
+    /// 榜单里的全名（`microsoft/playwright-mcp`）：点 `来自 … ›` 推入这一条的介绍页
+    pub id: String,
 }
 
 /// 认出的身份：`key` 是比对用的规范化写法，None 表示这一类不参与匹配（app / program）
@@ -41,12 +53,7 @@ pub(super) struct Identity {
 /// 按解析后的定义认身份并查随包榜单快照。地址和命令都没有时为 None
 pub(super) fn about(url: Option<&str>, command: Option<&str>, args: &[String]) -> Option<McpAbout> {
     let id = identify(url, command, args)?;
-    let catalog = id.key.as_ref().and_then(|key| {
-        catalog_index()
-            .iter()
-            .find(|(c, _)| c.kind == id.kind && c.key.as_ref() == Some(key))
-            .map(|(_, about)| about.clone())
-    });
+    let catalog = lookup(&id).map(|hit| hit.about.clone());
     Some(McpAbout {
         kind: id.kind.into(),
         subject: id.subject,
@@ -54,23 +61,51 @@ pub(super) fn about(url: Option<&str>, command: Option<&str>, args: &[String]) -
     })
 }
 
+/// 按解析后的定义认出它从哪来（规则同 `about`：只查随包快照，不按服务名）。对不上快照的为 None
+pub(super) fn from(url: Option<&str>, command: Option<&str>, args: &[String]) -> Option<McpFrom> {
+    lookup(&identify(url, command, args)?).map(|hit| hit.from.clone())
+}
+
+/// 快照里的一条认得的服务
+struct Hit {
+    id: Identity,
+    about: McpCatalogAbout,
+    from: McpFrom,
+}
+
+fn lookup(id: &Identity) -> Option<&'static Hit> {
+    let key = id.key.as_ref()?;
+    catalog_index()
+        .iter()
+        .find(|hit| hit.id.kind == id.kind && hit.id.key.as_ref() == Some(key))
+}
+
 /// 快照按 star 从高到低排：同一个身份有几条时（同一个包挂在几个全名下）认排在前面的那条
-fn catalog_index() -> &'static Vec<(Identity, McpCatalogAbout)> {
-    static INDEX: OnceLock<Vec<(Identity, McpCatalogAbout)>> = OnceLock::new();
+fn catalog_index() -> &'static Vec<Hit> {
+    static INDEX: OnceLock<Vec<Hit>> = OnceLock::new();
     INDEX.get_or_init(|| {
         mcp_board::bundled_catalog()
             .into_iter()
-            .filter_map(|entry| {
-                let d = &entry.definition;
+            .filter_map(|item| {
+                let d = &item.entry.definition;
                 let id = identify(d.url.as_deref(), d.command.as_deref(), &d.args)?;
-                Some((
+                let owner = item
+                    .repo
+                    .as_deref()
+                    .and_then(|repo| repo.split('/').next())
+                    .filter(|owner| !owner.is_empty());
+                let from = McpFrom {
+                    label: owner.unwrap_or(&item.entry.publisher).to_string(),
+                    github: owner.is_some(),
+                    id: item.id,
+                };
+                Some(Hit {
                     id,
-                    McpCatalogAbout {
-                        publisher: entry.publisher,
-                        description: entry.description,
-                        homepage: entry.homepage,
+                    about: McpCatalogAbout {
+                        description: item.entry.description,
                     },
-                ))
+                    from,
+                })
             })
             .collect()
     })
@@ -482,8 +517,7 @@ mod tests {
 
     #[test]
     fn npm_matches_catalog_regardless_of_version_and_case() {
-        let hit = catalog_of(None, Some("npx"), &["@playwright/mcp@0.0.30"]).unwrap();
-        assert_eq!(hit.publisher, "microsoft");
+        assert!(catalog_of(None, Some("npx"), &["@playwright/mcp@0.0.30"]).is_some());
         assert!(catalog_of(None, Some("npx"), &["@Playwright/MCP"]).is_some());
         assert!(catalog_of(None, Some("npx"), &["@playwright/other"]).is_none());
         let a = about(None, Some("npx"), &args(&["@playwright/mcp@0.0.30"])).unwrap();
@@ -495,8 +529,7 @@ mod tests {
 
     #[test]
     fn host_matches_catalog_ignoring_trailing_slash_query_and_default_port() {
-        let hit = catalog_of(Some("https://mcp.context7.com/mcp/"), None, &[]).unwrap();
-        assert_eq!(hit.publisher, "upstash");
+        assert!(catalog_of(Some("https://mcp.context7.com/mcp/"), None, &[]).is_some());
         assert!(catalog_of(Some("HTTPS://MCP.context7.com:443/mcp?k=v#x"), None, &[]).is_some());
         assert!(catalog_of(Some("https://u:p@mcp.context7.com/mcp"), None, &[]).is_some());
     }
@@ -509,5 +542,50 @@ mod tests {
         assert!(catalog_of(None, Some("uvx"), &["chrome-devtools-mcp"]).is_none());
         // 程序、应用不参与匹配
         assert!(catalog_of(None, Some("node"), &["context7.js"]).is_none());
+    }
+
+    fn from_of(url: Option<&str>, command: Option<&str>, list: &[&str]) -> Option<McpFrom> {
+        from(url, command, &args(list))
+    }
+
+    /// 来源按源码仓库的 GitHub 账号认：发布方字段写法不同（`microsoft` / `microsoft.com`）也归同一个账号
+    #[test]
+    fn from_is_the_github_owner_of_the_source_repo() {
+        let playwright = from_of(None, Some("npx"), &["@playwright/mcp@latest"]).unwrap();
+        assert_eq!(
+            playwright,
+            McpFrom {
+                label: "microsoft".into(),
+                github: true,
+                id: "microsoft/playwright-mcp".into(),
+            }
+        );
+        // 全名 com.microsoft/…：发布方字段是 microsoft.com，账号仍是 microsoft
+        let powerbi = from_of(
+            None,
+            Some("npx"),
+            &["-y", "@microsoft/powerbi-modeling-mcp"],
+        )
+        .unwrap();
+        assert_eq!(
+            (powerbi.label.as_str(), powerbi.github),
+            ("microsoft", true)
+        );
+        let supabase = from_of(Some("https://mcp.supabase.com/mcp"), None, &[]).unwrap();
+        assert_eq!(supabase.label, "supabase");
+        assert_eq!(supabase.id, "com.supabase/mcp");
+    }
+
+    #[test]
+    fn from_is_none_when_not_in_the_bundled_board() {
+        assert!(from_of(
+            None,
+            Some("npx"),
+            &["@modelcontextprotocol/server-filesystem"]
+        )
+        .is_none());
+        assert!(from_of(None, Some("node"), &["server.js"]).is_none());
+        // 不按服务名认：名字像也没用，只看定义
+        assert!(from_of(Some("https://example.com/playwright"), None, &[]).is_none());
     }
 }

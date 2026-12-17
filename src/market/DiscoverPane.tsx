@@ -4,6 +4,7 @@
 /// - skill 没有搜索词：首屏是货架——`近一周热门`、`总榜` 两组（没有近一周数据时只出总榜），组名右端整句键 `全部 ›`
 ///   （推入完整榜单 `BoardPage`）；每组 6 张线框卡（`RepoCard`，一个仓库一张），两列。点卡推入合集介绍页
 ///   （只有 1 个 skill 的直接推入它的介绍页）；卡右端 `安装`（单个的装那一个，多个的一次装全部）或 `✓ 已安装`
+///   （全装了才是，#725）
 /// - skill 有搜索词：表头 `搜索结果 N`，一行一个 skill（`RankRow`，没有名次）：来历 `官方 · owner/repo`，
 ///   右列装过的人，可直接装；点行推入介绍页
 /// - MCP（#695）：同 skill——首屏 `近一周热门`、`总榜` 两组（按 GitHub star；没有近一周数据时只出总榜），
@@ -53,7 +54,13 @@ import {
   viewAllLabel,
   viewAllName,
 } from "./discoverView";
-import { cardInstallLayer, cardLayer, skillTargetOf, type DiscoverLayer } from "./discoverNav";
+import {
+  cardInstalled,
+  cardInstallLayer,
+  cardLayer,
+  skillTargetOf,
+  type DiscoverLayer,
+} from "./discoverNav";
 import { InstalledMark } from "./InstalledMark";
 import { localText } from "./installView";
 import { OwnerAvatar } from "./OwnerAvatar";
@@ -250,9 +257,10 @@ export function ListNotice({
 
 // ── skill ──
 
-/// 卡 / 榜单行右端：作者推荐的都装了（没有推荐清单时是全装了）是状态 `✓ 已安装`，否则 `安装`（R40、R42、#651）
+/// 卡 / 榜单行右端：仓库里的全装了是状态 `✓ 已安装`，否则 `安装`（R40、R42；#725 取代 #651 按推荐清单算）。
+/// 按下推入哪一页由 `cardInstallLayer` 定（推荐的都装了、还有剩下的进合集介绍页）
 export function CardAction({ card, onInstall }: { card: BoardCard; onInstall?: () => void }) {
-  if (card.recommendedState === "all") return <InstalledMark />;
+  if (cardInstalled(card)) return <InstalledMark />;
   return (
     <Button size="compact" onClick={onInstall}>
       {t("market.action.install")}
@@ -260,12 +268,12 @@ export function CardAction({ card, onInstall }: { card: BoardCard; onInstall?: (
   );
 }
 
-/// 卡与榜单行共用的读数：来历（`官方 · N 个 skill`，装了一部分时 `已安装 k / N`，推荐的都装了也照写）、热度、说明
+/// 卡与榜单行共用的读数：来历（`官方 · N 个 skill`，装了一部分时 `已安装 k / N`）、热度、说明；名字退到 `ink-mute` 按全装了算（#725）
 export function cardView(card: BoardCard, week: boolean) {
   const meta = repoMeta(card, { state: card.installState, installed: card.installedCount }, week);
   return {
     owner: repoOwner(card.repo),
-    installed: card.recommendedState === "all",
+    installed: cardInstalled(card),
     desc: repoDesc(card),
     lead: meta.lead,
     heat: meta.heat,

@@ -613,7 +613,14 @@ export interface McpEntry {
   onlyHarnesses?: string[];
   /// `reason` 说的是「不支持迁移字段 X」时的 X（core `unsupported_field`）：界面上那一句说字段，不从原因句里抠
   unsupportedField?: string;
+  /// 从哪来（#712，`来源` 筛选与抽屉的 `来自 … ›`，core `McpFrom`）：与随包榜单快照里某条是同一个服务时才有
+  from?: McpFrom;
   cells: McpCell[];
+}
+/// 服务从哪来（core `mcp::McpFrom`）：`label` 是源码仓库的 GitHub 账号（`github`），没有仓库时是榜单的发布方；
+/// 同 `SkillFrom` 一个形状，`来源` 下拉与 skill 共用一套（`useFromFilter`）。`id` 是榜单全名：推入它的介绍页
+export interface McpFrom extends SkillFrom {
+  id: string;
 }
 export interface McpIssue {
   locationId: string;
@@ -1220,9 +1227,7 @@ export interface McpAbout {
   catalog: McpCatalogAbout | null;
 }
 export interface McpCatalogAbout {
-  publisher: string;
   description: LocalText;
-  homepage: string | null;
 }
 
 // ── 发现与安装 ──
@@ -1284,7 +1289,8 @@ export type BoardCard = BoardRepo & {
   installedCount: number;
   /// `skillCount` 为 null 时：装了上榜的某个为 `partial`，否则 `none`
   installState: InstallState;
-  /// 作者推荐的那些装了多少（#651；没有推荐清单时同 `installState`）：`all` 时卡上是 `✓ 已安装`
+  /// 作者推荐的那些装了多少（#651；没有推荐清单时同 `installState`）。卡上的 `✓ 已安装` 看 `installState`（#725）；
+  /// 这个只定 `安装` 推入哪一页：`all` 而仓库里还有没装的，推入合集介绍页
   recommendedState: InstallState;
   /// 卡上的 `安装` 要装几个：推荐的里还没装的（没有清单时是全部没装的）；`skillCount` 为 null 时为 null
   toInstall: number | null;

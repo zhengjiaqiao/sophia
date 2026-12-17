@@ -80,7 +80,8 @@ pub struct BoardCard {
     pub installed_count: usize,
     /// 不知道仓库里有哪些 skill 时：装了上榜的某个为 `partial`，否则 `none`
     pub install_state: InstallState,
-    /// 作者推荐的那些装了多少（#651；没有清单时同 `install_state`）：`all` 时卡上是 `✓ 已安装`
+    /// 作者推荐的那些装了多少（#651；没有清单时同 `install_state`）。卡上的 `✓ 已安装` 看 `install_state`（#725）；
+    /// 这个只定 `安装` 推入哪一页：`all` 而仓库里还有没装的，推入合集介绍页
     pub recommended_state: InstallState,
     /// 卡上的 `安装` 要装几个：推荐的里还没装的（没有清单时是全部没装的）；不知道仓库里有哪些 skill 为 None
     pub to_install: Option<usize>,
@@ -576,7 +577,7 @@ fn card(
             (n, state)
         }
     };
-    // 卡上的 `安装` 与 `✓ 已安装` 按作者推荐的算（#651）；清单还不知道时按全部
+    // 卡上的 `安装` 装几个、推入哪一页按作者推荐的算（#651、#725）；清单还不知道时按全部
     let (to_install, recommended_state) = match &dirs {
         Some(dirs) => {
             let manifest = manifest_of(&r.repo).unwrap_or_default();
@@ -1411,7 +1412,7 @@ mod tests {
         assert_eq!(multi.to_install, Some(2));
         assert!(multi.single.is_none());
         // 作者清单只列了装上的那个（#651）：`skills/` 下另两个是默认扫到的，也算推荐的（清单加在默认的
-        // `skills/` 之上），卡上不能说 `✓ 已安装`，`安装` 装那两个；推荐的都装了才换 ✓（core 有单测）
+        // `skills/` 之上），`安装` 装那两个（core 有单测）
         let listed = Manifest {
             recommended: vec!["skills/two".into()],
             plugins: vec![],

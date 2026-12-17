@@ -358,9 +358,8 @@
   "mcp.about.pypi": "运行 Python 包{name}",
   "mcp.about.app": "运行{app}应用里的程序",
   "mcp.about.program": "运行{name}",
-  "mcp.detail.publisher": "{publisher}发布",
+  "mcp.detail.fromName": "来自 {publisher}，查看介绍",
   "mcp.detail.unsupported": "不支持",
-  "mcp.detail.homepage": "主页",
   "mcp.both.para": "这个项目里写了两份，一模一样。Claude Code 只读本地配置那份，.mcp.json 那份用不上，删除它什么都不变。",
   "mcp.both.paraDiffer": "这个项目里写了两份，内容不一样。Claude Code 只读本地配置那份，.mcp.json 那份用不上，删除它什么都不变。"
 }

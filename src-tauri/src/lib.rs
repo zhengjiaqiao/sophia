@@ -2629,6 +2629,7 @@ pub fn run() {
                 market::market_popular,
                 market::market_search_skills,
                 market::market_mcp_board,
+                market::market_mcp_row,
                 market::market_search_mcp,
                 market::market_skill_readme,
                 market::market_mcp_readme,

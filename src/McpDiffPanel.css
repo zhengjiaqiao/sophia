@@ -1,17 +1,8 @@
-/* MCP 行详情抽屉里的几段（McpDiffPanel，#591 / #598）：目录认得时的发布方一行。
+/* MCP 行详情抽屉里的几段（McpDiffPanel，#591 / #598）：认得从哪来时的 `来自 [头像] owner ›` 一行（#712）。
    上下留白、行距归抽屉（Matrix.css `.mx-detail`）。色值一律 var(--…)，唯一来源是 tokens.css */
 @import "./tokens.css";
 
-/* 发布方一行：Microsoft 发布 · 主页 ↗，13 ink-faint（同 skill 的「改于」）。外链是句后浅键（inline，#673），
-   在这一句的流式文字里：不垫底、不撑高这一行；放不下时 `· 主页 ↗` 一起挪到下一行 */
+/* 来源一行：13 ink-faint（同 skill 的「改于」）；头像与名字的排法同 skill 抽屉（Matrix.css `.mx-detail__from`） */
 .mcp-about__meta {
   min-width: 0;
-}
-
-.mcp-about__leave {
-  white-space: nowrap;
-}
-
-.mcp-about__sep {
-  margin: 0 var(--space-xs);
 }

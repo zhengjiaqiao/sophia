@@ -33,13 +33,28 @@ pub fn bundled_board() -> BoardSnapshot {
     snapshot::parse_board(BUNDLED_BOARD.as_bytes()).expect("bundled mcp-board.json")
 }
 
-/// 随包快照里每一条翻出的条目（翻不出装法的跳过）：「我的」里行详情认出已装的服务是谁（`mcp::about`）
-pub fn bundled_catalog() -> Vec<crate::market::McpCatalogEntry> {
+/// 随包快照里的一条（翻得出装法的）
+pub struct BundledItem {
+    /// 全名（`microsoft/playwright-mcp`）
+    pub id: String,
+    /// 源码仓库 `owner/name`
+    pub repo: Option<String>,
+    pub entry: crate::market::McpCatalogEntry,
+}
+
+/// 随包快照里每一条翻出的条目（翻不出装法的跳过）：「我的」里认出已装的服务是谁、从哪来（`mcp::about`）
+pub fn bundled_catalog() -> Vec<BundledItem> {
     let snap = bundled_board();
     snap.servers
         .iter()
-        .filter_map(|s| translate(&s.server, snap.overrides.get(name_of(s))))
-        .map(|hit| hit.entry)
+        .filter_map(|s| {
+            let hit = translate(&s.server, snap.overrides.get(name_of(s)))?;
+            Some(BundledItem {
+                id: hit.id,
+                repo: s.repo.clone(),
+                entry: hit.entry,
+            })
+        })
         .collect()
 }
 

@@ -5,7 +5,7 @@ use crate::fs::normalize;
 use crate::jsonedit::{self, Layout, NoDuplicates};
 use crate::models::{AutoRun, Harness};
 use crate::redact::{has_key_shaped, secretish, token_like, url_without_secrets};
-pub use about::{McpAbout, McpCatalogAbout};
+pub use about::{McpAbout, McpCatalogAbout, McpFrom};
 use agents::Dialect;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -21,6 +21,8 @@ mod batch1_tests;
 mod commit;
 mod define;
 mod fingerprint;
+#[cfg(test)]
+mod from_tests;
 #[cfg(test)]
 mod helper_tests;
 #[cfg(test)]
@@ -45,7 +47,9 @@ pub use commit::{
     commit_view, move_written_to_local, set_commit, uncommit_written, McpCommitBlock,
     McpCommitPart, McpCommitRow, McpCommitView,
 };
-pub use define::{check_targets, parse_mcp_text, placeholder_fields, write_definitions};
+pub use define::{
+    check_targets, parse_mcp_text, placeholder_fields, without_hidden, write_definitions,
+};
 pub use fingerprint::watched_fingerprint;
 pub use keyhints::{execute_minding_keys, key_hints, McpKeyHint};
 pub use removal::{
@@ -215,6 +219,10 @@ pub struct McpEntry {
     /// `reason` 说的是「不支持迁移字段 X」时的 X：界面上那一句说字段（`unportableText`），不从原因句里抠
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unsupported_field: Option<String>,
+    /// 从哪来（#712，`来源` 筛选与抽屉的 `来自 … ›`）：与随包榜单快照里某条是同一个服务时才有，规则同行详情的
+    /// `about`（只看定义，不按名字认）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<McpFrom>,
     pub cells: Vec<McpCell>,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -995,6 +1003,17 @@ fn agent_name(location: &McpLocation) -> String {
 }
 
 impl Canonical {
+    /// 从哪来（`McpFrom`）：与行详情的 `endpoint` 同一个口径——写法读不出来的不认，有地址看地址，否则看命令 + 参数
+    fn from(&self) -> Option<McpFrom> {
+        if self.transport == "unsupported" {
+            return None;
+        }
+        match self.url.as_deref() {
+            Some(url) => about::from(Some(url), None, &[]),
+            None => about::from(None, Some(self.command.as_deref()?), &self.args),
+        }
+    }
+
     fn connection_eq(&self, other: &Self) -> bool {
         self.transport == other.transport
             && self.command == other.command
@@ -1353,6 +1372,7 @@ pub fn scan(locations: &[McpLocation]) -> McpOverview {
                 reason: def.reason.clone(),
                 only_harnesses: def.accepting(location),
                 unsupported_field: def.unknown_field.clone(),
+                from: def.from(),
                 cells: Vec::new(),
             });
         }

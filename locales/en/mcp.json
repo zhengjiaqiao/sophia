@@ -390,9 +390,8 @@
   "mcp.about.pypi": "Runs the Python package {name}",
   "mcp.about.app": "Runs a program inside the {app} app",
   "mcp.about.program": "Runs {name}",
-  "mcp.detail.publisher": "Published by {publisher}",
+  "mcp.detail.fromName": "From {publisher}, view details",
   "mcp.detail.unsupported": "Unsupported",
-  "mcp.detail.homepage": "Homepage",
   "mcp.both.para": "This project has two identical copies. Claude Code only reads the one in your local config, so the .mcp.json copy goes unused and removing it changes nothing.",
   "mcp.both.paraDiffer": "This project has two copies with different content. Claude Code only reads the one in your local config, so the .mcp.json copy goes unused and removing it changes nothing."
 }

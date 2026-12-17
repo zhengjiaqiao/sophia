@@ -7,6 +7,7 @@ import {
   notLinkedReason,
   addLabel,
   agentRows,
+  checkedInRows,
   branchOfUrl,
   connectionText,
   defaultChecked,
@@ -136,17 +137,41 @@ test("生效范围下面：先一句结果，再一行落点路径（#275：用�
 
 // ───────── 给谁用 / 写进哪些 agent ─────────
 
-test("勾选行：名单里的在前，其余已安装的在后；skill 只列有 skill 目录的（不列 Claude Desktop）", () => {
+test("勾选行：只列名单里的、按名单的先后；skill 只列有 skill 目录的（不列 Claude Desktop）", () => {
   const rows = agentRows("skill", INSTALLED, SHOWN).map((a) => a.id);
-  assert.deepEqual(rows, [
-    "claude-code",
-    "codex",
-    "cursor",
-    "gemini-cli",
-    "opencode",
-    "cline",
-    "github-copilot",
-  ]);
+  assert.deepEqual(rows, ["claude-code", "codex", "cursor", "gemini-cli"]);
+  assert.deepEqual(
+    agentRows("skill", INSTALLED, ["gemini-cli", "claude-code"]).map((a) => a.id),
+    ["gemini-cli", "claude-code"],
+  );
+});
+
+// #726：在设置里关掉的 agent（装了、不在名单里）安装页上不列，同表格的列——以前排在后面，MCP 那边还被说成 `没有找到…`
+test("勾选行：设置里关掉的已装 agent 不列（skill 与 MCP 都是）；名单里有、没装的也不列", () => {
+  const shown = ["claude-code", CLAUDE_DESKTOP, "codex"];
+  const ids = (kind: "skill" | "mcp") => agentRows(kind, INSTALLED, shown).map((a) => a.id);
+  assert.deepEqual(ids("mcp"), ["claude-code", CLAUDE_DESKTOP, "codex"]);
+  assert.deepEqual(ids("skill"), ["claude-code", "codex"]);
+  for (const hidden of ["cursor", "gemini-cli", "github-copilot"]) {
+    assert.ok(!ids("mcp").includes(hidden), hidden);
+    assert.ok(!ids("skill").includes(hidden), hidden);
+  }
+  // 名单里有、此刻没装的（不在已安装里）不出行
+  assert.deepEqual(
+    agentRows("mcp", [CC, CODEX], ["claude-code", "cursor", "codex"]).map((a) => a.id),
+    ["claude-code", "codex"],
+  );
+  // 名单是空的：一行都没有
+  assert.deepEqual(agentRows("mcp", INSTALLED, []), []);
+});
+
+test("勾着的只算此刻在列的：页面开着时在设置里关掉的那家不再算勾着、不交给后端（#726）", () => {
+  const before = agentRows("mcp", INSTALLED, ["claude-code", "codex", "cursor"]);
+  const checked = defaultChecked(before, ["claude-code", "codex", "cursor"]);
+  assert.deepEqual(checked, ["claude-code", "codex", "cursor"]);
+  // 关掉 Cursor：名单变了，行跟着变；之前勾着的 cursor 不再算
+  const after = agentRows("mcp", INSTALLED, ["claude-code", "codex"]);
+  assert.deepEqual(checkedInRows(checked, after), ["claude-code", "codex"]);
 });
 
 test("MCP 勾选行：只列能写 MCP 的；名单按品牌，勾着 Claude 时 Claude Desktop 跟 Claude Code 一起在前（#251）", () => {
@@ -154,14 +179,16 @@ test("MCP 勾选行：只列能写 MCP 的；名单按品牌，勾着 Claude 时
   const rows = agentRows("mcp", INSTALLED, shown);
   assert.deepEqual(
     rows.map((a) => a.id),
-    ["claude-code", CLAUDE_DESKTOP, "codex", "gemini-cli", "cursor", "github-copilot"],
+    ["claude-code", CLAUDE_DESKTOP, "codex", "gemini-cli"],
   );
   // 没装 Claude Desktop 就没有这一行
   assert.ok(!agentRows("mcp", [CC, CODEX], SHOWN).some((a) => a.id === CLAUDE_DESKTOP));
   // 能不能写 MCP 看 core 给的标记，不看前端的名单：新接的 agent 只要 core 支持就出现
   const workbuddy = agent("workbuddy", "WorkBuddy");
   assert.deepEqual(
-    agentRows("mcp", [CC, workbuddy, OPENCODE], []).map((a) => a.id),
+    agentRows("mcp", [CC, workbuddy, OPENCODE], ["claude-code", "workbuddy", "opencode"]).map(
+      (a) => a.id,
+    ),
     ["claude-code", "workbuddy"],
   );
 });
@@ -178,7 +205,8 @@ test("skill 勾选行：Kimi Code 与 Kimi 桌面版在用户级合成一行 `Ki
   });
   const code = kimi("kimi-cli", "Kimi Code", "kimi-cli");
   const desktop = kimi("kimi-desktop", "Kimi 桌面版", null);
-  const user = agentRows("skill", [CODEX, code, desktop], [], USER_LOCATION);
+  const both = ["codex", "kimi-cli", "kimi-desktop"];
+  const user = agentRows("skill", [CODEX, code, desktop], both, USER_LOCATION);
   assert.deepEqual(
     user.map((a) => [a.id, a.name]),
     [
@@ -186,7 +214,7 @@ test("skill 勾选行：Kimi Code 与 Kimi 桌面版在用户级合成一行 `Ki
       ["kimi-cli", "Kimi"],
     ],
   );
-  const project = agentRows("skill", [CODEX, code, desktop], [], PROJECT);
+  const project = agentRows("skill", [CODEX, code, desktop], both, PROJECT);
   assert.deepEqual(
     project.map((a) => [a.id, a.name]),
     [
@@ -195,7 +223,7 @@ test("skill 勾选行：Kimi Code 与 Kimi 桌面版在用户级合成一行 `Ki
     ],
   );
   assert.deepEqual(
-    agentRows("skill", [desktop], [], PROJECT).map((a) => a.id),
+    agentRows("skill", [desktop], ["kimi-desktop"], PROJECT).map((a) => a.id),
     [],
   );
   // 只装了桌面版：用户级那一行照列，名字是它自己的；名单里勾着它，这一行默认勾上

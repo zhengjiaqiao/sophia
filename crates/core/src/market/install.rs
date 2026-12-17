@@ -270,6 +270,33 @@ fn existing(at: &Path, fingerprint: Option<&str>, same_as: Option<&Path>) -> Exi
     }
 }
 
+/// 安装页与安装用的计划（#726）：设置里关掉的 agent（`hidden`，`discovery::hidden_products`）不列、不链——
+/// 请求里勾了它也不建链接（页面开着时才关掉的那家），直接读取的一排与各 agent 目录里也没有它。
+/// `harnesses` 仍是全部已安装的：别家软链接指向要被覆盖的那份时（`linked_by`），关掉的照样点名
+/// （#487：没显示不等于没在用）
+pub fn plan_shown(
+    env: &Env,
+    harnesses: &[Harness],
+    hidden: &[String],
+    request: &SkillInstallRequest,
+    fingerprints: &Fingerprints<'_>,
+) -> MarketResult<InstallPlan> {
+    let shown = |id: &String| !hidden.contains(id);
+    let request = SkillInstallRequest {
+        harness_ids: request
+            .harness_ids
+            .iter()
+            .filter(|id| shown(id))
+            .cloned()
+            .collect(),
+        ..request.clone()
+    };
+    let mut plan = plan_with(env, harnesses, &request, fingerprints)?;
+    plan.direct_readers.retain(shown);
+    plan.agent_dirs.retain(|d| shown(&d.harness_id));
+    Ok(plan)
+}
+
 /// 装 skill 的计划（安装页据此摆）。只读，不动盘（同名的要比内容时，包里那份解进临时目录）。
 /// `harnesses` 是已安装的 agent 表；`fingerprints` 给一组仓库内路径，回包里那几份的内容指纹（`package_fingerprints`）：
 /// 第一次遇到同名时调一次，这次要装的都一起算（整包只解一遍）。
@@ -1477,6 +1504,54 @@ mod tests {
             .links
             .iter()
             .all(|a| a.kind == ActionKind::Create && a.source_path == plan.items[0].dest));
+    }
+
+    /// #726：设置里关掉的 agent（Codex 直接读、Trae 要链接）安装页不列：直接读取的一排、各 agent 目录里都没有它们，
+    /// 请求里还勾着（页面开着时才关掉）也不给它建链接。要被覆盖的那份有它的软链接指向时，风险提醒照样点名（#487）
+    #[test]
+    fn plan_shown_leaves_out_hidden_agents() {
+        let tree = TempTree::new();
+        let home = tree.dir("home");
+        tree.dir("home/.claude/skills");
+        tree.dir("home/.trae/skills");
+        let env = env_at(&home);
+        let hs = harnesses(&env, &["claude-code", "codex", "cline", "trae"]);
+        let hidden = vec!["codex".to_string(), "trae".to_string()];
+        let all = ["claude-code", "codex", "cline", "trae"];
+        let none = |_: &[String]| PackagePrints::new();
+        let plan = plan_shown(
+            &env,
+            &hs,
+            &hidden,
+            &request("global", &["skills/pdf"], &all),
+            &none,
+        )
+        .unwrap();
+        assert_eq!(plan.direct_readers, ["cline"]);
+        let dirs: Vec<&str> = plan
+            .agent_dirs
+            .iter()
+            .map(|d| d.harness_id.as_str())
+            .collect();
+        assert_eq!(dirs, ["claude-code"]);
+        let links: Vec<PathBuf> = plan.links.iter().map(|a| a.target_path.clone()).collect();
+        assert_eq!(links, [home.join(".claude/skills/pdf")]);
+
+        // 落点已有一份内容不同的 pdf，关掉的 Trae 有软链接指向它：覆盖的风险提醒照样点名 Trae
+        let old = tree.dir("home/.agents/skills/pdf");
+        tree.file(&old, "SKILL.md");
+        tree.link(&home.join(".trae/skills/pdf"), &old);
+        let plan = plan_shown(
+            &env,
+            &hs,
+            &hidden,
+            &request("global", &["skills/pdf"], &all),
+            &none,
+        )
+        .unwrap();
+        assert!(plan.items[0].overwrites);
+        assert_eq!(plan.items[0].linked_by, ["trae"]);
+        assert!(plan.agent_dirs.iter().all(|d| d.harness_id != "trae"));
     }
 
     /// AC10：装到项目，直接读 `.agents/skills` 的 agent（harness 表里 9 家）不建链接

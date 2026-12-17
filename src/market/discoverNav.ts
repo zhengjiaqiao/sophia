@@ -139,9 +139,17 @@ export function cardLayer(card: BoardCard): DiscoverLayer {
   return { kind: "collection", repo: card.repo, seed: card };
 }
 
+/// 卡 / 榜单行右端是不是 `✓ 已安装`：仓库里的 skill 全装了才算（2026-12-17 #725，取代 #651「推荐清单里的都装了就算」）。
+/// 装过的名字退到 `ink-mute` 也按它
+export function cardInstalled(card: BoardCard): boolean {
+  return card.installState === "all";
+}
+
 /// 卡上的 `安装`（R40）：单个 skill 的仓库装那一个；多个的一次装多个（成员由安装页去取）：作者有推荐清单时默认勾推荐的里
-/// 还没装的，没有时勾其余的全部（#651，个数是卡上的 `toInstall`）
+/// 还没装的，没有时勾其余的全部（#651，个数是卡上的 `toInstall`）。推荐的都装了、仓库里还有没装的（#725）：
+/// 推入合集介绍页（同点整卡），让用户自己勾剩下的，不推入一个都没勾的安装页
 export function cardInstallLayer(card: BoardCard): DiscoverLayer {
+  if (card.recommendedState === "all" && !cardInstalled(card)) return cardLayer(card);
   return card.single
     ? { kind: "skill", target: skillTargetOf(card.single) }
     : {

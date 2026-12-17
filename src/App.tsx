@@ -420,7 +420,7 @@ export default function App() {
     };
   }, [projectPathsKey, refreshKey]);
 
-  /// 安装类推入页的 `给谁用` / `写进哪些 agent`：已安装的 agent 与设置里 `显示的 agent`。
+  /// 安装类推入页的 `给谁用` / `写进哪些 agent`：已安装的 agent 与设置里 `显示的 agent`（只列显示的，#726）。
   /// 每轮扫描后重读（设置里改了名单、新装了 agent）；读不到就当一个都没有，不报错
   const [harnesses, setHarnesses] = useState<HarnessList | null>(null);
   useEffect(() => {

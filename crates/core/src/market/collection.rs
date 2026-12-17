@@ -186,7 +186,7 @@ pub fn recommended_members(members: &[String], manifest: &Manifest) -> Vec<Strin
 }
 
 /// 卡与榜单行（#651）：`安装` 要装几个（推荐的里还没装的；没有清单时是全部没装的），推荐的已装状态
-/// （推荐的都装了是 `All`，卡上换成 `✓ 已安装`）。`installed` 说一个成员装没装
+/// （推荐的都装了是 `All`：卡上的 `安装` 改推入合集介绍页；`✓ 已安装` 要全装了，#725）。`installed` 说一个成员装没装
 pub fn recommended_progress(
     members: &[String],
     manifest: &Manifest,
@@ -637,7 +637,7 @@ mod tests {
         assert_eq!(names, s(&["p1", "p2", "extra"]));
     }
 
-    /// 卡上的已装状态按推荐的算：推荐的都装了就是 All（清单外的没装也一样）；没有清单按全部
+    /// 推荐的已装状态按推荐的算：推荐的都装了就是 All（清单外的没装也一样）；没有清单按全部
     #[test]
     fn card_progress_follows_the_list() {
         let members = dirs(MATT_DIRS);

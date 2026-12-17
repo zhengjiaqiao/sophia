@@ -122,9 +122,9 @@ test("安装 skill（画板 06；#275）：来历、生效范围（没有 全部
     /<p class="install-landing__result">所有项目都能用<\/p><p class="install-landing__path"><span class="ss-mono ss-selectable">\S*\.agents\/skills\/pdf<\/span><\/p>/,
   );
   assert.match(t, /给谁用/);
-  // 名单里的勾上，其余不勾；skill 不列 Claude Desktop
+  // 只列名单里的、都勾上；设置里关掉的（Cline 装了、不在名单里）不列（#726）；skill 不列 Claude Desktop
   assert.match(html, /aria-checked="true"[^>]*aria-label="Claude Code"/);
-  assert.match(html, /aria-checked="false"[^>]*aria-label="Cline"/);
+  assert.doesNotMatch(t, /Cline/);
   assert.doesNotMatch(t, /Claude Desktop/);
   // 贴底：下载去向 + 取消 + 墨键安装（推入页根上带 data-footer）；主机名与分支只在悬停里
   assert.match(t, /从 GitHub 下载/);

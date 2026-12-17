@@ -401,6 +401,20 @@ fn board_row(
     )
 }
 
+/// 榜单里全名为 `id` 的那一行（#712，「我的」抽屉 `来自 … ›` 推入它的介绍页）：先找此刻的快照，
+/// 没有再找随包快照（「我的」认来源只查随包那份，此刻的快照里可能已经下榜）
+pub(super) fn board_row_by_id(
+    market: &MarketState,
+    id: &str,
+    installed: &BTreeMap<String, Vec<String>>,
+) -> Option<McpRow> {
+    let (now, _) = market.mcp_board_now();
+    [now, bundled_board()].iter().find_map(|snap| {
+        let s = snap.servers.iter().find(|s| data::name_of(s) == id)?;
+        board_row(s, snap, installed)
+    })
+}
+
 /// 首屏货架与完整榜单（同 skill 的 `Board`）
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]

@@ -49,6 +49,7 @@ import type {
   InstallOutcome,
   McpInstallRequest,
   McpBoardList,
+  McpRow,
   McpSearchList,
   McpParseResult,
   McpTargetCheck,
@@ -378,6 +379,8 @@ export const api = {
     invoke<McpBoardList>("market_mcp_board", options),
   /// MCP 搜索：榜单快照 + 官方索引在本机查；停 300ms 再调由调用方做
   marketSearchMcp: (query: string) => invoke<McpSearchList>("market_search_mcp", { query }),
+  /// 榜单里全名为 `id` 的一条（#712，「我的」抽屉 `来自 … ›` 推入它的介绍页）；不在榜单里为 null
+  marketMcpRow: (id: string) => invoke<McpRow | null>("market_mcp_row", { id }),
   /// 介绍页正文；取不到时抛错，界面写 `说明读取失败`。只走 raw，不占 GitHub 接口次数。
   /// branch 为 null 取默认分支；path 为 null（搜索结果）时按 name（行的 skillId，没有就用名字）找文件夹，
   /// 结果的 `path` / `branch` 是实际取到的，安装时带上

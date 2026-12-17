@@ -19,6 +19,7 @@ import type {
 import type { InstallFailure } from "./InstallParts.tsx";
 import {
   agentRows,
+  checkedInRows,
   defaultChecked,
   defaultInstallLocation,
   mcpInstallBlock,
@@ -97,13 +98,15 @@ function useAgentChoice(
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [kind, agentsKey, shownKey, location],
   );
-  const [checked, setChecked] = useState<string[]>(() => defaultChecked(rows, shown));
+  const [chosen, setChecked] = useState<string[]>(() => defaultChecked(rows, shown));
   const toggle = (id: string, on: boolean) =>
     setChecked((prev) =>
       on
         ? rows.map((a) => a.id).filter((x) => x === id || prev.includes(x))
         : prev.filter((x) => x !== id),
     );
+  /// 换位置后不在列的、页面开着时在设置里关掉的（#726）不算勾着
+  const checked = checkedInRows(chosen, rows);
   return { rows, checked, setChecked, toggle };
 }
 
@@ -137,13 +140,7 @@ export function useSkillInstall(opts: SkillInstallOptions) {
   const { service, repo, branch } = opts;
   const [location, setLocation] = useState<LocationKey>(() => defaultInstallLocation(opts.mine));
   // 勾选行随位置变：装到项目时没有项目级 skill 文件夹的产品不列，同一处的合成一行
-  const {
-    rows,
-    checked: chosen,
-    toggle,
-  } = useAgentChoice("skill", opts.agents, opts.shown, location);
-  /// 换位置后不在列的那几个不算勾着
-  const checked = chosen.filter((id) => rows.some((a) => a.id === id));
+  const { rows, checked, toggle } = useAgentChoice("skill", opts.agents, opts.shown, location);
   const [preview, setPreview] = useState<SkillInstallPreview | null>(null);
   /// 出计划要下载整包：下载失败时这里是说法（网络那三类带「开着代理再试一次」）
   const [planError, setPlanError] = useState<SkillDownloadFailure | null>(null);

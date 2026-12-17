@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   below,
+  cardInstalled,
   cardInstallLayer,
   cardLayer,
   closeLayer,
@@ -142,6 +143,78 @@ test("卡上的安装：单个的装那一个；多个的一次装全部（成�
     kind: "many",
     target: { repo: "anthropics/skills", branch: null, members: null, expected: 13 },
   });
+});
+
+/// 票 #725 的四种情况（2026-12-17 产品负责人：全装了才算已安装，取代 #651 按推荐清单算）。
+/// 仓库 38 个 skill、作者推荐 27 个（mattpocock/skills 的形状）
+const listed = (installedCount: number, rec: "none" | "partial" | "all", toInstall: number) => ({
+  ...card(false),
+  repo: "mattpocock/skills",
+  skillCount: 38,
+  installedCount,
+  installState: (installedCount === 38 ? "all" : installedCount > 0 ? "partial" : "none") as
+    "none" | "partial" | "all",
+  recommendedState: rec,
+  toInstall,
+});
+
+test("#725 仓库里全装了：`✓ 已安装`", () => {
+  assert.equal(cardInstalled(listed(38, "all", 0)), true);
+  // 没有推荐清单的也一样
+  assert.equal(
+    cardInstalled({
+      ...card(false),
+      installedCount: 19,
+      installState: "all",
+      recommendedState: "all",
+    }),
+    true,
+  );
+});
+
+test("#725 有推荐清单、清单里还有没装的：`安装`，推入一次装多个（默认勾清单里没装的）", () => {
+  const c = listed(20, "partial", 7);
+  assert.equal(cardInstalled(c), false);
+  assert.deepEqual(cardInstallLayer(c), {
+    kind: "many",
+    target: { repo: "mattpocock/skills", branch: null, members: null, expected: 7 },
+  });
+});
+
+test("#725 有推荐清单、清单里的都装了、仓库里还有没装的：`安装`，推入合集介绍页（同点整卡），不推入一个都没勾的安装页", () => {
+  const c = listed(27, "all", 0);
+  assert.equal(cardInstalled(c), false);
+  assert.deepEqual(cardInstallLayer(c), { kind: "collection", repo: "mattpocock/skills", seed: c });
+  assert.deepEqual(cardInstallLayer(c), cardLayer(c));
+});
+
+test("#725 没有推荐清单：照旧，全装了 `✓`，否则 `安装` 一次装全部", () => {
+  // 推荐的已装状态同 installState
+  const partial = {
+    ...card(false),
+    installedCount: 3,
+    installState: "partial" as const,
+    recommendedState: "partial" as const,
+    toInstall: 16,
+  };
+  assert.equal(cardInstalled(partial), false);
+  assert.deepEqual(cardInstallLayer(partial), {
+    kind: "many",
+    target: { repo: "anthropics/skills", branch: null, members: null, expected: 16 },
+  });
+  assert.equal(cardInstalled(card(false)), false);
+  // 单个 skill 的仓库照旧装那一个
+  assert.equal(cardInstallLayer(card(true)).kind, "skill");
+  // 不知道仓库里有哪些 skill（没有摘要）：装了上榜的某个也只是 partial，不说 `✓`
+  const unknown = {
+    ...card(false),
+    skillCount: null,
+    installedCount: 1,
+    installState: "partial" as const,
+    recommendedState: "partial" as const,
+  };
+  assert.equal(cardInstalled(unknown), false);
+  assert.equal(cardInstallLayer(unknown).kind, "many");
 });
 
 // ── 返回时焦点还给谁（#438）──

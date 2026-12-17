@@ -7,6 +7,7 @@
 ///   表格重扫、新装的出现在列表里；不跳到新装的那一行——人是从原来那一行进来的，回到它
 /// - 推入要在点击处理里直接调（`openRepo`）：入口从这一次点击记下，返回时焦点还给它
 import { useEffect, useImperativeHandle, useRef, type Ref } from "react";
+import type { McpRow } from "../types.ts";
 import type { InstallContext } from "./DiscoverFlow.tsx";
 import type { InstalledNotice } from "./InstalledToast.tsx";
 import type { MarketService } from "./service.ts";
@@ -15,6 +16,8 @@ import { useLayerStack } from "./useLayerStack.tsx";
 export interface RepoFlowHandle {
   /// 推入这个仓库（`owner/repo`）的合集页
   openRepo: (repo: string) => void;
+  /// 推入这个 MCP 服务的介绍页（MCP `我的` 抽屉里的 `来自 owner ›`，#712）：同一叠，`安装` 往上推安装页
+  openMcp: (item: McpRow) => void;
   /// 整叠当场拿掉（另开存放位置页、从链接安装之前：同一面的推入页同一时刻只开一处）
   closeRepo: () => void;
 }
@@ -38,6 +41,7 @@ export function RepoFlow({ ref, context, reloadKey, onDone, onOpen, service }: R
     ref,
     () => ({
       openRepo: (repo) => push({ kind: "collection", repo, seed: null }),
+      openMcp: (item) => push({ kind: "mcpIntro", item }),
       closeRepo: clear,
     }),
     [push, clear],

@@ -1082,7 +1082,7 @@ test("MCP 列头：Claude 一组 Code / Desktop 靠角标区分（终端、显�
   assert.doesNotMatch(html, /传输|mx-row__transport/);
 });
 
-test("MCP 行详情（#591 / #598）：是什么；目录认得时发布方 · 主页 ↗，不写来历、不带打开 ↗；core 取单份定义（mcp_endpoint，凭据已脱敏）、展开时才读；读回之前不写占位", async () => {
+test("MCP 行详情（#591 / #598 / #712）：是什么；认得从哪来时 `来自 owner ›`（推入介绍页，不再有 `主页 ↗`），不写来历、不带打开 ↗；core 取单份定义（mcp_endpoint，凭据已脱敏）、展开时才读；读回之前不写占位", async () => {
   const { McpAboutLines } = await import("../src/McpDiffPanel.tsx");
   // 静态渲染不跑副作用＝还没读回：什么都不画（不写「读取中」），也没有来历一行
   const pending = render(McpAboutLines, {
@@ -1092,14 +1092,26 @@ test("MCP 行详情（#591 / #598）：是什么；目录认得时发布方 · �
   });
   assert.equal(pending, "");
   const panel = readFileSync(new URL("../src/McpDiffPanel.tsx", import.meta.url), "utf8");
-  assert.doesNotMatch(panel, /RevealLink|mcp\.detail\.(from|copies)/);
-  // 第二行只在目录认得时出
-  assert.match(panel, /\{catalog \? \(\s*<div className="mx-detail__readout mcp-about__meta">/);
+  // 不写来历（`来自 Codex`）与处数：`来自` 只说发布方（#712，读屏名 `mcp.detail.fromName`）
+  assert.doesNotMatch(panel, /RevealLink|mcp\.detail\.(from"|copies)|mcp\.detail\.homepage|openUrl/);
+  // 第二行只在认得从哪来时出（#712）：认不出的不写「未知」
+  assert.match(panel, /\{from \? \(\s*<div className="mx-detail__readout mcp-about__meta">/);
+  // 认得从哪来：`来自 [头像] microsoft ›` 整句键（静态渲染不跑副作用：介绍页那一条还没取回，只写字）
+  const known = render(McpAboutLines, {
+    name: "playwright",
+    locationId: "claude",
+    load: async () => null,
+    from: { label: "microsoft", github: true, id: "microsoft/playwright-mcp" },
+    loadRow: async () => null,
+    onFrom: () => {},
+  });
+  assert.match(known, /microsoft/);
+  assert.doesNotMatch(known, /主页|Homepage/);
   const tab = withMcpCopy(readFileSync(new URL("../src/McpTab.tsx", import.meta.url), "utf8"));
   // 读的是这一行归属的那一处
   assert.match(
     tab,
-    /<McpAboutLines\s+name=\{row\.name\}\s+locationId=\{originId\}\s+load=\{api\.mcpEndpoint\}\s+reloadKey=\{overview\}\s*\/>/,
+    /<McpAboutLines\s+name=\{row\.name\}\s+locationId=\{originId\}\s+load=\{api\.mcpEndpoint\}\s+reloadKey=\{overview\}\s+from=\{fromOf\(row\)\}/,
   );
   const api = readFileSync(new URL("../src/api.ts", import.meta.url), "utf8");
   assert.match(api, /invoke<McpEndpoint \| null>\("mcp_endpoint", \{ name, locationId \}\)/);

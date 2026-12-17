@@ -859,6 +859,16 @@ pub fn enabled(installed: Vec<Harness>, settings: &Settings) -> Vec<Harness> {
         .collect()
 }
 
+/// 品牌被用户关掉的产品 id（装没装都算，表的先后）。安装页不列它们、写入也不写（#726，同表格的列）
+pub fn hidden_products(env: &Env, settings: &Settings) -> Vec<String> {
+    all_brands(env)
+        .into_iter()
+        .filter(|b| settings.disabled_harnesses.contains(&b.id))
+        .flat_map(|b| b.products)
+        .map(|h| h.id)
+        .collect()
+}
+
 /// 列表里最多显示几个品牌（DESIGN「设置页 › 最多 5 个」，#251 起按品牌数）：矩阵、工具行、添加页底部都按
 /// 5 个品牌排版（列头只画标志，#468），再多就挤出窗口。唯一定义处，前端经 `list_harnesses` 拿到，不另写一个 5
 pub const MAX_SHOWN: usize = 5;
